@@ -8,8 +8,10 @@ export interface TaxRate {
   name: string;
   /** Hundredths of a percent: 2200 = 22%. */
   rate: number;
-  /** A category in use is turned off instead of deleted, so old sales stay as they were. */
+  /** Off: products fall back as if it were not there (old sales keep what they were sold with). */
   active: boolean;
+  /** Product categories whose products get this tax (unless a product picks its own). */
+  categoryIds: string[];
 }
 
 export interface TaxConfig {
@@ -52,23 +54,40 @@ export function taxConfigOf(value: unknown): TaxConfig {
     enabled: v.enabled === true,
     inclusive: v.inclusive !== false,
     defaultId: typeof v.defaultId === "string" ? v.defaultId : "",
-    rates: rates.map((r) => ({ ...r, active: r.active !== false })),
+    rates: rates.map((r) => ({
+      ...r,
+      active: r.active !== false,
+      categoryIds: Array.isArray(r.categoryIds)
+        ? r.categoryIds.filter((c): c is string => typeof c === "string")
+        : [],
+    })),
   };
 }
 
 /**
- * The tax a product is sold with: its own category, else the shop's default; none when tax is off,
- * the product says "No tax", or its category is turned off and there is no default.
+ * The tax a product is sold with, first match wins: the product's own choice ("No tax" included),
+ * then the tax its product category is linked to, then the shop's default. None when tax is off.
+ * A tax that was deleted or turned off is skipped, so the product falls back to the next one.
  */
 export function taxForProduct(
   taxId: string | undefined,
   config: TaxConfig,
+  categoryId?: string | null,
 ): { taxRate: number; taxName: string } {
   const none = { taxRate: 0, taxName: "" };
   if (!config.enabled || taxId === NO_TAX) return none;
-  const live = (id: string) =>
-    config.rates.find((r) => r.id === id && r.active && r.rate > 0);
-  const rate = (taxId ? live(taxId) : undefined) ?? live(config.defaultId);
+  const usable = (r: TaxRate | undefined) =>
+    r?.active && r.rate > 0 ? r : undefined;
+  const rate =
+    (taxId ? usable(config.rates.find((r) => r.id === taxId)) : undefined) ??
+    (categoryId
+      ? usable(
+          config.rates.find(
+            (r) => r.active && r.categoryIds.includes(categoryId),
+          ),
+        )
+      : undefined) ??
+    usable(config.rates.find((r) => r.id === config.defaultId));
   return rate ? { taxRate: rate.rate, taxName: rate.name } : none;
 }
 

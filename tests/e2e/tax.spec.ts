@@ -1,5 +1,11 @@
 import { expect, test } from "@playwright/test";
-import { createProduct, openCart, signUp, tapProduct } from "./helpers";
+import {
+  addCategory,
+  createProduct,
+  openCart,
+  signUp,
+  tapProduct,
+} from "./helpers";
 
 test.afterEach(async ({ page }) => {
   await page.goto("about:blank").catch(() => undefined);
@@ -26,9 +32,11 @@ test("tax: off shows nothing; on with VAT 15% added on top, a product with No ta
     "aria-pressed",
     "true",
   );
+  await page.getByTestId("tax-add").click();
   await page.getByTestId("tax-name").fill("VAT");
   await page.getByTestId("tax-rate-input").fill("15");
-  await page.getByTestId("tax-add").click();
+  await page.getByTestId("tax-save").click();
+  await expect(page.getByTestId("tax-dialog")).toHaveCount(0);
   await expect(page.getByTestId("tax-rate")).toContainText("VAT · ১৫%");
   await expect(page.getByTestId("tax-rate")).toContainText("ডিফল্ট");
 
@@ -62,4 +70,81 @@ test("tax: off shows nothing; on with VAT 15% added on top, a product with No ta
   // The saved sale keeps it.
   await page.goto("/sales");
   await expect(page.getByText("৳১৬৫").first()).toBeVisible();
+});
+
+test("tax: one applied to a product category, edited, then deleted; old receipts keep it", async ({
+  page,
+}, testInfo) => {
+  test.setTimeout(240_000);
+  await signUp(page, `taxc${Date.now()}${testInfo.project.name}`);
+  await page.goto("/categories");
+  await addCategory(page, "Dairy", "দুগ্ধজাত");
+  await expect(
+    page.getByTestId("category-row").filter({ hasText: "দুগ্ধজাত" }),
+  ).toBeVisible();
+
+  await createProduct(page, { name: "সাবান", price: "100", stock: "10" });
+  await page.goto("/products/new");
+  await page.getByLabel("পণ্যের নাম").fill("দুধ");
+  await page.getByLabel("বিক্রয়মূল্য (৳)").fill("100");
+  await page.getByLabel(/এখন হাতে স্টক/).fill("10");
+  await page.getByLabel("ক্রয়মূল্য (৳)", { exact: true }).fill("80");
+  await page
+    .getByText("ক্যাটাগরি", { exact: true })
+    .locator("xpath=..")
+    .getByRole("combobox")
+    .click();
+  await page.getByRole("option", { name: "দুগ্ধজাত" }).click();
+  await page.getByRole("button", { name: "সংরক্ষণ" }).click();
+  await expect(page).toHaveURL(/\/products$/);
+
+  // Prices include tax (the default). VAT 15% is the default; "Low" 5% for dairy.
+  await page.goto("/customize/tax");
+  await page.getByTestId("tax-enabled").click();
+  await page.getByTestId("tax-add").click();
+  await page.getByTestId("tax-name").fill("VAT");
+  await page.getByTestId("tax-rate-input").fill("15");
+  await page.getByTestId("tax-save").click();
+  await expect(page.getByTestId("tax-dialog")).toHaveCount(0);
+  await page.getByTestId("tax-add").click();
+  await page.getByTestId("tax-name").fill("Low");
+  await page.getByTestId("tax-rate-input").fill("5");
+  await page.getByTestId("tax-categories").getByText("দুগ্ধজাত").click();
+  await page.getByTestId("tax-save").click();
+  await expect(page.getByTestId("tax-dialog")).toHaveCount(0);
+  const low = page.getByTestId("tax-rate").filter({ hasText: "Low" });
+  await expect(low.getByTestId("tax-applies")).toContainText("দুগ্ধজাত");
+
+  // Edit: 5% becomes 10%.
+  await low.getByTestId("tax-edit").click();
+  await page.getByTestId("tax-rate-input").fill("10");
+  await page.getByTestId("tax-save").click();
+  await expect(low).toContainText("Low · ১০%");
+
+  // Milk (dairy) gets Low 10%, soap the default VAT 15%.
+  await page.goto("/pos");
+  await tapProduct(page, "দুধ");
+  await tapProduct(page, "সাবান");
+  await openCart(page);
+  const cart = page.getByTestId("cart-panel");
+  await expect(cart.getByTestId("cart-total")).toHaveText("৳২০০");
+  await cart.getByTestId("complete-sale").click();
+  const receipt = page.locator("#print-receipt");
+  await expect(receipt.getByTestId("receipt-tax")).toHaveCount(2);
+  await expect(receipt).toContainText("Low ১০%");
+  await expect(receipt).toContainText("VAT ১৫%");
+
+  // Delete Low: gone from the list, the old receipt still shows it.
+  await page.goto("/customize/tax");
+  await page
+    .getByTestId("tax-rate")
+    .filter({ hasText: "Low" })
+    .getByTestId("tax-edit")
+    .click();
+  await page.getByTestId("tax-delete").click();
+  await page.getByTestId("tax-delete").click();
+  await expect(page.getByTestId("tax-rate")).toHaveCount(1);
+  await page.goto("/sales");
+  await page.getByTestId("sale-row").first().click();
+  await expect(page.locator("#print-receipt")).toContainText("Low ১০%");
 });

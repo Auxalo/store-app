@@ -64,7 +64,13 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
     // price stays as the price.
     let cut = 0;
     const lines = taxed.map(
-      ({ key: _key, stock: _stock, taxId: _tax, ...line }) => {
+      ({
+        key: _key,
+        stock: _stock,
+        taxId: _tax,
+        categoryId: _cat,
+        ...line
+      }) => {
         const lowered = priceCut(line);
         if (lowered === 0) return line;
         cut += lowered;

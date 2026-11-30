@@ -1671,11 +1671,21 @@
       "name": "Name",
       "namePlaceholder": "VAT, IVA…",
       "rate": "Rate (%)",
-      "add": "Add",
+      "add": "Add tax",
       "addInvalid": "Give a name and a rate between 0 and 100.",
-      "ratesHint": "Every product uses the default unless its own page picks another category or No tax. A category is turned off, never deleted, so old sales stay as they were.",
+      "ratesHint": "A product uses its own choice first, then its product category's tax, then the default.",
       "saved": "Tax saved",
-      "ownerOnly": "Only the owner can change tax."
+      "ownerOnly": "Only the owner can change tax.",
+      "addTitle": "New tax",
+      "editTitle": "Edit tax",
+      "edit": "Edit tax",
+      "delete": "Delete",
+      "deleteConfirm": "Tap again to delete",
+      "applyTo": "Apply to product categories",
+      "applyToHint": "Products in these categories get this tax, unless a product picks its own. Leave empty to use it only as the default or on single products.",
+      "noProductCategories": "No product categories yet.",
+      "appliesTo": "For: {names}",
+      "editNote": "Old receipts never change: every sale keeps the tax it was sold with. Products using a deleted tax fall back to their category's tax or the default."
     }
   },
   "labels": {
