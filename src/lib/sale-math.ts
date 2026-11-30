@@ -1,4 +1,5 @@
 import type { Sale } from "@/db/local/types";
+import { divRound } from "./money";
 import { lineTotal } from "./qty";
 
 /**
@@ -26,6 +27,18 @@ export interface SaleLineAmounts {
   unitPrice: number;
   /** Poisha taken off this line. */
   discount: number;
+  /** Tax on this line in hundredths of a percent (2200 = 22%); 0 or absent = no tax. */
+  taxRate?: number;
+  /** The tax category's name, for the receipt ("IVA"). */
+  taxName?: string;
+}
+
+/** The tax of one rate on a bill: what it is charged on (`base`, without tax) and the tax. */
+export interface TaxLine {
+  name: string;
+  rate: number;
+  base: number;
+  tax: number;
 }
 
 export interface SaleTotals {
@@ -33,6 +46,9 @@ export interface SaleTotals {
   /** Cart-level discount actually applied (never more than the subtotal). */
   discount: number;
   total: number;
+  /** All the tax in the bill (inside the prices, or added on top), and per rate. */
+  tax: number;
+  taxes: TaxLine[];
   /** What rounding the total added (+) or took off (−), so the total ends on 0 or 5 cents. */
   rounding: number;
   /** Paid from the customer's store credit (money they had paid ahead), never more than the total. */
@@ -73,10 +89,16 @@ export function computeTotals(
   creditUsed = 0,
   /** Saved on the sale (see roundingFor); 0 for a shop that does not round and for older sales. */
   rounding = 0,
+  /** Prices include the tax (true) or the tax is added on top (false). */
+  taxInclusive = true,
 ): SaleTotals {
   const subtotal = lines.reduce((sum, line) => sum + lineAmount(line), 0);
   const discount = Math.min(Math.max(0, cartDiscount), subtotal);
-  const total = Math.max(0, subtotal - discount + rounding);
+  const { tax, taxes } = billTaxes(lines, discount, taxInclusive);
+  const total = Math.max(
+    0,
+    subtotal - discount + (taxInclusive ? 0 : tax) + rounding,
+  );
   // Store credit pays first; money received covers the rest; what is left is the due.
   const credit = Math.min(Math.max(0, creditUsed), total);
   const paid = Math.min(Math.max(0, tendered), total - credit);
@@ -84,7 +106,9 @@ export function computeTotals(
     subtotal,
     discount,
     total,
-    rounding: total - (subtotal - discount),
+    tax,
+    taxes,
+    rounding: total - (subtotal - discount + (taxInclusive ? 0 : tax)),
     creditUsed: credit,
     paid,
     due: total - credit - paid,
@@ -100,13 +124,72 @@ export function cashRounding(amount: number, step: number): number {
   return Math.round(amount / step) * step - amount;
 }
 
-/** The rounding a sale gets: on its total after discounts, never on the lines. */
+/** The rounding a sale gets: on its total after discounts and tax, never on the lines. */
 export function roundingFor(
   lines: SaleLineAmounts[],
   cartDiscount: number,
   step: number,
+  taxInclusive = true,
 ): number {
-  return cashRounding(computeTotals(lines, cartDiscount, 0).total, step);
+  return cashRounding(
+    computeTotals(lines, cartDiscount, 0, 0, 0, taxInclusive).total,
+    step,
+  );
+}
+
+/**
+ * The amount each line really cost: its price × quantity less its own discount, less its share of
+ * the bill discount (shared out by value, so the lines add up to subtotal − discount exactly).
+ */
+export function shareDiscount(
+  lines: SaleLineAmounts[],
+  billDiscount: number,
+): number[] {
+  const gross = lines.map(lineAmount);
+  const subtotal = gross.reduce((a, b) => a + b, 0);
+  const discount = Math.min(Math.max(0, billDiscount), subtotal);
+  if (subtotal === 0 || discount === 0) return gross;
+  let before = 0;
+  let allocated = 0;
+  return gross.map((g) => {
+    before += g;
+    const cumulative = divRound(discount * before, subtotal);
+    const share = cumulative - allocated;
+    allocated = cumulative;
+    return g - share;
+  });
+}
+
+/** The tax in (inclusive) or on top of (not inclusive) one line that came to `net`. */
+export function lineTax(net: number, rate: number, inclusive: boolean): number {
+  if (!(rate > 0) || net <= 0) return 0;
+  return inclusive
+    ? divRound(net * rate, 10_000 + rate)
+    : divRound(net * rate, 10_000);
+}
+
+/** The tax of a bill, worked out line by line and added up per rate (so a return takes back exactly its share). */
+export function billTaxes(
+  lines: SaleLineAmounts[],
+  billDiscount: number,
+  inclusive: boolean,
+): { tax: number; taxes: TaxLine[] } {
+  if (!lines.some((l) => (l.taxRate ?? 0) > 0)) return { tax: 0, taxes: [] };
+  const nets = shareDiscount(lines, billDiscount);
+  const byRate = new Map<string, TaxLine>();
+  lines.forEach((line, i) => {
+    const rate = line.taxRate ?? 0;
+    if (!(rate > 0)) return;
+    const name = line.taxName ?? "";
+    const tax = lineTax(nets[i], rate, inclusive);
+    const key = `${name}|${rate}`;
+    const row = byRate.get(key) ?? { name, rate, base: 0, tax: 0 };
+    row.base += inclusive ? nets[i] - tax : nets[i];
+    row.tax += tax;
+    byRate.set(key, row);
+  });
+  const taxes = [...byRate.values()].sort((a, b) => b.rate - a.rate);
+  return { tax: taxes.reduce((n, t) => n + t.tax, 0), taxes };
 }
 
 /**

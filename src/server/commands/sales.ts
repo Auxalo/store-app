@@ -271,6 +271,7 @@ export async function saleCreate(
     p.tendered,
     Math.min(p.creditUsed, credit),
     p.rounding ?? 0,
+    p.taxInclusive ?? true,
   );
   const customer = totals.due + totals.creditUsed > 0 ? buyer : null;
   // What the customer already owed before this sale (জের), for the receipt.
@@ -308,6 +309,13 @@ export async function saleCreate(
     discount: totals.discount,
     total: totals.total,
     ...(totals.rounding ? { rounding: totals.rounding } : {}),
+    ...(totals.taxes.length > 0
+      ? {
+          tax: totals.tax,
+          taxes: totals.taxes,
+          taxInclusive: p.taxInclusive ?? true,
+        }
+      : {}),
     creditUsed: totals.creditUsed,
     tendered: p.tendered,
     ...(previousDue > 0 ? { previousDue } : {}),
@@ -331,6 +339,7 @@ export async function saleCreate(
       unitCost: l.unitCost,
       discount: l.discount,
       lineTotal: lineAmount(l),
+      ...(l.taxRate ? { taxRate: l.taxRate, taxName: l.taxName } : {}),
     })),
     createdAt: ctx.opCreatedAt,
     updatedAt: ctx.opCreatedAt,

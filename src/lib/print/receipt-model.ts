@@ -43,7 +43,16 @@ export function buildReceiptModel(input: ReceiptModelInput): ReceiptModel {
   ];
   if (sale.discount > 0)
     totals.push({ label: t("discount"), value: `− ${money(sale.discount)}` });
+  const taxRows = (sale.taxes ?? []).map((x) => ({
+    label:
+      sale.taxInclusive === false
+        ? `${x.name} ${f.number(x.rate / 100)}%`
+        : `${x.name} ${f.number(x.rate / 100)}% (${t("taxBase")} ${money(x.base)})`,
+    value: money(x.tax),
+  }));
+  if (sale.taxInclusive === false) totals.push(...taxRows);
   totals.push({ label: t("total"), value: money(sale.total), bold: true });
+  if (sale.taxInclusive !== false) totals.push(...taxRows);
   if ((sale.creditUsed ?? 0) > 0)
     totals.push({
       label: t("paidFromCredit"),

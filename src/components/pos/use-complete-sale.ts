@@ -5,11 +5,12 @@ import { useCallback } from "react";
 import { toast } from "sonner";
 import { isOffline } from "@/data/errors";
 import { useCommand } from "@/data/hooks";
+import { useTaxConfig } from "@/hooks/use-tax";
 import { useFormat } from "@/i18n/use-format";
 import { currencyOf } from "@/lib/currency";
 import { newId } from "@/lib/ids";
 import { computeTotals, priceCut, roundingFor } from "@/lib/sale-math";
-import { cartTotals, useCart } from "@/stores/cart";
+import { cartTotals, taxedLines, useCart } from "@/stores/cart";
 
 /**
  * Turns the cart into a sale. Offline mode saves on the device and returns at once. Online mode
@@ -25,7 +26,9 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
 
   // Euro shops round the total to 0 or 5 cents; the rounding is saved on the sale.
   const cashStep = currencyOf(useFormat().currency).cashStep;
-  const totals = cartTotals(cart, cashStep);
+  // The shop's tax: each line is sold with its product's tax, saved on the sale.
+  const tax = useTaxConfig();
+  const totals = cartTotals(cart, cashStep, tax);
   const needsCustomer = totals.due > 0 && !cart.customerId;
   // A discount bigger than the goods would be quietly cut down to the total: say so, don't sell.
   const discountTooBig = cart.discount > totals.subtotal;
@@ -38,27 +41,36 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
     // the shortcut held down) must see that a sale is already on its way.
     if (state.lines.length === 0 || state.saving) return;
     const credit = state.customerId && state.useCredit ? state.credit : 0;
-    const rounding = roundingFor(state.lines, state.discount, cashStep);
+    const taxed = taxedLines(state.lines, tax);
+    const rounding = roundingFor(
+      taxed,
+      state.discount,
+      cashStep,
+      tax.inclusive,
+    );
     const { total, due, creditUsed } = computeTotals(
-      state.lines,
+      taxed,
       state.discount,
       state.tendered ?? Number.MAX_SAFE_INTEGER,
       credit,
       rounding,
+      tax.inclusive,
     );
     if (due > 0 && !state.customerId) return;
-    if (state.discount > cartTotals(state).subtotal) return;
+    if (state.discount > cartTotals(state, 0, tax).subtotal) return;
 
     // A lowered price goes on the invoice as the item at its list price, with the cut added to the
     // discount (so many items add up to one discount). The total is the same either way; a raised
     // price stays as the price.
     let cut = 0;
-    const lines = state.lines.map(({ key: _key, stock: _stock, ...line }) => {
-      const lowered = priceCut(line);
-      if (lowered === 0) return line;
-      cut += lowered;
-      return { ...line, unitPrice: line.listPrice };
-    });
+    const lines = taxed.map(
+      ({ key: _key, stock: _stock, taxId: _tax, ...line }) => {
+        const lowered = priceCut(line);
+        if (lowered === 0) return line;
+        cut += lowered;
+        return { ...line, unitPrice: line.listPrice };
+      },
+    );
 
     const input = {
       customerId: state.customerId,
@@ -76,6 +88,7 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
       paymentMethod: state.paymentMethod,
       notes: state.notes,
       rounding,
+      taxInclusive: tax.inclusive,
     };
     // Same cart as the last try: same ids. A changed cart is a different sale: new ids.
     const fingerprint = JSON.stringify(input);
@@ -104,7 +117,7 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
     } finally {
       state.setSaving(false);
     }
-  }, [run, onSold, t, cashStep]);
+  }, [run, onSold, t, cashStep, tax]);
 
   return {
     complete,

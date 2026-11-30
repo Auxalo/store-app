@@ -608,11 +608,13 @@ export async function saleReturnCreate(
       customerId: string | null;
       customerName: string;
       discount?: number;
+      taxInclusive?: boolean;
       items: Array<{
         productId: string;
         qty: number;
         unitPrice: number;
         discount?: number;
+        taxRate?: number;
       }>;
     }>("sales")
     .findOne(
@@ -645,6 +647,7 @@ export async function saleReturnCreate(
     sale.discount ?? 0,
     returned,
     payload.lines,
+    sale.taxInclusive === false,
   );
   const p = {
     ...payload,

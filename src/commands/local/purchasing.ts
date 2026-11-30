@@ -484,6 +484,7 @@ export async function saleReturnCreate(
     sale.discount,
     await alreadyReturned(db, "sale", sale.id),
     rawInput.lines,
+    sale.taxInclusive === false,
   );
   const input = {
     ...rawInput,

@@ -1,5 +1,5 @@
 import { divRound } from "./money";
-import { lineAmount } from "./sale-math";
+import { lineTax, shareDiscount } from "./sale-math";
 
 /**
  * What a customer really paid, line by line, and what comes back when goods are returned.
@@ -13,33 +13,28 @@ export interface PaidLine {
   unitPrice: number;
   /** Poisha taken off this line. */
   discount?: number;
+  /** Tax rate (hundredths of a percent), when the sale had tax. */
+  taxRate?: number;
 }
 
 /**
  * The amount each line of a sale really cost the customer: its price × quantity, less its own
- * discount, less its share of the bill discount (shared out by value, so the lines add up to the
- * sale's total exactly).
+ * discount, less its share of the bill discount (so the lines add up to the sale's total exactly),
+ * plus its tax when the tax was added on top of the prices.
  */
-export function lineNets(lines: PaidLine[], billDiscount: number): number[] {
-  const gross = lines.map((l) =>
-    lineAmount({
-      qty: l.qty,
-      unitPrice: l.unitPrice,
-      discount: l.discount ?? 0,
-    }),
-  );
-  const subtotal = gross.reduce((a, b) => a + b, 0);
-  const discount = Math.min(Math.max(0, billDiscount), subtotal);
-  if (subtotal === 0 || discount === 0) return gross;
-  let before = 0;
-  let allocated = 0;
-  return gross.map((g) => {
-    before += g;
-    const cumulative = divRound(discount * before, subtotal);
-    const share = cumulative - allocated;
-    allocated = cumulative;
-    return g - share;
-  });
+export function lineNets(
+  lines: PaidLine[],
+  billDiscount: number,
+  taxOnTop = false,
+): number[] {
+  const amounts = lines.map((l) => ({
+    qty: l.qty,
+    unitPrice: l.unitPrice,
+    discount: l.discount ?? 0,
+  }));
+  const nets = shareDiscount(amounts, billDiscount);
+  if (!taxOnTop) return nets;
+  return nets.map((net, i) => net + lineTax(net, lines[i].taxRate ?? 0, false));
 }
 
 /**
@@ -66,8 +61,9 @@ export function refundAmounts(
   billDiscount: number,
   returnedBefore: Map<number, number>,
   lines: Array<{ itemIndex: number; qty: number }>,
+  taxOnTop = false,
 ): number[] {
-  const nets = lineNets(items, billDiscount);
+  const nets = lineNets(items, billDiscount, taxOnTop);
   const running = new Map(returnedBefore);
   return lines.map(({ itemIndex, qty }) => {
     const item = items[itemIndex];

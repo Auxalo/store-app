@@ -93,8 +93,10 @@ export function ReturnDialog({
               qty: Number(item.qty),
               unitPrice: Number(item.unitPrice),
               discount: Number(item.discount ?? 0),
+              taxRate: Number(item.taxRate ?? 0),
             })),
             Number(parent.discount ?? 0),
+            parent.taxInclusive === false,
           )
         : [];
     const candidates: Candidate[] = items.map((item, itemIndex) => ({

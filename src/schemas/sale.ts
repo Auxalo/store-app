@@ -40,6 +40,9 @@ export const saleLineInput = z.object({
   unitCost: money.default(0),
   /** Poisha off this line. */
   discount: money.default(0),
+  /** Tax on this line, hundredths of a percent (2200 = 22%), and its category name; 0 = none. */
+  taxRate: z.number().int().min(0).max(10_000).default(0),
+  taxName: text(40).default(""),
 });
 export type SaleLineInput = z.infer<typeof saleLineInput>;
 
@@ -65,6 +68,8 @@ const saleBase = z.object({
    * the counter from the shop's currency; 0 for shops that do not round.
    */
   rounding: z.number().int().min(-50).max(50).default(0),
+  /** Prices include the tax (true) or it is added on top (false). Only matters when a line has tax. */
+  taxInclusive: z.boolean().default(true),
   paymentMethod: paymentMethodCodeSchema.default("cash"),
   notes: text(300).default(""),
 });
@@ -80,6 +85,7 @@ const needsCustomerForDue = (
     sale.tendered,
     sale.creditUsed,
     sale.rounding,
+    sale.taxInclusive,
   );
   if ((due > 0 || creditUsed > 0 || sale.toAccount > 0) && !sale.customerId)
     ctx.addIssue({

@@ -6,6 +6,7 @@ import {
   Coins,
   type LucideIcon,
   MessageCircle,
+  Percent,
   Ruler,
 } from "lucide-react";
 import Link from "next/link";
@@ -42,6 +43,13 @@ const CARDS: readonly Card[] = [
     icon: Coins,
     title: "currencyCard",
     body: "currencyCardBody",
+  },
+  {
+    id: "tax",
+    href: "/customize/tax",
+    icon: Percent,
+    title: "taxCard",
+    body: "taxCardBody",
   },
   {
     id: "time-zone",

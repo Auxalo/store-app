@@ -41,17 +41,21 @@ import { useDataMode } from "@/data/mode-store";
 import { getLocalDb } from "@/db/local/db";
 import { getDeviceId } from "@/db/local/meta";
 import type { Product } from "@/db/local/types";
+import { useTaxConfig } from "@/hooks/use-tax";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { newId } from "@/lib/ids";
 import { parseMoney } from "@/lib/money";
 import { parseQty, roundToUnit } from "@/lib/qty";
+import { NO_TAX } from "@/lib/tax";
 import type { Decimals } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import { unitCodeSchema } from "@/schemas/unit";
 import { usePreferences } from "@/stores/preferences";
 
 const NONE = "none";
+/** The product follows the shop's default tax (saved as ""; a select needs a non-empty value). */
+const DEFAULT_TAX = "__default";
 /** A choice at the end of the unit list that opens "add a unit" instead of picking one. */
 const NEW_UNIT = "__new_unit__";
 
@@ -88,6 +92,7 @@ const makeFormSchema = (
       openingStock: qtyText,
       description: z.string().trim().max(500),
       isActive: z.boolean(),
+      taxId: z.string(),
     })
     .superRefine((v, ctx) => {
       const decimals = decimalsOf(v.unit);
@@ -139,6 +144,7 @@ export function ProductFormScreen() {
 function ProductForm({ product }: { product?: Product }) {
   const t = useTranslations();
   const f = useFormat();
+  const tax = useTaxConfig();
   const router = useRouter();
   const run = useCommand();
   const dataMode = useDataMode();
@@ -176,6 +182,7 @@ function ProductForm({ product }: { product?: Product }) {
       openingStock: "",
       description: product?.description ?? "",
       isActive: product?.isActive ?? true,
+      taxId: product?.taxId || DEFAULT_TAX,
     },
   });
   const unit = watch("unit");
@@ -244,6 +251,7 @@ function ProductForm({ product }: { product?: Product }) {
       lowStockThreshold: parseQty(v.lowStockThreshold) ?? 0,
       description: v.description,
       isActive: v.isActive,
+      taxId: v.taxId === DEFAULT_TAX ? "" : v.taxId,
     };
 
     try {
@@ -258,7 +266,12 @@ function ProductForm({ product }: { product?: Product }) {
       } else {
         const changes = Object.fromEntries(
           (Object.keys(next) as Array<keyof typeof next>)
-            .filter((k) => next[k] !== product[k])
+            // (An older product has no tax choice: that is the same as "default".)
+            .filter(
+              (k) =>
+                next[k] !==
+                (k === "taxId" ? (product.taxId ?? "") : product[k]),
+            )
             .map((k) => [k, next[k]]),
         );
         if (Object.keys(changes).length > 0)
@@ -486,6 +499,47 @@ function ProductForm({ product }: { product?: Product }) {
             <FieldDescription>{t("products.lowStockHint")}</FieldDescription>
           </Field>
         </div>
+
+        {tax.enabled ? (
+          <Controller
+            control={control}
+            name="taxId"
+            render={({ field }) => {
+              const fallback = tax.rates.find(
+                (r) => r.id === tax.defaultId && r.active,
+              );
+              return (
+                <Field>
+                  <FieldLabel>{t("products.tax")}</FieldLabel>
+                  <Select value={field.value} onValueChange={field.onChange}>
+                    <SelectTrigger className="w-full" data-testid="product-tax">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value={DEFAULT_TAX}>
+                        {fallback
+                          ? t("products.taxDefault", {
+                              name: `${fallback.name} ${f.number(fallback.rate / 100)}%`,
+                            })
+                          : t("products.taxDefaultNone")}
+                      </SelectItem>
+                      {tax.rates
+                        .filter((r) => r.active || r.id === field.value)
+                        .map((r) => (
+                          <SelectItem key={r.id} value={r.id}>
+                            {r.name} {f.number(r.rate / 100)}%
+                          </SelectItem>
+                        ))}
+                      <SelectItem value={NO_TAX}>
+                        {t("products.noTax")}
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                </Field>
+              );
+            }}
+          />
+        ) : null}
 
         {text("description", t("products.description"))}
 

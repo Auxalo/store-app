@@ -87,7 +87,13 @@ export function ShareReceiptButton({
     lines.push("--------------------");
     if (sale.discount > 0)
       lines.push(`${t("discount")}: − ${f.money(sale.discount, "always")}`);
+    const taxText = (sale.taxes ?? []).map(
+      (x) =>
+        `${x.name} ${f.number(x.rate / 100)}%: ${f.money(x.tax, "always")}`,
+    );
+    if (sale.taxInclusive === false) lines.push(...taxText);
     lines.push(`${t("total")}: ${f.money(sale.total, "always")}`);
+    if (sale.taxInclusive !== false) lines.push(...taxText);
     if ((sale.creditUsed ?? 0) > 0)
       lines.push(
         `${t("paidFromCredit")}: ${f.money(sale.creditUsed ?? 0, "always")}`,

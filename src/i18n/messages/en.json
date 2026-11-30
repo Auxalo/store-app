@@ -350,7 +350,11 @@
     },
     "duplicateSkuGeneric": "This SKU is already used by another product",
     "duplicateBarcodeGeneric": "This barcode is already used by another product",
-    "newUnit": "+ New unit"
+    "newUnit": "+ New unit",
+    "tax": "Tax",
+    "taxDefault": "Default ({name})",
+    "taxDefaultNone": "Default (none set)",
+    "noTax": "No tax"
   },
   "inventory": {
     "tabAll": "All stock",
@@ -470,7 +474,8 @@
     "receiptUnavailable": "The sale is saved, but its receipt could not be shown. You can find it under Sales.",
     "codeNotFound": "No product with this code or name.",
     "discountIncludesCut": "Includes {value} from lowered prices",
-    "rounding": "Rounding"
+    "rounding": "Rounding",
+    "taxIncluded": "Tax included"
   },
   "sales": {
     "searchPlaceholder": "Invoice number, customer name or mobile",
@@ -653,7 +658,8 @@
     "paymentReceived": "Payment received",
     "dueNow": "Due now",
     "allSettled": "All settled",
-    "itemCount": "Items"
+    "itemCount": "Items",
+    "taxBase": "base"
   },
   "customers": {
     "add": "Add customer",
@@ -1644,6 +1650,32 @@
       "saved": "Time zone saved",
       "note": "Nothing saved changes: every sale keeps the moment it happened, and older receipts now show it in this time too.",
       "ownerOnly": "Only the owner can change the time zone."
+    },
+    "taxCard": "Tax / VAT",
+    "taxCardBody": "Tax categories and how prices show tax",
+    "tax": {
+      "title": "Tax / VAT",
+      "intro": "Turn on to add tax to sales. When it is off, nothing about tax shows anywhere.",
+      "enabled": "Tax / VAT on",
+      "enabledHint": "Sales, receipts and products show tax",
+      "pricesTitle": "Prices",
+      "inclusive": "Prices include tax",
+      "inclusiveHint": "The shelf price is what the customer pays; the tax is inside it",
+      "onTop": "Tax added on top",
+      "onTopHint": "100 + 15% VAT = 115",
+      "ratesTitle": "Tax categories",
+      "noRates": "No tax categories yet. Add one below.",
+      "default": "Default",
+      "makeDefault": "Make default",
+      "active": "In use",
+      "name": "Name",
+      "namePlaceholder": "VAT, IVA…",
+      "rate": "Rate (%)",
+      "add": "Add",
+      "addInvalid": "Give a name and a rate between 0 and 100.",
+      "ratesHint": "Every product uses the default unless its own page picks another category or No tax. A category is turned off, never deleted, so old sales stay as they were.",
+      "saved": "Tax saved",
+      "ownerOnly": "Only the owner can change tax."
     }
   },
   "labels": {
