@@ -131,9 +131,9 @@ describe("which tax a product is sold with", () => {
     inclusive: true,
     defaultId: "a",
     rates: [
-      { id: "a", name: "IVA", rate: 2200, active: true },
-      { id: "b", name: "IVA", rate: 1000, active: true },
-      { id: "c", name: "Old", rate: 500, active: false },
+      { id: "a", name: "IVA", rate: 2200, active: true, categoryIds: [] },
+      { id: "b", name: "IVA", rate: 1000, active: true, categoryIds: [] },
+      { id: "c", name: "Old", rate: 500, active: false, categoryIds: [] },
     ],
   };
   it("default, its own category, or none", () => {
@@ -147,6 +147,21 @@ describe("which tax a product is sold with", () => {
   });
   it("a category turned off falls back to the default", () => {
     expect(taxForProduct("c", config).taxRate).toBe(2200);
+  });
+  it("a product category linked to a tax comes before the default; the product's own choice before both", () => {
+    const linked: TaxConfig = {
+      ...config,
+      rates: config.rates.map((r) =>
+        r.id === "b" ? { ...r, categoryIds: ["rice"] } : r,
+      ),
+    };
+    expect(taxForProduct("", linked, "rice").taxRate).toBe(1000);
+    expect(taxForProduct("", linked, "oil").taxRate).toBe(2200);
+    expect(taxForProduct(NO_TAX, linked, "rice").taxRate).toBe(0);
+    expect(taxForProduct("a", linked, "rice").taxRate).toBe(2200);
+  });
+  it("a deleted tax: its products fall back to the default", () => {
+    expect(taxForProduct("gone", config).taxRate).toBe(2200);
   });
   it("tax off: nothing", () => {
     expect(taxForProduct("b", { ...config, enabled: false }).taxRate).toBe(0);

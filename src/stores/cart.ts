@@ -27,6 +27,8 @@ export interface CartLine {
   stock?: number;
   /** The product's tax choice ("" = shop default, "none", or a category id); see src/lib/tax.ts. */
   taxId?: string;
+  /** The product's category, for a tax linked to it. */
+  categoryId?: string | null;
 }
 
 interface CartContents {
@@ -170,6 +172,7 @@ export const useCart = create<CartState>()(
             discount: 0,
             stock: product.stock,
             taxId: product.taxId ?? "",
+            categoryId: product.categoryId ?? null,
           };
           return { lines: [...s.lines, line] };
         }),
@@ -265,7 +268,10 @@ export const useCart = create<CartState>()(
 
 /** The cart's lines with the tax each is sold with (none when the shop has tax off). */
 export function taxedLines(lines: CartLine[], tax: TaxConfig) {
-  return lines.map((l) => ({ ...l, ...taxForProduct(l.taxId, tax) }));
+  return lines.map((l) => ({
+    ...l,
+    ...taxForProduct(l.taxId, tax, l.categoryId),
+  }));
 }
 
 /**

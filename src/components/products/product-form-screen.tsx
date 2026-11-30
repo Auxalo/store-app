@@ -47,7 +47,7 @@ import { useFormat } from "@/i18n/use-format";
 import { newId } from "@/lib/ids";
 import { parseMoney } from "@/lib/money";
 import { parseQty, roundToUnit } from "@/lib/qty";
-import { NO_TAX } from "@/lib/tax";
+import { NO_TAX, taxForProduct } from "@/lib/tax";
 import type { Decimals } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import { unitCodeSchema } from "@/schemas/unit";
@@ -186,6 +186,7 @@ function ProductForm({ product }: { product?: Product }) {
     },
   });
   const unit = watch("unit");
+  const watchedCategory = watch("categoryId");
   useEffect(() => {
     if (pendingUnit && units.all.some((u) => u.code === pendingUnit)) {
       setValue("unit", pendingUnit, { shouldDirty: true });
@@ -505,9 +506,16 @@ function ProductForm({ product }: { product?: Product }) {
             control={control}
             name="taxId"
             render={({ field }) => {
-              const fallback = tax.rates.find(
-                (r) => r.id === tax.defaultId && r.active,
+              // What "Default" means for this product: its category's tax, else the shop default.
+              const auto = taxForProduct(
+                "",
+                tax,
+                watchedCategory === NONE ? null : watchedCategory,
               );
+              const fallback =
+                auto.taxRate > 0
+                  ? { name: auto.taxName, rate: auto.taxRate }
+                  : undefined;
               return (
                 <Field>
                   <FieldLabel>{t("products.tax")}</FieldLabel>
