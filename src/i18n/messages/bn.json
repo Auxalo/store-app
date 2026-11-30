@@ -659,7 +659,7 @@
     "dueNow": "এখন বাকি",
     "allSettled": "কোনো বাকি নেই",
     "itemCount": "মোট পণ্য",
-    "taxBase": "ভিত্তি"
+    "tax": "ভ্যাট"
   },
   "customers": {
     "add": "ক্রেতা যোগ করুন",

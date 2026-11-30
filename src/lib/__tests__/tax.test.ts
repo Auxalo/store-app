@@ -1,7 +1,13 @@
 import { describe, expect, it } from "vitest";
 import { lineNets, refundAmounts } from "../refund";
 import { computeTotals, roundingFor } from "../sale-math";
-import { NO_TAX, type TaxConfig, taxConfigOf, taxForProduct } from "../tax";
+import {
+  NO_TAX,
+  receiptTaxLine,
+  type TaxConfig,
+  taxConfigOf,
+  taxForProduct,
+} from "../tax";
 
 const iva22 = { taxRate: 2200, taxName: "IVA" };
 const iva10 = { taxRate: 1000, taxName: "IVA" };
@@ -171,5 +177,39 @@ describe("which tax a product is sold with", () => {
     expect(taxConfigOf({ enabled: true, rates: [{ id: 1 }] }).rates).toEqual(
       [],
     );
+  });
+});
+
+describe("the receipt's one tax line", () => {
+  it("the tax's name and all rates together", () => {
+    expect(
+      receiptTaxLine(
+        {
+          tax: 173,
+          taxes: [
+            { name: "IVA", tax: 104 },
+            { name: "IVA", tax: 69 },
+          ],
+        },
+        "Tax",
+      ),
+    ).toEqual({ label: "IVA", amount: 173 });
+  });
+  it("different names: the general word", () => {
+    expect(
+      receiptTaxLine(
+        {
+          tax: 3,
+          taxes: [
+            { name: "VAT", tax: 1 },
+            { name: "Low", tax: 2 },
+          ],
+        },
+        "Tax",
+      )?.label,
+    ).toBe("Tax");
+  });
+  it("no tax: no line", () => {
+    expect(receiptTaxLine({}, "Tax")).toBeNull();
   });
 });

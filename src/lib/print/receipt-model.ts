@@ -1,6 +1,7 @@
 import type { Sale, SaleItem } from "@/db/local/types";
 import type { createFormat } from "@/lib/format";
 import { itemCount, saleStanding } from "@/lib/sale-math";
+import { receiptTaxLine } from "@/lib/tax";
 import type { ReceiptModel } from "./receipt-layout";
 
 type Translate = (key: string, values?: Record<string, string>) => string;
@@ -43,13 +44,11 @@ export function buildReceiptModel(input: ReceiptModelInput): ReceiptModel {
   ];
   if (sale.discount > 0)
     totals.push({ label: t("discount"), value: `− ${money(sale.discount)}` });
-  const taxRows = (sale.taxes ?? []).map((x) => ({
-    label:
-      sale.taxInclusive === false
-        ? `${x.name} ${f.number(x.rate / 100)}%`
-        : `${x.name} ${f.number(x.rate / 100)}% (${t("taxBase")} ${money(x.base)})`,
-    value: money(x.tax),
-  }));
+  // One tax line: "IVA €1,73" (all rates together, no percentages).
+  const taxLine = receiptTaxLine(sale, t("tax"));
+  const taxRows = taxLine
+    ? [{ label: taxLine.label, value: money(taxLine.amount) }]
+    : [];
   if (sale.taxInclusive === false) totals.push(...taxRows);
   totals.push({ label: t("total"), value: money(sale.total), bold: true });
   if (sale.taxInclusive !== false) totals.push(...taxRows);

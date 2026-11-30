@@ -659,7 +659,7 @@
     "dueNow": "Due now",
     "allSettled": "All settled",
     "itemCount": "Items",
-    "taxBase": "base"
+    "tax": "Tax"
   },
   "customers": {
     "add": "Add customer",
