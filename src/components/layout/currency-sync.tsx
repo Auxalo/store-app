@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { useSavedCurrency } from "@/hooks/use-shop-currency";
+import { useSavedCurrency, useSavedTimeZone } from "@/hooks/use-shop-currency";
 import { usePreferences } from "@/stores/preferences";
 
 /**
@@ -14,5 +14,11 @@ export function CurrencySync() {
   useEffect(() => {
     if (saved) setCurrency(saved);
   }, [saved, setCurrency]);
+  // The shop's time zone, the same way (a shop that never chose one is on Dhaka time).
+  const zone = useSavedTimeZone();
+  const setTimeZone = usePreferences((s) => s.setTimeZone);
+  useEffect(() => {
+    if (zone) setTimeZone(zone);
+  }, [zone, setTimeZone]);
   return null;
 }

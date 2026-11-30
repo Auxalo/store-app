@@ -1634,6 +1634,16 @@
       "nameRequired": "Write a name.",
       "nameTaken": "A method with this name already exists.",
       "saved": "Saved"
+    },
+    "timeZoneCard": "Time zone",
+    "timeZoneCardBody": "The clock for receipts, sales and reports",
+    "timeZone": {
+      "title": "Time zone",
+      "intro": "Receipt times, the sales list, reports and \"today\" follow this clock.",
+      "now": "Time now",
+      "saved": "Time zone saved",
+      "note": "Nothing saved changes: every sale keeps the moment it happened, and older receipts now show it in this time too.",
+      "ownerOnly": "Only the owner can change the time zone."
     }
   },
   "labels": {
