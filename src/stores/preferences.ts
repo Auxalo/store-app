@@ -50,6 +50,8 @@ interface PreferencesState {
   /** The shop's currency, copied here from its settings so money shows right at first paint. */
   currency: CurrencyCode;
   setCurrency: (currency: CurrencyCode) => void;
+  /** The shop's time zone, copied here from its settings. */
+  setTimeZone: (timeZone: string) => void;
   setLocale: (locale: Locale) => void;
   setNumerals: (numerals: NumeralSystem) => void;
   setReceiptPaper: (paper: ReceiptPaper) => void;
@@ -81,6 +83,7 @@ export const usePreferences = create<PreferencesState>()(
       hideWorth: false,
       currency: DEFAULT_CURRENCY_CODE,
       setCurrency: (currency) => set({ currency }),
+      setTimeZone: (timeZone) => set({ timeZone }),
       setLocale: (locale) => set({ locale }),
       setNumerals: (numerals) => set({ numerals }),
       setReceiptPaper: (receiptPaper) => set({ receiptPaper }),

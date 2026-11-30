@@ -1,6 +1,8 @@
 import type { CommandType } from "@/commands/definitions";
 import { derivedSearchFields } from "@/lib/search-fields";
+import { isTimeZone, TIME_ZONE_SETTING_KEY } from "@/lib/time-zone";
 import { writeAudit } from "../audit";
+import { caches } from "../cache";
 import { allocSeq } from "../sync/txn";
 import { drawerSet } from "./drawer";
 import {
@@ -150,6 +152,17 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
       syncSeq,
     };
     await col.replaceOne({ _id }, doc, { upsert: true, session: ctx.session });
+    // The shop's time zone also lives on the store, where server reports read it.
+    if (key === TIME_ZONE_SETTING_KEY && isTimeZone(value)) {
+      await ctx.db
+        .collection<{ _id: string; timeZone?: string }>("stores")
+        .updateOne(
+          { _id: ctx.storeId },
+          { $set: { timeZone: value } },
+          { session: ctx.session },
+        );
+      caches.timeZones.delete(ctx.storeId);
+    }
     return wire(doc);
   },
 };

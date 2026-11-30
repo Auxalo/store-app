@@ -7,6 +7,7 @@ import {
   type CurrencyCode,
   currencyCodeOf,
 } from "@/lib/currency";
+import { TIME_ZONE_SETTING_KEY, timeZoneOf } from "@/lib/time-zone";
 
 /**
  * The currency saved in the shop's settings, read from the device database (so it works offline).
@@ -18,4 +19,14 @@ export function useSavedCurrency(): CurrencyCode | undefined {
     [],
   );
   return row === undefined ? undefined : currencyCodeOf(row?.value);
+}
+
+/** The time zone saved in the shop's settings (device database); undefined while loading, Dhaka when never chosen. */
+export function useSavedTimeZone(): string | undefined {
+  const row = useLiveQuery(
+    async () =>
+      (await getLocalDb().settings.get(TIME_ZONE_SETTING_KEY)) ?? null,
+    [],
+  );
+  return row === undefined ? undefined : timeZoneOf(row?.value);
 }

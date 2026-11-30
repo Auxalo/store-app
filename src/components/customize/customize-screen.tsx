@@ -2,6 +2,7 @@
 
 import {
   ChevronRight,
+  Clock,
   Coins,
   type LucideIcon,
   MessageCircle,
@@ -41,6 +42,13 @@ const CARDS: readonly Card[] = [
     icon: Coins,
     title: "currencyCard",
     body: "currencyCardBody",
+  },
+  {
+    id: "time-zone",
+    href: "/customize/time-zone",
+    icon: Clock,
+    title: "timeZoneCard",
+    body: "timeZoneCardBody",
   },
   {
     id: "payments",
