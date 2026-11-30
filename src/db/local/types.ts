@@ -43,6 +43,8 @@ export interface Product extends SyncedBase {
   lowStockThreshold: number;
   description: string;
   isActive: boolean;
+  /** Tax category: "" or absent = the shop's default, "none" = no tax, else a category id. */
+  taxId?: string;
   /** Normalized words for the search index. Computed on this device, never synced. */
   searchWords: string[];
   /** Normalised name, so lists sort A-Z the same way on the device and the server. */
@@ -94,6 +96,10 @@ export interface Sale {
   total: number;
   /** Cash rounding in the total (+ added, − taken off). Absent when there was none. */
   rounding?: number;
+  /** The bill's tax, in all and per rate, and whether it was inside the prices. Absent = no tax. */
+  tax?: number;
+  taxes?: Array<{ name: string; rate: number; base: number; tax: number }>;
+  taxInclusive?: boolean;
   /** Paid from the customer's store credit. Absent on older sales (none). */
   creditUsed?: number;
   /** Cash the customer handed over (above `paid` when change was given). Absent on older sales. */
@@ -141,6 +147,9 @@ export interface SaleItem {
   unitCost: number;
   discount: number;
   lineTotal: number;
+  /** Tax on this line (hundredths of a percent) and its category name. Absent = no tax. */
+  taxRate?: number;
+  taxName?: string;
   createdAt: string;
 }
 

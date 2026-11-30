@@ -29,6 +29,8 @@ const shape = {
   lowStockThreshold: qty,
   description: text(500),
   isActive: z.boolean(),
+  /** Tax category: "" = the shop's default, "none" = no tax, else a category id (see src/lib/tax.ts). */
+  taxId: text(60),
 };
 
 /** Prices in poisha, quantities in milli-units (see src/lib/money.ts and qty.ts). */
@@ -44,6 +46,7 @@ export const productFieldsSchema = z.object({
   lowStockThreshold: shape.lowStockThreshold.default(0),
   description: shape.description.default(""),
   isActive: shape.isActive.default(true),
+  taxId: shape.taxId.default(""),
 });
 export type ProductFields = z.infer<typeof productFieldsSchema>;
 

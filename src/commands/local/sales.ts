@@ -138,6 +138,7 @@ export async function saleCreate(
     input.tendered,
     Math.min(input.creditUsed, credit),
     input.rounding ?? 0,
+    input.taxInclusive ?? true,
   );
   // The customer's balance before this sale (for the receipt), and the extra kept on their account:
   // never more than what was handed over beyond the bill.
@@ -167,6 +168,7 @@ export async function saleCreate(
       unitCost: line.unitCost,
       discount: line.discount,
       lineTotal: lineAmount(line),
+      ...(line.taxRate ? { taxRate: line.taxRate, taxName: line.taxName } : {}),
       createdAt: now,
     })),
   );
@@ -250,6 +252,13 @@ export async function saleCreate(
     discount: totals.discount,
     total: totals.total,
     ...(totals.rounding ? { rounding: totals.rounding } : {}),
+    ...(totals.taxes.length > 0
+      ? {
+          tax: totals.tax,
+          taxes: totals.taxes,
+          taxInclusive: input.taxInclusive ?? true,
+        }
+      : {}),
     creditUsed: totals.creditUsed,
     tendered: input.tendered,
     ...(previousDue > 0 ? { previousDue } : {}),

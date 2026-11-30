@@ -22,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { useRecord } from "@/data/hooks";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
+import { useTaxConfig } from "@/hooks/use-tax";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { currencyOf } from "@/lib/currency";
@@ -90,6 +91,8 @@ export function CartPanel({
     if (newestMark && lineCount) linesBox.current?.scrollTo({ top: 0 });
   }, [newestMark, lineCount]);
   const toPay = totals.total - totals.creditUsed;
+  // Tax added on top shows as its own lines before the total; tax inside the prices, under it.
+  const taxOnTop = !useTaxConfig().inclusive && totals.tax > 0;
   // The same product can be on several lines: the warning looks at all of them together.
   const inCart = (productId: string) =>
     cart.lines
@@ -404,7 +407,7 @@ export function CartPanel({
         ) : null}
 
         <dl className="space-y-0.5 text-sm">
-          {totals.discount + priceCut > 0 ? (
+          {totals.discount + priceCut > 0 || taxOnTop ? (
             <Row label={t("pos.subtotal")}>
               {f.money(totals.subtotal + priceCut)}
             </Row>
@@ -414,6 +417,17 @@ export function CartPanel({
               −{f.money(totals.discount + priceCut)}
             </Row>
           ) : null}
+          {taxOnTop
+            ? totals.taxes.map((x) => (
+                <Row
+                  key={`${x.name}${x.rate}`}
+                  label={`${x.name} ${f.number(x.rate / 100)}%`}
+                  testId="cart-tax"
+                >
+                  +{f.money(x.tax, "always")}
+                </Row>
+              ))
+            : null}
           {totals.rounding !== 0 ? (
             <Row label={t("pos.rounding")} testId="cart-rounding">
               {totals.rounding > 0 ? "+" : "−"}
@@ -424,6 +438,11 @@ export function CartPanel({
             <dt>{t("pos.total")}</dt>
             <dd data-testid="cart-total">{f.money(totals.total)}</dd>
           </div>
+          {!taxOnTop && totals.tax > 0 ? (
+            <Row label={t("pos.taxIncluded")} testId="cart-tax-included">
+              {f.money(totals.tax, "always")}
+            </Row>
+          ) : null}
           {totals.creditUsed > 0 ? (
             <Row label={t("pos.paidFromCredit")} testId="credit-used">
               −{f.money(totals.creditUsed)}

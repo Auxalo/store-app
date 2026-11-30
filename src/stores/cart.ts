@@ -6,6 +6,7 @@ import { getLocalDb } from "@/db/local/db";
 import type { Product } from "@/db/local/types";
 import { newId } from "@/lib/ids";
 import { computeTotals, roundingFor } from "@/lib/sale-math";
+import { NO_TAX_CONFIG, type TaxConfig, taxForProduct } from "@/lib/tax";
 import type { UnitCode } from "@/lib/units";
 import type { PaymentMethod } from "@/schemas/sale";
 
@@ -24,6 +25,8 @@ export interface CartLine {
   discount: number;
   /** Milli-units in stock when the line was added: only for the "not enough in stock" warning. */
   stock?: number;
+  /** The product's tax choice ("" = shop default, "none", or a category id); see src/lib/tax.ts. */
+  taxId?: string;
 }
 
 interface CartContents {
@@ -166,6 +169,7 @@ export const useCart = create<CartState>()(
             unitCost: product.purchasePrice ?? 0,
             discount: 0,
             stock: product.stock,
+            taxId: product.taxId ?? "",
           };
           return { lines: [...s.lines, line] };
         }),
@@ -259,13 +263,27 @@ export const useCart = create<CartState>()(
   ),
 );
 
-/** Totals for the cart as it stands. `cashStep`: the currency's cash rounding (0 = none). */
-export function cartTotals(s: CartContents, cashStep = 0) {
+/** The cart's lines with the tax each is sold with (none when the shop has tax off). */
+export function taxedLines(lines: CartLine[], tax: TaxConfig) {
+  return lines.map((l) => ({ ...l, ...taxForProduct(l.taxId, tax) }));
+}
+
+/**
+ * Totals for the cart as it stands. `cashStep`: the currency's cash rounding (0 = none); `tax`:
+ * the shop's tax setup.
+ */
+export function cartTotals(
+  s: CartContents,
+  cashStep = 0,
+  tax: TaxConfig = NO_TAX_CONFIG,
+) {
+  const lines = taxedLines(s.lines, tax);
   return computeTotals(
-    s.lines,
+    lines,
     s.discount,
     s.tendered ?? Number.MAX_SAFE_INTEGER,
     s.customerId && s.useCredit ? s.credit : 0,
-    roundingFor(s.lines, s.discount, cashStep),
+    roundingFor(lines, s.discount, cashStep, tax.inclusive),
+    tax.inclusive,
   );
 }

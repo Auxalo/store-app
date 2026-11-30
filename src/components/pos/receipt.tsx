@@ -111,7 +111,27 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
             value={`− ${f.money(sale.discount, "always")}`}
           />
         ) : null}
+        {sale.taxInclusive === false
+          ? (sale.taxes ?? []).map((x) => (
+              <Line
+                key={`${x.name}${x.rate}`}
+                label={`${x.name} ${f.number(x.rate / 100)}%`}
+                value={f.money(x.tax, "always")}
+                testId="receipt-tax"
+              />
+            ))
+          : null}
         <Line label={t("total")} value={f.money(sale.total, "always")} bold />
+        {sale.taxInclusive !== false
+          ? (sale.taxes ?? []).map((x) => (
+              <Line
+                key={`${x.name}${x.rate}`}
+                label={`${x.name} ${f.number(x.rate / 100)}% (${t("taxBase")} ${f.money(x.base, "always")})`}
+                value={f.money(x.tax, "always")}
+                testId="receipt-tax"
+              />
+            ))
+          : null}
         {(sale.creditUsed ?? 0) > 0 ? (
           <Line
             label={t("paidFromCredit")}
