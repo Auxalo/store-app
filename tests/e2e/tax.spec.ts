@@ -63,7 +63,8 @@ test("tax: off shows nothing; on with VAT 15% added on top, a product with No ta
   await cart.getByTestId("complete-sale").click();
 
   const receipt = page.locator("#print-receipt");
-  await expect(receipt.getByTestId("receipt-tax")).toContainText("VAT ১৫%");
+  // One line: the tax name and the amount, no percentage.
+  await expect(receipt.getByTestId("receipt-tax")).toHaveText(/^VATs*৳১৫.০০$/);
   await expect(receipt.getByTestId("receipt-tax")).toContainText("৳১৫.০০");
   await expect(receipt).toContainText("৳১৬৫.০০");
 
@@ -130,9 +131,10 @@ test("tax: one applied to a product category, edited, then deleted; old receipts
   await expect(cart.getByTestId("cart-total")).toHaveText("৳২০০");
   await cart.getByTestId("complete-sale").click();
   const receipt = page.locator("#print-receipt");
-  await expect(receipt.getByTestId("receipt-tax")).toHaveCount(2);
-  await expect(receipt).toContainText("Low ১০%");
-  await expect(receipt).toContainText("VAT ১৫%");
+  // One line for both rates: 9,09 (milk, 10% inside 100) + 13,04 (soap, 15% inside 100).
+  await expect(receipt.getByTestId("receipt-tax")).toHaveCount(1);
+  await expect(receipt.getByTestId("receipt-tax")).toContainText("৳২২.১৩");
+  await expect(receipt).not.toContainText("%");
 
   // Delete Low: gone from the list, the old receipt still shows it.
   await page.goto("/customize/tax");
@@ -146,5 +148,7 @@ test("tax: one applied to a product category, edited, then deleted; old receipts
   await expect(page.getByTestId("tax-rate")).toHaveCount(1);
   await page.goto("/sales");
   await page.getByTestId("sale-row").first().click();
-  await expect(page.locator("#print-receipt")).toContainText("Low ১০%");
+  await expect(
+    page.locator("#print-receipt").getByTestId("receipt-tax"),
+  ).toContainText("৳২২.১৩");
 });

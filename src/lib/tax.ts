@@ -93,3 +93,18 @@ export function taxForProduct(
 
 /** "22" or "5,5" style percent text from hundredths (the % sign is added by the caller). */
 export const ratePercent = (rate: number) => rate / 100;
+
+/**
+ * The one tax line on a receipt: the tax's name ("IVA", "VAT") when all of the bill's taxes share it,
+ * else `fallback`; and the amount, all rates together. Null when the bill had no tax.
+ */
+export function receiptTaxLine(
+  sale: { tax?: number; taxes?: Array<{ name: string; tax: number }> },
+  fallback: string,
+): { label: string; amount: number } | null {
+  const taxes = sale.taxes ?? [];
+  if (taxes.length === 0) return null;
+  const names = new Set(taxes.map((x) => x.name.trim()).filter(Boolean));
+  const label = names.size === 1 ? [...names][0] : fallback;
+  return { label, amount: sale.tax ?? taxes.reduce((n, x) => n + x.tax, 0) };
+}

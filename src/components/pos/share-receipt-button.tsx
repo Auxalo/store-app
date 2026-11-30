@@ -21,6 +21,7 @@ import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { normalizePhone } from "@/lib/phone";
 import { itemCount, saleStanding } from "@/lib/sale-math";
+import { receiptTaxLine } from "@/lib/tax";
 
 const NO_PROFILE: StoreProfile = { name: "", address: "", phone: "" };
 
@@ -87,10 +88,10 @@ export function ShareReceiptButton({
     lines.push("--------------------");
     if (sale.discount > 0)
       lines.push(`${t("discount")}: − ${f.money(sale.discount, "always")}`);
-    const taxText = (sale.taxes ?? []).map(
-      (x) =>
-        `${x.name} ${f.number(x.rate / 100)}%: ${f.money(x.tax, "always")}`,
-    );
+    const taxLine = receiptTaxLine(sale, t("tax"));
+    const taxText = taxLine
+      ? [`${taxLine.label}: ${f.money(taxLine.amount, "always")}`]
+      : [];
     if (sale.taxInclusive === false) lines.push(...taxText);
     lines.push(`${t("total")}: ${f.money(sale.total, "always")}`);
     if (sale.taxInclusive !== false) lines.push(...taxText);

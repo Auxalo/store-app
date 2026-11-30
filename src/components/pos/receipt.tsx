@@ -9,6 +9,7 @@ import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { PAPER } from "@/lib/print/paper";
 import { itemCount, saleStanding } from "@/lib/sale-math";
+import { receiptTaxLine } from "@/lib/tax";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/stores/preferences";
 
@@ -34,6 +35,8 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
   const profile = useSetting<StoreProfile>("store.profile", NO_PROFILE).value;
   const footer = useSetting<string>("receipt.footer", "").value;
   const itemName = (i: SaleItem) => i.productName;
+  // One tax line: "IVA €1,73" (all rates together, no percentages).
+  const taxLine = receiptTaxLine(sale, t("tax"));
 
   return (
     <div
@@ -111,27 +114,21 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
             value={`− ${f.money(sale.discount, "always")}`}
           />
         ) : null}
-        {sale.taxInclusive === false
-          ? (sale.taxes ?? []).map((x) => (
-              <Line
-                key={`${x.name}${x.rate}`}
-                label={`${x.name} ${f.number(x.rate / 100)}%`}
-                value={f.money(x.tax, "always")}
-                testId="receipt-tax"
-              />
-            ))
-          : null}
+        {taxLine && sale.taxInclusive === false ? (
+          <Line
+            label={taxLine.label}
+            value={f.money(taxLine.amount, "always")}
+            testId="receipt-tax"
+          />
+        ) : null}
         <Line label={t("total")} value={f.money(sale.total, "always")} bold />
-        {sale.taxInclusive !== false
-          ? (sale.taxes ?? []).map((x) => (
-              <Line
-                key={`${x.name}${x.rate}`}
-                label={`${x.name} ${f.number(x.rate / 100)}% (${t("taxBase")} ${f.money(x.base, "always")})`}
-                value={f.money(x.tax, "always")}
-                testId="receipt-tax"
-              />
-            ))
-          : null}
+        {taxLine && sale.taxInclusive !== false ? (
+          <Line
+            label={taxLine.label}
+            value={f.money(taxLine.amount, "always")}
+            testId="receipt-tax"
+          />
+        ) : null}
         {(sale.creditUsed ?? 0) > 0 ? (
           <Line
             label={t("paidFromCredit")}
