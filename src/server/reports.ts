@@ -1,5 +1,5 @@
 import type { Db } from "mongodb";
-import type { Expense, Purchase, ReturnDoc } from "@/db/local/types";
+import type { Expense, Purchase, ReturnDoc, SaleItem } from "@/db/local/types";
 import {
   type DayRange,
   rangeBounds,
@@ -91,6 +91,8 @@ export async function serverSummary(
           "items.productNameBn": 1,
           "items.unit": 1,
           "items.qty": 1,
+          // Base units in one of the line's unit (a strip of 10): absent on grocery lines.
+          "items.factor": 1,
           "items.unitCost": 1,
           "items.lineTotal": 1,
         },
@@ -129,13 +131,18 @@ export async function serverSummary(
   const products = await db
     .collection("products")
     .find({ storeId, _id: { $in: [...productIds] as never[] } })
-    .project({ categoryId: 1 })
+    .project({ categoryId: 1, unit: 1 })
     .toArray();
   const category = new Map(
     products.map((p) => [
       String(p._id),
       (p.categoryId as string | null) ?? null,
     ]),
+  );
+  // Product rows count base units, so one sold in a pack level is named in its base unit, exactly
+  // as the device names it (src/reports/local.ts).
+  const unit = new Map(
+    products.map((p) => [String(p._id), p.unit as SaleItem["unit"]]),
   );
 
   return summarize({
@@ -147,5 +154,6 @@ export async function serverSummary(
     purchases: purchases.map((p) => strip(p) as unknown as Purchase),
     findSale: (id) => known.get(id),
     categoryOf: (id) => category.get(id) ?? null,
+    unitOf: (id) => unit.get(id),
   });
 }

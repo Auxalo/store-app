@@ -10,7 +10,8 @@ import {
   SidebarProvider,
   SidebarTrigger,
 } from "@/components/ui/sidebar";
-import { findNavItem } from "@/config/nav";
+import { findNavItem, navLabel } from "@/config/nav";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { AppSidebar } from "./app-sidebar";
 import { BottomNav } from "./bottom-nav";
 import { CurrencySync } from "./currency-sync";
@@ -23,6 +24,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const t = useTranslations("nav");
   const pathname = usePathname();
   const current = findNavItem(pathname);
+  const businessType = useBusinessType();
 
   return (
     <SidebarProvider>
@@ -32,7 +34,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         <header className="sticky top-0 z-20 flex h-14 shrink-0 items-center gap-2 border-b bg-background px-3 md:px-4">
           <SidebarTrigger className="max-md:hidden" />
           <h1 className="min-w-0 flex-1 truncate text-base font-semibold md:text-lg">
-            {current ? t(current.key) : null}
+            {current ? t(navLabel(current.key, businessType) as never) : null}
           </h1>
           <SyncBadge />
           <LanguageSwitch />

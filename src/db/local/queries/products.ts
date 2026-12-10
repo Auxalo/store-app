@@ -24,7 +24,8 @@ const SMALL_SET = 100;
 /**
  * Searches products on this device, never touching the network.
  *
- * Matches English name, Bangla name, SKU and barcode. The first lookup uses the `*searchWords`
+ * Matches English name, Bangla name, SKU, barcode and aliases (a medicine's generic name, strength
+ * or company: see derivedSearchFields). The first lookup uses the `*searchWords`
  * index (prefix match on one word), so it stays fast with tens of thousands of products; the
  * remaining words and filters are then applied to that small candidate set.
  */

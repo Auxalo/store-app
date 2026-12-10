@@ -1,5 +1,6 @@
 import type { BillingStamp } from "@/billing/state";
 import type { CommandType, SyncCollection } from "@/commands/definitions";
+import type { PackLevel, PriceRef } from "@/lib/packs";
 import type { UnitCode } from "@/lib/units";
 import type { ExpenseCategory } from "@/schemas/expense";
 import type { StockMovementType } from "@/schemas/product";
@@ -45,6 +46,21 @@ export interface Product extends SyncedBase {
   isActive: boolean;
   /** Tax category: "" or absent = the shop's default, "none" = no tax, else a category id. */
   taxId?: string;
+  // Pharmacy (all absent on a grocery item: one unit, no MRP, no discount limit). `unit` is the
+  // BASE unit, and `purchasePrice` / `sellingPrice` are per base unit.
+  /** Bigger levels it is sold in (strip, box), small to big (see src/lib/packs.ts). */
+  packs?: PackLevel[];
+  /** Printed MRP in poisha for `mrpPer` base units. With an MRP, `sellingPrice` is derived from it. */
+  mrp?: number | null;
+  mrpPer?: number | null;
+  /** What the MRP was until the owner last changed it, and when (kept by the server). */
+  previousMrp?: number | null;
+  previousMrpPer?: number | null;
+  mrpChangedAt?: string | null;
+  /** Extra words to find it by: generic name, strength, company. */
+  aliases?: string;
+  /** The most discount it may get, in basis points: 0 = never discounted; absent/null = no limit. */
+  maxDiscountBp?: number | null;
   /** Normalized words for the search index. Computed on this device, never synced. */
   searchWords: string[];
   /** Normalised name, so lists sort A-Z the same way on the device and the server. */
@@ -140,8 +156,15 @@ export interface SaleItem {
   productId: string;
   productName: string;
   productNameBn: string;
+  /** The unit the line was sold in (the product's own, or a pack level such as "strip"). */
   unit: UnitCode;
+  /** Milli-units of `unit`. */
   qty: number;
+  /** Base units in one of `unit`; stock moved by qty × factor. Absent = 1 (every older line). */
+  factor?: number;
+  /** The MRP the line was priced from (pharmacy). */
+  priceRef?: PriceRef;
+  /** Prices and cost per 1 of `unit`. */
   listPrice: number;
   unitPrice: number;
   unitCost: number;
@@ -303,8 +326,14 @@ export interface ReturnLine {
   productId: string;
   productName: string;
   productNameBn: string;
+  /** The unit it came back in (any level of the product). */
   unit: UnitCode;
+  /** Milli-units of `unit`. */
   qty: number;
+  /** Base units in one of `unit`. Absent on older returns: the sold line's factor. */
+  factor?: number;
+  /** Milli base units that came back. Absent on older returns: qty × the sold line's factor. */
+  qtyBase?: number;
   /** Refund per unit (the sale price, or for purchases the cost). */
   unitAmount: number;
   /** What went back for this whole line, after discounts (a sale return). */

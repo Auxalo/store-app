@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_FACTOR } from "@/lib/packs";
 import { lineTotal } from "@/lib/qty";
 import { idSchema } from "./common";
 import { unitCodeSchema } from "./unit";
@@ -19,9 +20,18 @@ export const saleReturnLine = z.object({
   productId: idSchema,
   productName: text(120).min(1),
   productNameBn: text(120).default(""),
+  /** The unit the person returned it in (any level of the product, e.g. tablets from a strip). */
   unit: unitCodeSchema,
+  /** Milli-units of `unit`. */
   qty: z.number().int().min(1),
-  /** Refund per 1 unit: what the customer paid for it (before any discount). */
+  /** Base units in one of `unit`. Absent on older returns: the sold line's own factor. */
+  factor: z.number().int().min(1).max(MAX_FACTOR).optional(),
+  /**
+   * Milli BASE units coming back (qty × factor): the only quantity that is checked, refunded and
+   * put back on the shelf (see src/lib/refund.ts). Absent on older returns: qty × the line's factor.
+   */
+  qtyBase: z.number().int().min(1).optional(),
+  /** Refund per 1 of `unit`: what the customer paid for it (before any discount). */
   unitPrice: money,
   /**
    * What goes back for this whole line, after the line's discount and its share of the bill
@@ -44,12 +54,33 @@ const saleReturnBase = z.object({
   restock: z.boolean().default(true),
   notes: text(300).default(""),
 });
-export const saleReturnInput = saleReturnBase;
+/**
+ * A line's `qtyBase` (when sent) is `qty × factor`. The server checks, refunds and restocks
+ * `qtyBase`, while `qty`/`unit`/`factor` are what the return reads, so a line that says "1 tablet"
+ * must not move a whole strip. Checked on the input AND on the pushed payload: the server
+ * validates pushed operations with the payload schema.
+ */
+const qtyBaseAgrees = (
+  r: { lines: Array<{ qty: number; factor?: number; qtyBase?: number }> },
+  ctx: z.RefinementCtx,
+) => {
+  r.lines.forEach((l, i) => {
+    if (l.qtyBase !== undefined && l.qtyBase !== l.qty * (l.factor ?? 1))
+      ctx.addIssue({
+        code: "custom",
+        path: ["lines", i, "qtyBase"],
+        message: "invalidNumber",
+      });
+  });
+};
+export const saleReturnInput = saleReturnBase.superRefine(qtyBaseAgrees);
 /** The device adds the return number and who the sale was for. */
-export const saleReturnPayload = saleReturnBase.extend({
-  returnNo: z.string().min(1).max(40),
-  customerId: idSchema.nullable(),
-});
+export const saleReturnPayload = saleReturnBase
+  .extend({
+    returnNo: z.string().min(1).max(40),
+    customerId: idSchema.nullable(),
+  })
+  .superRefine(qtyBaseAgrees);
 
 export const purchaseReturnLine = z.object({
   itemIndex: z.number().int().min(0),

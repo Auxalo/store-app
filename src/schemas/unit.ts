@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isDefaultUnit } from "@/lib/units";
+import { isDefaultUnit, isPharmacyUnit } from "@/lib/units";
 
 /** The code of a unit: a built-in one ("kg") or one the shop added ("u_<id>"). */
 export const unitCodeSchema = z
@@ -24,13 +24,20 @@ const baseUnit = z.object({
   removed: z.boolean().default(false),
 });
 
-export const unitSaveInput = baseUnit.refine(
-  (u) => u.name.length > 0 || isDefaultUnit(u.code),
-  { path: ["name"], error: "required" },
-);
+/** A pharmacy unit (tablet, strip...) is always counted in whole numbers: a level is never split. */
+const wholeIfPharmacy = (u: { code: string; decimals: number }) =>
+  u.decimals === 0 || !isPharmacyUnit(u.code);
+
+export const unitSaveInput = baseUnit
+  .refine((u) => u.name.length > 0 || isDefaultUnit(u.code), {
+    path: ["name"],
+    error: "required",
+  })
+  .refine(wholeIfPharmacy, { path: ["decimals"], error: "wholeUnit" });
 export const unitSavePayload = baseUnit
   .extend({ baseVersion: z.number().int().min(0) })
   .refine((u) => u.name.length > 0 || isDefaultUnit(u.code), {
     path: ["name"],
     error: "required",
-  });
+  })
+  .refine(wholeIfPharmacy, { path: ["decimals"], error: "wholeUnit" });

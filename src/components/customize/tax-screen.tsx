@@ -7,6 +7,7 @@ import { useEffect, useId, useState } from "react";
 import { toast } from "sonner";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
+import { useRefusalText } from "@/components/shared/refusal-text";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -14,6 +15,7 @@ import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { useCategories } from "@/data/hooks";
 import type { Category } from "@/db/local/types";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useTaxSetting } from "@/hooks/use-tax";
 import { useFormat } from "@/i18n/use-format";
 import { newId } from "@/lib/ids";
@@ -33,6 +35,11 @@ export function TaxScreen() {
   const t = useTranslations("customize.tax");
   const tn = useTranslations("common");
   const tp = useTranslations("products");
+  const tv = useTranslations("validation");
+  const refusal = useRefusalText();
+  // A pharmacy's MRPs include VAT: tax is never added on top while it is one (the device and the
+  // server refuse it).
+  const pharmacy = useBusinessType() === "pharmacy";
   const f = useFormat();
   const locale = usePreferences((s) => s.locale);
   const { role } = useProfile();
@@ -65,8 +72,8 @@ export function TaxScreen() {
       await save(next);
       toast.success(t("saved"));
       return true;
-    } catch {
-      toast.error(tn("somethingWrong"));
+    } catch (error) {
+      toast.error(refusal(error));
       return false;
     } finally {
       setSaving(false);
@@ -145,7 +152,7 @@ export function TaxScreen() {
                 <button
                   key={String(inclusive)}
                   type="button"
-                  disabled={!mayChange || saving}
+                  disabled={!mayChange || saving || (pharmacy && !inclusive)}
                   aria-pressed={config.inclusive === inclusive}
                   onClick={() => {
                     if (config.inclusive !== inclusive)
@@ -168,6 +175,14 @@ export function TaxScreen() {
                 </button>
               ))}
             </div>
+            {pharmacy ? (
+              <p
+                className="text-sm text-muted-foreground"
+                data-testid="tax-pharmacy"
+              >
+                {tv("pharmacyNeedsInclusiveTax")}
+              </p>
+            ) : null}
           </section>
 
           <section className="flex flex-col gap-2">

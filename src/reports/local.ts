@@ -75,6 +75,7 @@ export async function loadSummary(
     (p): p is Product => !!p,
   );
   const category = new Map(products.map((p) => [p.id, p.categoryId]));
+  const unit = new Map(products.map((p) => [p.id, p.unit]));
 
   return summarize({
     range,
@@ -85,6 +86,8 @@ export async function loadSummary(
     purchases,
     findSale: (id) => known.get(id),
     categoryOf: (id) => category.get(id) ?? null,
+    // Only products sold in pack levels need it (their rows count base units).
+    unitOf: (id) => unit.get(id),
   });
 }
 

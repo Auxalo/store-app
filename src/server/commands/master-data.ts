@@ -19,6 +19,17 @@ export interface MasterConfig {
   criticalFields: readonly string[];
   /** Fields kept with the record that are worked out from its others (search words, sort key). */
   derive?: (doc: Record<string, unknown>) => Record<string, unknown>;
+  /**
+   * Checks an edit against the stored record before anything is written (a product's base unit
+   * cannot change once stock has moved). It may add to `effective` (a product's selling price
+   * follows its MRP) and return extra fields to set that are not edits of their own (when the
+   * MRP changed). An `error` refuses the edit.
+   */
+  refine?: (
+    ctx: ServerCtx,
+    before: StoredDoc,
+    effective: Record<string, unknown>,
+  ) => Promise<{ error?: string; also?: Record<string, unknown> }>;
 }
 
 export interface StoredDoc extends Document {
@@ -128,6 +139,8 @@ export async function masterUpdate(
     }
   }
   if (Object.keys(effective).length === 0) return applied(cfg, doc);
+  const refined = (await cfg.refine?.(ctx, doc, effective)) ?? {};
+  if (refined.error) return { status: "rejected", error: refined.error };
 
   const version = doc.version + 1;
   const syncSeq = await allocSeq(ctx.db, ctx.session, ctx.storeId);
@@ -147,6 +160,7 @@ export async function masterUpdate(
               priceChangedAt: new Date().toISOString(),
             }
           : {}),
+        ...refined.also,
         ...Object.fromEntries(
           Object.keys(effective).map((field) => [
             `fieldVersions.${field}`,

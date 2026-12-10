@@ -23,6 +23,8 @@ export interface ReceiptModel {
   totals: Array<{ label: string; value: string; bold?: boolean }>;
   /** The customer's account after the bill (previous due, total due, advance). */
   standing: Array<{ label: string; value: string; bold?: boolean }>;
+  /** A line of small print over the thank-you (a pharmacy: "All prices include VAT"). */
+  note?: string;
   footer: string;
 }
 
@@ -171,6 +173,11 @@ export function layoutReceipt(
     for (const row of model.standing) pair(row.label, row.value, !!row.bold);
   }
   y += Math.round(lineH / 2);
+  if (model.note)
+    for (const l of lineFit(model.note, false, size)) {
+      text(l, { align: "center" });
+      y += lineH;
+    }
   for (const l of lineFit(model.footer, false, size)) {
     text(l, { align: "center" });
     y += lineH;

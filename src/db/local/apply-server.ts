@@ -1,4 +1,5 @@
 import type { SyncCollection } from "@/commands/definitions";
+import { stockQty } from "@/lib/packs";
 import { resolveSplit } from "@/lib/refund";
 import { computeTotals, qtyByProduct } from "@/lib/sale-math";
 import { derivedSearchFields } from "@/lib/search-fields";
@@ -117,6 +118,8 @@ function overlay(doc: Doc, op: OutboxOp): Doc {
 /**
  * A sale (sign +1) or its cancellation (sign −1) touches several records. Replay the part that
  * concerns this one: the product's stock, the customer's balance, or the sale's own status.
+ * A sale line moves `qty × factor` base units (see stockQty); a cancellation's lines are already
+ * in base units.
  */
 function overlaySale(doc: Doc, op: OutboxOp, sign: 1 | -1): Doc {
   const p = op.payload as {
@@ -126,7 +129,7 @@ function overlaySale(doc: Doc, op: OutboxOp, sign: 1 | -1): Doc {
     due?: number;
     voidPayment?: boolean;
     paymentAmount?: number;
-    lines: Array<{ productId: string; qty: number }>;
+    lines: Array<{ productId: string; qty: number; factor?: number }>;
     discount?: number;
     tendered?: number;
     creditUsed?: number;
@@ -214,6 +217,9 @@ function overlayReturn(doc: Doc, op: OutboxOp, kind: "sale" | "purchase"): Doc {
     lines: Array<{
       productId: string;
       qty: number;
+      /** A sale return line's level and the base units it brings back (absent: factor 1). */
+      factor?: number;
+      qtyBase?: number;
       unitPrice?: number;
       unitCost?: number;
     }>;
@@ -223,7 +229,13 @@ function overlayReturn(doc: Doc, op: OutboxOp, kind: "sale" | "purchase"): Doc {
     restock?: boolean;
   };
   const bump = { version: doc.version + 1, updatedAt: op.createdAt };
-  const qty = qtyByProduct(p.lines).get(doc.id);
+  // Stock moves in base units (4 tablets back from a strip line are 4 tablets, not 4 strips).
+  const qty = qtyByProduct(
+    p.lines.map((l) => ({
+      productId: l.productId,
+      qty: l.qtyBase ?? stockQty(l),
+    })),
+  ).get(doc.id);
   if (qty !== undefined) {
     if (kind === "sale")
       return p.restock

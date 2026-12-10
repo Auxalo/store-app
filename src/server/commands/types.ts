@@ -13,6 +13,11 @@ export interface ServerCtx {
   /** When the action happened on the device (canonical UTC ISO). Used for last-write-wins. */
   opCreatedAt: string;
   /**
+   * The payload version the device wrote the operation in (absent = the current one). A handler
+   * whose math changed between versions keeps an older operation on the math its device used.
+   */
+  schemaVersion?: number;
+  /**
    * What the "prepare" step already read inside this transaction (the sold products, the customer),
    * so the handler does not read the same records again. Nothing here may outlive the operation.
    */

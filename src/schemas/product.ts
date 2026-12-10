@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_FACTOR, mrpProblem, packProblem } from "@/lib/packs";
 import { idSchema } from "./common";
 import { unitCodeSchema } from "./unit";
 
@@ -14,6 +15,14 @@ const qty = z
   .min(0, { error: "invalidNumber" })
   .max(1_000_000_000_000);
 const text = (max: number) => z.string().trim().max(max);
+
+/** One pack level above the base unit (see src/lib/packs.ts). */
+export const packLevelSchema = z.object({
+  unit: unitCodeSchema,
+  /** Whole base units in one of this level. */
+  base: z.number().int().min(2).max(MAX_FACTOR),
+  barcode: text(60).optional(),
+});
 
 // Field validators WITHOUT defaults. Edits are built from these: `.partial()` on a schema that has
 // `.default()` values would fill every untouched field with its default and wipe real data.
@@ -31,6 +40,38 @@ const shape = {
   isActive: z.boolean(),
   /** Tax category: "" = the shop's default, "none" = no tax, else a category id (see src/lib/tax.ts). */
   taxId: text(60),
+  // Pharmacy fields. All optional: a product without them (every grocery item) works as before.
+  /** Bigger levels the product is sold in (strip, box), small to big; [] = none. */
+  packs: z.array(packLevelSchema).max(2),
+  /** Printed MRP in poisha, for `mrpPer` base units; null = no MRP. Sets `sellingPrice` itself. */
+  mrp: z.number().int().min(1).max(10_000_000_000).nullable(),
+  mrpPer: z.number().int().min(1).max(MAX_FACTOR).nullable(),
+  /** Extra words to find it by: generic name, strength, company. */
+  aliases: text(200),
+  /** The most discount it may get, in basis points: 0 = never discounted; null = no limit. */
+  maxDiscountBp: z.number().int().min(0).max(10_000).nullable(),
+};
+
+/** Pack and MRP rules on a product (or on an edit, which may not know the base unit). */
+const packsValid = (
+  p: {
+    unit?: string;
+    packs?: Array<{ unit: string; base: number }>;
+    mrp?: number | null;
+    mrpPer?: number | null;
+  },
+  ctx: z.RefinementCtx,
+  path: (field: string) => PropertyKey[] = (field) => [field],
+) => {
+  const packs = packProblem(p.unit, p.packs);
+  if (packs)
+    ctx.addIssue({ code: "custom", path: path("packs"), message: packs });
+  // An edit that changes only one of them is checked by whoever knows the rest of the product.
+  if (p.mrp !== undefined && p.packs !== undefined) {
+    const mrp = mrpProblem(p);
+    if (mrp)
+      ctx.addIssue({ code: "custom", path: path("mrpPer"), message: mrp });
+  }
 };
 
 /** Prices in poisha, quantities in milli-units (see src/lib/money.ts and qty.ts). */
@@ -47,14 +88,25 @@ export const productFieldsSchema = z.object({
   description: shape.description.default(""),
   isActive: shape.isActive.default(true),
   taxId: shape.taxId.default(""),
+  // No defaults: a product saved without them keeps none (absent = no packs, no MRP, no limit).
+  packs: shape.packs.optional(),
+  mrp: shape.mrp.optional(),
+  mrpPer: shape.mrpPer.optional(),
+  aliases: shape.aliases.optional(),
+  maxDiscountBp: shape.maxDiscountBp.optional(),
 });
 export type ProductFields = z.infer<typeof productFieldsSchema>;
 
 export const PRODUCT_FIELDS = Object.keys(shape) as Array<keyof ProductFields>;
-/** Fields where two devices disagreeing needs a person to decide. */
+/**
+ * Fields where two devices disagreeing needs a person to decide. The printed MRP is a price too
+ * (a grocery edit never sends it, so nothing changes for a grocery shop).
+ */
 export const PRODUCT_CRITICAL_FIELDS = [
   "purchasePrice",
   "sellingPrice",
+  "mrp",
+  "mrpPer",
 ] as const;
 
 export const productChangesSchema = z
@@ -89,15 +141,16 @@ const pricesPositive = (
 };
 
 /** What a person may create: name, purchase price and selling price are required and non-zero. */
-export const productCreateInput = productCreatePayload.superRefine((p, ctx) =>
+export const productCreateInput = productCreatePayload.superRefine((p, ctx) => {
   pricesPositive(
     {
       purchasePrice: p.purchasePrice,
       sellingPrice: p.sellingPrice,
     },
     ctx,
-  ),
-);
+  );
+  packsValid(p, ctx);
+});
 
 export const productUpdatePayload = z.object({
   id: idSchema,
@@ -111,9 +164,10 @@ export const productUpdateInput = z
     id: idSchema,
     changes: productChangesSchema,
   })
-  .superRefine((p, ctx) =>
-    pricesPositive(p.changes, ctx, (field) => ["changes", field]),
-  );
+  .superRefine((p, ctx) => {
+    pricesPositive(p.changes, ctx, (field) => ["changes", field]);
+    packsValid(p.changes, ctx, (field) => ["changes", field]);
+  });
 
 export const productDeleteInput = z.object({ id: idSchema });
 export const productDeletePayload = productDeleteInput.extend({

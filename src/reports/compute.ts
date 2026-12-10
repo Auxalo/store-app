@@ -8,8 +8,10 @@ import type {
   SaleItem,
 } from "@/db/local/types";
 import { DEFAULT_TIME_ZONE } from "@/lib/constants";
+import { divRound } from "@/lib/money";
+import { stockQty } from "@/lib/packs";
 import { lineTotal } from "@/lib/qty";
-import { returnSplit } from "@/lib/refund";
+import { returnLineBase, returnSplit } from "@/lib/refund";
 
 /**
  * Report maths as plain functions over plain records, so the same code gives the same answer on a
@@ -23,6 +25,8 @@ import { returnSplit } from "@/lib/refund";
  *  - Expenses: active expenses on their `date`. Net profit = profit minus expenses.
  *  - Purchases are shown as money spent on stock; they are not deducted again (the cost is
  *    already inside profit when the goods are sold).
+ *  - Quantities per product are in BASE units: a line sold in strips of 10 counts 10 tablets a
+ *    strip (see src/lib/packs.ts), so strips, boxes and loose tablets of one medicine add up.
  */
 
 export interface SaleWithItems extends Sale {
@@ -94,6 +98,12 @@ export interface ReportInput {
   findSale: (id: string) => SaleWithItems | undefined;
   /** productId → categoryId. */
   categoryOf: (productId: string) => string | null;
+  /**
+   * productId → its base unit, when known. A product row counts base units, so a row whose first
+   * line was sold in a pack level (a strip) is named in the base unit instead (absent: named by the
+   * first line sold in the base unit, else by the pack line's own unit).
+   */
+  unitOf?: (productId: string) => SaleItem["unit"] | undefined;
 }
 
 export interface ProductRow {
@@ -101,7 +111,7 @@ export interface ProductRow {
   name: string;
   nameBn: string;
   unit: SaleItem["unit"];
-  /** Net of returns (sold − returned). */
+  /** Net of returns (sold − returned), in milli base units. */
   qty: number;
   /** Sold, and returned, separately (milli-units). */
   soldQty: number;
@@ -174,6 +184,14 @@ export interface Summary {
 
 const costOf = (item: SaleItem) => lineTotal(item.unitCost, item.qty);
 
+/**
+ * The cost of `base` milli base units of a sale line (its unit cost is per line unit): 4 tablets of
+ * a strip line cost 4/10 of the strip. For a line returned in its own unit this is exactly
+ * lineTotal(unitCost, qty), as before.
+ */
+const baseCostOf = (item: SaleItem, base: number) =>
+  divRound(item.unitCost * base, (item.factor ?? 1) * 1000);
+
 /** The sale's own discount spread over its lines, so product profit adds up to sale profit. */
 function lineShare(sale: SaleWithItems, item: SaleItem): number {
   const gross = sale.items.reduce((sum, i) => sum + i.lineTotal, 0);
@@ -199,17 +217,28 @@ export function summarize(input: ReportInput): Summary {
     { categoryId: string | null; qty: number; revenue: number; profit: number }
   >();
 
+  // Rows whose unit was taken from a pack-level line (a strip): a base-unit line renames them.
+  const namedByPack = new Set<string>();
   const addProduct = (
     item: SaleItem,
     qty: number,
     revenue: number,
     cost: number,
   ) => {
-    const row = products.get(item.productId) ?? {
+    const packLine = (item.factor ?? 1) !== 1;
+    const existing = products.get(item.productId);
+    if (existing && !packLine && namedByPack.has(item.productId)) {
+      existing.unit = item.unit;
+      namedByPack.delete(item.productId);
+    }
+    // A row is named by its first line (as always), unless that line was sold in a pack level.
+    const known = packLine ? input.unitOf?.(item.productId) : undefined;
+    if (!existing && packLine && !known) namedByPack.add(item.productId);
+    const row = existing ?? {
       productId: item.productId,
       name: item.productName,
       nameBn: item.productNameBn,
-      unit: item.unit,
+      unit: known ?? item.unit,
       qty: 0,
       soldQty: 0,
       returnedQty: 0,
@@ -277,7 +306,7 @@ export function summarize(input: ReportInput): Summary {
       payments.set(sale.paymentMethod, pay);
     }
     for (const item of sale.items)
-      addProduct(item, item.qty, lineShare(sale, item), costOf(item));
+      addProduct(item, stockQty(item), lineShare(sale, item), costOf(item));
   }
 
   let returns = 0;
@@ -302,11 +331,13 @@ export function summarize(input: ReportInput): Summary {
     for (const line of ret.lines) {
       const item = sale?.items[line.itemIndex];
       if (!item) continue;
-      const lineCost = lineTotal(item.unitCost, line.qty);
+      // In base units: 4 tablets back from a strip line are 4 tablets (older returns: factor 1).
+      const base = returnLineBase(line, item.factor ?? 1);
+      const lineCost = baseCostOf(item, base);
       returnedCost += lineCost;
       addProduct(
         item,
-        -line.qty,
+        -base,
         -(line.amount ?? lineTotal(line.unitAmount, line.qty)),
         -lineCost,
       );

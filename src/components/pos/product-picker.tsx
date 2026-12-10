@@ -21,10 +21,18 @@ import { useCategories, useList, useProductLookup } from "@/data/hooks";
 import { useDataMode } from "@/data/mode-store";
 import { stockStatus } from "@/db/local/queries/products";
 import type { Product } from "@/db/local/types";
-import { useUnits } from "@/hooks/use-units";
+import { useBusinessType, usePharmacyPolicy } from "@/hooks/use-business-type";
+import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { defaultDiscountBp } from "@/lib/business-type";
 import { refocusOnComputer } from "@/lib/focus";
 import { bnToEn } from "@/lib/numerals";
+import {
+  defaultLevelFactor,
+  levelOfFactor,
+  listPriceFor,
+  stockQty,
+} from "@/lib/packs";
 import { cn } from "@/lib/utils";
 import { useCart } from "@/stores/cart";
 import { usePreferences } from "@/stores/preferences";
@@ -43,10 +51,18 @@ export function ProductPicker({
 }) {
   const t = useTranslations();
   const { name: unitName } = useUnits();
+  const packQty = usePackQty();
   const f = useFormat();
   const locale = usePreferences((s) => s.locale);
-  const addProduct = useCart((s) => s.addProduct);
+  const addToCart = useCart((s) => s.addProduct);
   const lines = useCart((s) => s.lines);
+  const pharmacy = useBusinessType() === "pharmacy";
+  const policy = usePharmacyPolicy();
+  // A pharmacy line starts with the shop's default discount (never above what the product allows).
+  const addProduct = (p: Product) =>
+    addToCart(p, 1000, {
+      discountBp: pharmacy ? defaultDiscountBp(policy, p) : 0,
+    });
 
   const [query, setQuery] = useState("");
   const deferred = useDeferredValue(query);
@@ -75,8 +91,9 @@ export function ProductPicker({
 
   const inCart = useMemo(() => {
     const totals = new Map<string, number>();
+    // In base units: a strip of 10 counts 10 tablets.
     for (const l of lines)
-      totals.set(l.productId, (totals.get(l.productId) ?? 0) + l.qty);
+      totals.set(l.productId, (totals.get(l.productId) ?? 0) + stockQty(l));
     return totals;
   }, [lines]);
 
@@ -210,6 +227,9 @@ export function ProductPicker({
               const p = items[row.index];
               const status = stockStatus(p);
               const count = inCart.get(p.id);
+              // The price of the unit a tap adds (the strip of a medicine that has one).
+              const factor = defaultLevelFactor(p);
+              const level = levelOfFactor(p, factor);
               return (
                 <div
                   key={row.key}
@@ -242,13 +262,15 @@ export function ProductPicker({
                           p.stock <= 0 && "text-destructive",
                         )}
                       >
-                        {t("pos.inStock", {
-                          value: `${f.qty(p.stock)} ${unitName(p.unit)}`,
-                        })}
+                        {t("pos.inStock", { value: packQty(p.stock, p) })}
                       </span>
                     </span>
                     {count ? (
-                      <Badge variant="secondary">×{f.qty(count)}</Badge>
+                      <Badge variant="secondary">
+                        {p.packs?.length
+                          ? packQty(count, p)
+                          : `×${f.qty(count)}`}
+                      </Badge>
                     ) : null}
                     {status !== "ok" ? (
                       <Badge
@@ -259,8 +281,13 @@ export function ProductPicker({
                           : t("products.lowBadge")}
                       </Badge>
                     ) : null}
-                    <span className="shrink-0 font-semibold">
-                      {f.money(p.sellingPrice)}
+                    <span className="shrink-0 text-end font-semibold">
+                      {f.money(listPriceFor(p, factor))}
+                      {level && factor !== 1 ? (
+                        <span className="block text-xs font-normal text-muted-foreground">
+                          / {unitName(level.unit)}
+                        </span>
+                      ) : null}
                     </span>
                   </button>
                 </div>

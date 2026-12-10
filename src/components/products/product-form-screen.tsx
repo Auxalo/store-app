@@ -13,6 +13,7 @@ import { peekSku } from "@/commands/local/sku";
 import { UnitDialog } from "@/components/customize/unit-dialog";
 import { BackLink } from "@/components/shared/back-link";
 import { ValidationError } from "@/components/shared/field-text";
+import { useRefusalText } from "@/components/shared/refusal-text";
 import { Button } from "@/components/ui/button";
 import {
   Field,
@@ -41,14 +42,24 @@ import { useDataMode } from "@/data/mode-store";
 import { getLocalDb } from "@/db/local/db";
 import { getDeviceId } from "@/db/local/meta";
 import type { Product } from "@/db/local/types";
+import { useKnownBusinessType } from "@/hooks/use-business-type";
 import { useTaxConfig } from "@/hooks/use-tax";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { newId } from "@/lib/ids";
 import { parseMoney } from "@/lib/money";
+import { bnToEn } from "@/lib/numerals";
+import {
+  derivedSellingPrice,
+  hasPharmacyFields,
+  levelsOf,
+  listPriceFor,
+  type PackLevel,
+  packProblem,
+} from "@/lib/packs";
 import { parseQty, roundToUnit } from "@/lib/qty";
 import { NO_TAX, taxForProduct } from "@/lib/tax";
-import type { Decimals } from "@/lib/units";
+import type { BusinessType, Decimals } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import { unitCodeSchema } from "@/schemas/unit";
 import { usePreferences } from "@/stores/preferences";
@@ -58,6 +69,11 @@ const NONE = "none";
 const DEFAULT_TAX = "__default";
 /** A choice at the end of the unit list that opens "add a unit" instead of picking one. */
 const NEW_UNIT = "__new_unit__";
+/** The pack levels the form builds (pharmacy): a strip of base units, and a box. */
+const STRIP = "strip";
+const BOX = "box";
+/** What the printed MRP is for: one base unit, one strip or one box. */
+type MrpFor = "base" | "strip" | "box";
 
 /** A price must be entered and be more than zero. */
 const priceText = z
@@ -73,6 +89,49 @@ const qtyText = z
     error: "invalidNumber",
   });
 
+/** A whole count typed in a pack-size box: "" = no such level. */
+const countText = z
+  .string()
+  .refine((v) => v.trim() === "" || /^\d+$/.test(bnToEn(v.trim())), {
+    error: "invalidNumber",
+  });
+const countOf = (v: string) =>
+  v.trim() === "" ? 0 : Number.parseInt(bnToEn(v.trim()), 10) || 0;
+
+/**
+ * The pack levels the form's boxes describe (small to big): "1 strip = 10 tablets", "1 box = 10
+ * strips" (= 100 tablets; without a strip the box size is in base units). Barcodes already on a
+ * level are kept.
+ */
+function packsFromForm(
+  v: { stripSize: string; boxSize: string },
+  previous?: readonly PackLevel[],
+): PackLevel[] {
+  const strip = countOf(v.stripSize);
+  const box = countOf(v.boxSize);
+  const keep = (unit: string) =>
+    previous?.find((l) => l.unit === unit)?.barcode
+      ? { barcode: previous.find((l) => l.unit === unit)?.barcode }
+      : {};
+  const packs: PackLevel[] = [];
+  if (strip > 0) packs.push({ unit: STRIP, base: strip, ...keep(STRIP) });
+  if (box > 0)
+    packs.push({
+      unit: BOX,
+      base: strip > 0 ? strip * box : box,
+      ...keep(BOX),
+    });
+  return packs;
+}
+
+/** How many base units the MRP is printed for. */
+function mrpPerOf(mrpFor: MrpFor, packs: readonly PackLevel[]): number {
+  if (mrpFor === "base") return 1;
+  return (
+    packs.find((l) => l.unit === (mrpFor === "strip" ? STRIP : BOX))?.base ?? 1
+  );
+}
+
 /** Only the name and the two prices are required; everything else is optional. */
 const makeFormSchema = (
   showsCost: boolean,
@@ -87,14 +146,50 @@ const makeFormSchema = (
       unit: unitCodeSchema,
       // People who cannot see the cost never fill it in, so it is not required of them.
       purchasePrice: showsCost ? priceText : z.string(),
-      sellingPrice: priceText,
+      // Required unless an MRP is given (the selling price is then worked out from it).
+      sellingPrice: z.string(),
       lowStockThreshold: qtyText,
       openingStock: qtyText,
       description: z.string().trim().max(500),
       isActive: z.boolean(),
       taxId: z.string(),
+      // Pharmacy (shown for a pharmacy, or a product that already has packs).
+      stripSize: countText,
+      boxSize: countText,
+      mrp: z
+        .string()
+        .refine((v) => v.trim() === "" || (parseMoney(v) ?? 0) > 0, {
+          error: "invalidNumber",
+        }),
+      mrpFor: z.enum(["base", "strip", "box"]),
+      aliases: z.string().trim().max(200),
+      noDiscount: z.boolean(),
     })
     .superRefine((v, ctx) => {
+      if (v.mrp.trim() === "") {
+        const issue = priceText.safeParse(v.sellingPrice);
+        if (!issue.success)
+          ctx.addIssue({
+            code: "custom",
+            path: ["sellingPrice"],
+            message: issue.error.issues[0]?.message ?? "required",
+          });
+      }
+      const packs = packsFromForm(v);
+      const problem = packProblem(v.unit, packs, decimalsOf);
+      if (problem)
+        ctx.addIssue({
+          code: "custom",
+          path: [countOf(v.boxSize) > 0 ? "boxSize" : "stripSize"],
+          message: problem,
+        });
+      // The MRP is for a level the product has.
+      if (
+        v.mrp.trim() !== "" &&
+        v.mrpFor !== "base" &&
+        !packs.some((l) => l.unit === (v.mrpFor === "strip" ? STRIP : BOX))
+      )
+        ctx.addIssue({ code: "custom", path: ["mrpFor"], message: "mrpPer" });
       const decimals = decimalsOf(v.unit);
       for (const field of ["lowStockThreshold", "openingStock"] as const) {
         const milli = v[field].trim() === "" ? 0 : parseQty(v[field]);
@@ -121,6 +216,12 @@ export function ProductFormScreen() {
 
   const loaded = useRecord("products", id);
   const product = loaded.record as Product | undefined;
+  // A new product's unit is picked once, when the form opens: wait for the shop's own setting
+  // rather than a cached kind of shop that a switch may have left behind.
+  const businessType = useKnownBusinessType();
+  // Whether the product's stock has ever moved, from its record in either mode (online, the
+  // device holds no movements): the same history the server's UNIT_LOCKED guard reads.
+  const moved = (loaded.extra.stockMovements?.length ?? 0) > 0;
 
   if (!can(role, editing ? "product.edit" : "product.create")) {
     return (
@@ -129,7 +230,7 @@ export function ProductFormScreen() {
       </p>
     );
   }
-  if (editing && loaded.status === "loading")
+  if ((editing && loaded.status === "loading") || !businessType)
     return <Skeleton className="mx-auto h-64 w-full max-w-2xl" />;
   if (editing && (!product || loaded.status !== "ready" || product.deletedAt)) {
     return (
@@ -138,10 +239,26 @@ export function ProductFormScreen() {
       </p>
     );
   }
-  return <ProductForm key={id ?? "new"} product={product} />;
+  return (
+    <ProductForm
+      key={id ?? "new"}
+      product={product}
+      businessType={businessType}
+      moved={moved}
+    />
+  );
 }
 
-function ProductForm({ product }: { product?: Product }) {
+function ProductForm({
+  product,
+  businessType,
+  moved,
+}: {
+  product?: Product;
+  businessType: BusinessType;
+  /** The product's stock has moved at least once (its base unit is then fixed). */
+  moved: boolean;
+}) {
   const t = useTranslations();
   const f = useFormat();
   const tax = useTaxConfig();
@@ -155,6 +272,15 @@ function ProductForm({ product }: { product?: Product }) {
 
   const categories = useCategories()?.filter((c) => c.isActive);
   const units = useUnits();
+  const refusal = useRefusalText();
+  // The pack builder: a pharmacy's products, and any product that already has packs or an MRP (a
+  // shop that is no longer a pharmacy can still see, change or clear them: with an MRP the selling
+  // price is worked out from it, and a plain price box would be silently overruled).
+  const pharmacy = businessType === "pharmacy";
+  const packsShown = pharmacy || hasPharmacyFields(product);
+  // A product sold in packs counts stock, movements and sales in its base unit: once something has
+  // moved, it stays (the same rule as the server's UNIT_LOCKED guard).
+  const unitLocked = !!product?.packs?.length && (product.stock !== 0 || moved);
   const [addingUnit, setAddingUnit] = useState(false);
   // A unit just added from this form is picked once it shows up in the list (selecting it a moment
   // earlier would be undone by the picker, which does not know it yet).
@@ -175,7 +301,8 @@ function ProductForm({ product }: { product?: Product }) {
       sku: product?.sku ?? "",
       barcode: product?.barcode ?? "",
       categoryId: product?.categoryId ?? NONE,
-      unit: product?.unit ?? "pcs",
+      // A pharmacy counts its medicines in tablets unless told otherwise.
+      unit: product?.unit ?? (pharmacy ? "tab" : "pcs"),
       purchasePrice: product ? takaText(product.purchasePrice) : "",
       sellingPrice: product ? takaText(product.sellingPrice) : "",
       lowStockThreshold: product ? qtyString(product.lowStockThreshold) : "",
@@ -183,6 +310,7 @@ function ProductForm({ product }: { product?: Product }) {
       description: product?.description ?? "",
       isActive: product?.isActive ?? true,
       taxId: product?.taxId || DEFAULT_TAX,
+      ...packDefaults(product),
     },
   });
   const unit = watch("unit");
@@ -194,7 +322,17 @@ function ProductForm({ product }: { product?: Product }) {
     }
   }, [pendingUnit, units.all, setValue]);
   const cost = parseMoney(watch("purchasePrice")) ?? 0;
-  const price = parseMoney(watch("sellingPrice")) ?? 0;
+  // With an MRP, the selling price is worked out from it (per base unit).
+  const formPacks = packsFromForm({
+    stripSize: watch("stripSize"),
+    boxSize: watch("boxSize"),
+  });
+  const mrpText = watch("mrp");
+  const mrpFor = watch("mrpFor");
+  const mrp = packsShown ? (parseMoney(mrpText) ?? 0) : 0;
+  const mrpPer = mrpPerOf(mrpFor, formPacks);
+  const derived = mrp > 0 ? derivedSellingPrice({ mrp, mrpPer }) : null;
+  const price = derived ?? parseMoney(watch("sellingPrice")) ?? 0;
   const sellsAtLoss = canSeeCost && cost > 0 && price > 0 && price < cost;
 
   // A blank SKU is filled in automatically when the product is saved; show which one it will be.
@@ -235,6 +373,28 @@ function ProductForm({ product }: { product?: Product }) {
       }
     }
 
+    // Pharmacy fields only from a form that shows them: a grocery product is saved as before.
+    const packs = packsFromForm(v, product?.packs);
+    const mrpValue = packsShown ? parseMoney(v.mrp) : null;
+    const pharmacyFields = packsShown
+      ? {
+          packs,
+          mrp: mrpValue && mrpValue > 0 ? mrpValue : null,
+          mrpPer: mrpValue && mrpValue > 0 ? mrpPerOf(v.mrpFor, packs) : null,
+          aliases: v.aliases,
+          maxDiscountBp: v.noDiscount ? 0 : null,
+        }
+      : null;
+    const sellingPrice =
+      (pharmacyFields?.mrp
+        ? derivedSellingPrice({
+            mrp: pharmacyFields.mrp,
+            mrpPer: pharmacyFields.mrpPer,
+          })
+        : null) ??
+      parseMoney(v.sellingPrice) ??
+      0;
+
     const next = {
       name: v.name,
       // One name, in whichever language the shop writes it. (An older separate Bangla name is
@@ -248,7 +408,7 @@ function ProductForm({ product }: { product?: Product }) {
       purchasePrice: canSeeCost
         ? (parseMoney(v.purchasePrice) ?? 0)
         : (product?.purchasePrice ?? 0),
-      sellingPrice: parseMoney(v.sellingPrice) ?? 0,
+      sellingPrice,
       lowStockThreshold: parseQty(v.lowStockThreshold) ?? 0,
       description: v.description,
       isActive: v.isActive,
@@ -257,8 +417,22 @@ function ProductForm({ product }: { product?: Product }) {
 
     try {
       if (!product) {
+        // Only what is set: a product without packs, MRP or limits stores none of them.
+        const extra = pharmacyFields
+          ? {
+              ...(packs.length > 0 ? { packs } : {}),
+              ...(pharmacyFields.mrp
+                ? { mrp: pharmacyFields.mrp, mrpPer: pharmacyFields.mrpPer }
+                : {}),
+              ...(pharmacyFields.aliases
+                ? { aliases: pharmacyFields.aliases }
+                : {}),
+              ...(v.noDiscount ? { maxDiscountBp: 0 } : {}),
+            }
+          : {};
         await run("product.create", {
           ...next,
+          ...extra,
           id: newId(),
           openingStock: parseQty(v.openingStock) ?? 0,
           openingMovementId: newId(),
@@ -274,7 +448,35 @@ function ProductForm({ product }: { product?: Product }) {
                 (k === "taxId" ? (product.taxId ?? "") : product[k]),
             )
             .map((k) => [k, next[k]]),
-        );
+        ) as Record<string, unknown>;
+        if (pharmacyFields) {
+          const was = {
+            packs: product.packs ?? [],
+            mrp: product.mrp ?? null,
+            mrpPer: product.mrp ? (product.mrpPer ?? 1) : null,
+            aliases: product.aliases ?? "",
+            maxDiscountBp: product.maxDiscountBp ?? null,
+          };
+          // Packs and MRP go together, so the checks always see the whole of them.
+          if (
+            JSON.stringify(pharmacyFields.packs) !==
+              JSON.stringify(was.packs) ||
+            pharmacyFields.mrp !== was.mrp ||
+            pharmacyFields.mrpPer !== was.mrpPer
+          ) {
+            changes.packs = pharmacyFields.packs;
+            changes.mrp = pharmacyFields.mrp;
+            changes.mrpPer = pharmacyFields.mrpPer;
+            changes.unit = v.unit;
+          }
+          if (pharmacyFields.aliases !== was.aliases)
+            changes.aliases = pharmacyFields.aliases;
+          if (pharmacyFields.maxDiscountBp !== was.maxDiscountBp)
+            changes.maxDiscountBp = pharmacyFields.maxDiscountBp;
+          // The unit is only part of the edit when it changed (or the packs did, above).
+          if (changes.unit === product.unit && !("packs" in changes))
+            delete changes.unit;
+        }
         if (Object.keys(changes).length > 0)
           await run(
             "product.update",
@@ -297,10 +499,9 @@ function ProductForm({ product }: { product?: Product }) {
         });
         return;
       }
+      // Refusals with their reason (the unit is locked, a pack size is wrong...).
       toast.error(
-        isOffline(error)
-          ? t("common.noInternetSaving")
-          : t("common.somethingWrong"),
+        isOffline(error) ? t("common.noInternetSaving") : refusal(error),
       );
     }
   });
@@ -388,6 +589,7 @@ function ProductForm({ product }: { product?: Product }) {
                 <FieldLabel>{t("products.unit")}</FieldLabel>
                 <Select
                   value={field.value}
+                  disabled={unitLocked}
                   onValueChange={(v) =>
                     v === NEW_UNIT
                       ? setAddingUnit(true)
@@ -416,6 +618,11 @@ function ProductForm({ product }: { product?: Product }) {
                     ) : null}
                   </SelectContent>
                 </Select>
+                {unitLocked ? (
+                  <FieldDescription data-testid="unit-locked">
+                    {t("products.unitLocked")}
+                  </FieldDescription>
+                ) : null}
                 <UnitDialog
                   unit={null}
                   open={addingUnit}
@@ -427,6 +634,19 @@ function ProductForm({ product }: { product?: Product }) {
           />
         </div>
 
+        {packsShown ? (
+          <PackBuilder
+            register={register}
+            control={control}
+            errors={errors}
+            unitName={unitLabel}
+            levels={levelsOf({ unit, packs: formPacks })}
+            mrp={mrp}
+            mrpPer={mrpPer}
+            sellingPrice={price}
+          />
+        ) : null}
+
         {/* The two prices side by side, also on a phone: they are short numbers. */}
         <div
           className={cn(
@@ -437,17 +657,33 @@ function ProductForm({ product }: { product?: Product }) {
           {canSeeCost
             ? text(
                 "purchasePrice",
-                `${t("products.purchasePrice")} (${f.symbol})`,
+                // A medicine's cost is per base unit (one tablet), like its stock.
+                packsShown
+                  ? `${t("products.purchasePrice")} (${f.symbol} / ${unitLabel})`
+                  : `${t("products.purchasePrice")} (${f.symbol})`,
                 { inputMode: "decimal" },
                 true,
               )
             : null}
           <div className="flex flex-col gap-1">
-            {text(
-              "sellingPrice",
-              `${t("products.sellingPrice")} (${f.symbol})`,
-              { inputMode: "decimal" },
-              true,
+            {derived !== null ? (
+              <Field>
+                <FieldLabel>{`${t("products.sellingPrice")} (${f.symbol})`}</FieldLabel>
+                <p
+                  className="flex h-9 items-center rounded-md border bg-muted/40 px-3 text-sm"
+                  data-testid="derived-price"
+                >
+                  {f.money(derived, "always")} / {unitLabel}
+                </p>
+                <FieldDescription>{t("products.fromMrp")}</FieldDescription>
+              </Field>
+            ) : (
+              text(
+                "sellingPrice",
+                `${t("products.sellingPrice")} (${f.symbol})`,
+                { inputMode: "decimal" },
+                true,
+              )
             )}
             {sellsAtLoss ? (
               <p
@@ -549,6 +785,31 @@ function ProductForm({ product }: { product?: Product }) {
           />
         ) : null}
 
+        {packsShown ? (
+          <>
+            {text("aliases", t("products.aliases"), {
+              placeholder: t("products.aliasesPlaceholder"),
+            })}
+            <Controller
+              control={control}
+              name="noDiscount"
+              render={({ field }) => (
+                <Field orientation="horizontal">
+                  <Switch
+                    id="f-noDiscount"
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                    data-testid="no-discount"
+                  />
+                  <FieldLabel htmlFor="f-noDiscount">
+                    {t("products.noDiscount")}
+                  </FieldLabel>
+                </Field>
+              )}
+            />
+          </>
+        ) : null}
+
         {text("description", t("products.description"))}
 
         {product ? (
@@ -580,5 +841,170 @@ function ProductForm({ product }: { product?: Product }) {
         </div>
       </FieldGroup>
     </form>
+  );
+}
+
+/** The pack and MRP boxes as the product has them (empty for a new product). */
+function packDefaults(product?: Product) {
+  const strip = product?.packs?.find((l) => l.unit === STRIP);
+  const box = product?.packs?.find((l) => l.unit === BOX);
+  const mrpPer = product?.mrpPer ?? 1;
+  const mrpFor: MrpFor =
+    box && mrpPer === box.base
+      ? "box"
+      : strip && mrpPer === strip.base
+        ? "strip"
+        : "base";
+  return {
+    stripSize: strip ? String(strip.base) : "",
+    // With a strip, a box is counted in strips (1 box = 10 strips).
+    boxSize: box ? String(strip ? box.base / strip.base : box.base) : "",
+    mrp: product?.mrp ? takaText(product.mrp) : "",
+    mrpFor,
+    aliases: product?.aliases ?? "",
+    noDiscount: product?.maxDiscountBp === 0,
+  };
+}
+
+/**
+ * The pack builder (pharmacy): "1 strip = [10] tab", "1 box = [10] strip", the printed MRP and
+ * what it is printed for, then the price of each level worked out from it (read only).
+ */
+function PackBuilder({
+  register,
+  control,
+  errors,
+  unitName,
+  levels,
+  mrp,
+  mrpPer,
+  sellingPrice,
+}: {
+  register: ReturnType<typeof useForm<FormValues>>["register"];
+  control: ReturnType<typeof useForm<FormValues>>["control"];
+  errors: ReturnType<typeof useForm<FormValues>>["formState"]["errors"];
+  unitName: string;
+  levels: Array<{ unit: string; base: number }>;
+  mrp: number;
+  mrpPer: number;
+  sellingPrice: number;
+}) {
+  const t = useTranslations();
+  const f = useFormat();
+  const units = useUnits();
+  const hasStrip = levels.some((l) => l.unit === STRIP);
+  const anchor = { sellingPrice, mrp: mrp > 0 ? mrp : null, mrpPer };
+  const sizeBox = (
+    name: "stripSize" | "boxSize",
+    label: string,
+    per: string,
+  ) => (
+    <Field data-invalid={!!errors[name]}>
+      <FieldLabel htmlFor={`f-${name}`}>{label}</FieldLabel>
+      <div className="flex items-center gap-2 text-sm">
+        <span className="shrink-0">
+          {t("products.mrpForOne", {
+            unit: units.name(name === "stripSize" ? STRIP : BOX),
+          })}{" "}
+          =
+        </span>
+        <Input
+          id={`f-${name}`}
+          inputMode="numeric"
+          className="w-20"
+          aria-invalid={!!errors[name]}
+          data-testid={`f-${name}`}
+          {...register(name)}
+        />
+        <span className="shrink-0">{per}</span>
+      </div>
+      <ValidationError error={errors[name]} />
+    </Field>
+  );
+
+  return (
+    <section
+      className="flex flex-col gap-4 rounded-xl border p-3"
+      data-testid="pack-builder"
+    >
+      <div>
+        <h3 className="text-sm font-semibold">{t("products.packsTitle")}</h3>
+        <p className="text-xs text-muted-foreground">
+          {t("products.packsHint", { unit: unitName })}
+        </p>
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        {sizeBox("stripSize", t("products.stripSize"), unitName)}
+        {sizeBox(
+          "boxSize",
+          t("products.boxSize"),
+          hasStrip ? units.name(STRIP) : unitName,
+        )}
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2">
+        <Field data-invalid={!!errors.mrp}>
+          <FieldLabel htmlFor="f-mrp">{`${t("products.mrp")} (${f.symbol})`}</FieldLabel>
+          <Input
+            id="f-mrp"
+            inputMode="decimal"
+            aria-invalid={!!errors.mrp}
+            data-testid="f-mrp"
+            {...register("mrp")}
+          />
+          <ValidationError error={errors.mrp} />
+        </Field>
+        <Controller
+          control={control}
+          name="mrpFor"
+          render={({ field }) => (
+            <Field data-invalid={!!errors.mrpFor}>
+              <FieldLabel>{t("products.mrpFor")}</FieldLabel>
+              <Select value={field.value} onValueChange={field.onChange}>
+                <SelectTrigger className="w-full" data-testid="mrp-for">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="base">
+                    {t("products.mrpForOne", { unit: unitName })}
+                  </SelectItem>
+                  {levels.some((l) => l.unit === STRIP) ? (
+                    <SelectItem value="strip">
+                      {t("products.mrpForOne", { unit: units.name(STRIP) })}
+                    </SelectItem>
+                  ) : null}
+                  {levels.some((l) => l.unit === BOX) ? (
+                    <SelectItem value="box">
+                      {t("products.mrpForOne", { unit: units.name(BOX) })}
+                    </SelectItem>
+                  ) : null}
+                </SelectContent>
+              </Select>
+              <ValidationError error={errors.mrpFor} />
+            </Field>
+          )}
+        />
+      </div>
+      {sellingPrice > 0 ? (
+        <ul
+          className="flex flex-wrap gap-x-4 gap-y-1 text-sm"
+          data-testid="level-prices"
+        >
+          {levels.map((level) => (
+            <li key={level.unit}>
+              <span className="text-muted-foreground">
+                {t("products.mrpForOne", { unit: units.name(level.unit) })}
+                {level.base > 1
+                  ? ` (${f.integer(level.base)} ${unitName})`
+                  : ""}
+                :
+              </span>{" "}
+              <span className="font-medium">
+                {f.money(listPriceFor(anchor, level.base), "always")}
+              </span>
+            </li>
+          ))}
+        </ul>
+      ) : null}
+    </section>
   );
 }

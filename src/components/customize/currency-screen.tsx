@@ -7,6 +7,8 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
+import { useRefusalText } from "@/components/shared/refusal-text";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useSetting } from "@/hooks/use-setting";
 import {
   CURRENCIES,
@@ -26,7 +28,12 @@ export function CurrencyScreen() {
   const t = useTranslations("customize.currency");
   const tn = useTranslations("common");
   const tp = useTranslations("products");
+  const tv = useTranslations("validation");
+  const refusal = useRefusalText();
   const { role } = useProfile();
+  // A pharmacy prices from MRPs printed in taka: it stays in taka (the device and the server refuse
+  // anything else while it is one).
+  const pharmacy = useBusinessType() === "pharmacy";
   const locale = usePreferences((s) => s.locale);
   const numerals = usePreferences((s) => s.numerals);
   const setting = useSetting<string>(CURRENCY_SETTING_KEY, "BDT");
@@ -48,8 +55,8 @@ export function CurrencyScreen() {
     try {
       await setting.set(code);
       toast.success(t("saved"));
-    } catch {
-      toast.error(tn("somethingWrong"));
+    } catch (error) {
+      toast.error(refusal(error));
     } finally {
       setSaving(false);
     }
@@ -77,11 +84,12 @@ export function CurrencyScreen() {
             currency: c.code,
           }).money(125_000);
           const selected = c.code === current;
+          const locked = pharmacy && c.code !== "BDT";
           return (
             <li key={c.code}>
               <button
                 type="button"
-                disabled={!mayChange || saving}
+                disabled={!mayChange || saving || locked}
                 aria-pressed={selected}
                 onClick={() => void choose(c.code)}
                 data-testid={`currency-${c.code}`}
@@ -111,6 +119,14 @@ export function CurrencyScreen() {
         })}
       </ul>
 
+      {pharmacy ? (
+        <p
+          className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground"
+          data-testid="currency-pharmacy"
+        >
+          {tv("pharmacyNeedsTaka")}
+        </p>
+      ) : null}
       <p className="rounded-lg bg-muted/50 p-3 text-sm text-muted-foreground">
         {t("notConverted")}
       </p>

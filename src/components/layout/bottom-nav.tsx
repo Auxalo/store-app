@@ -7,6 +7,7 @@ import { useTranslations } from "next-intl";
 import { useProfile } from "@/auth/use-auth";
 import { useSidebar } from "@/components/ui/sidebar";
 import { navItemsFor } from "@/config/nav";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { cn } from "@/lib/utils";
 
 const itemClass =
@@ -18,13 +19,14 @@ export function BottomNav() {
   const pathname = usePathname();
   const { role } = useProfile();
   const { setOpenMobile } = useSidebar();
+  const businessType = useBusinessType();
 
   return (
     <nav
       aria-label={t("menu")}
       className="fixed inset-x-0 bottom-0 z-30 flex border-t bg-background pb-[env(safe-area-inset-bottom)] md:hidden"
     >
-      {navItemsFor(role)
+      {navItemsFor(role, businessType)
         .filter((item) => item.bottom)
         .map((item) => {
           const active =
@@ -40,7 +42,9 @@ export function BottomNav() {
               )}
             >
               <item.icon className="size-5" aria-hidden />
-              <span className="max-w-full truncate">{t(item.key)}</span>
+              <span className="max-w-full truncate">
+                {t(item.label as never)}
+              </span>
             </Link>
           );
         })}

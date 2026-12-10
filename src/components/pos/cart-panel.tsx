@@ -21,16 +21,17 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useRecord } from "@/data/hooks";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { useTaxConfig } from "@/hooks/use-tax";
-import { useUnits } from "@/hooks/use-units";
+import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { currencyOf } from "@/lib/currency";
 import { keepInView } from "@/lib/focus";
 import { computeTotals, priceCut as cutOf, lineAmount } from "@/lib/sale-math";
 import { cn } from "@/lib/utils";
 import type { PaymentMethod } from "@/schemas/sale";
-import { useCart } from "@/stores/cart";
+import { type CartLine, lineStockQty, useCart } from "@/stores/cart";
 import { CustomerPicker } from "./customer-picker";
 import { MoneyField } from "./money-field";
 import { QtyInput } from "./qty-input";
@@ -62,6 +63,8 @@ export function CartPanel({
   const t = useTranslations();
   const methods = usePaymentMethods();
   const { name: unitName } = useUnits();
+  const packQty = usePackQty();
+  const pharmacy = useBusinessType() === "pharmacy";
   const f = useFormat();
   const { role } = useProfile();
   const cart = useCart();
@@ -93,11 +96,20 @@ export function CartPanel({
   const toPay = totals.total - totals.creditUsed;
   // Tax added on top shows as its own lines before the total; tax inside the prices, under it.
   const taxOnTop = !useTaxConfig().inclusive && totals.tax > 0;
-  // The same product can be on several lines: the warning looks at all of them together.
+  // The same product can be on several lines (and in several units): the warning looks at all of
+  // them together, in base units.
   const inCart = (productId: string) =>
     cart.lines
       .filter((l) => l.productId === productId)
-      .reduce((sum, l) => sum + l.qty, 0);
+      .reduce((sum, l) => sum + lineStockQty(l), 0);
+  // The stock a line's product has, in its levels when it has packs.
+  const stockText = (l: CartLine) =>
+    l.pack
+      ? packQty(l.stock ?? 0, {
+          unit: l.pack.baseUnit,
+          packs: l.pack.levels.filter((v) => v.base > 1),
+        })
+      : `${f.qty(l.stock ?? 0)} ${unitName(l.unit)}`;
 
   const canOverridePrice = can(role, "sale.priceOverride");
   // What the cashier took off by lowering prices (a raised price is not a discount): it is shown in
@@ -194,6 +206,7 @@ export function CartPanel({
                 key={line.key}
                 className="rounded-xl border bg-card p-2.5"
                 data-testid="cart-line"
+                data-line-key={line.key}
               >
                 <div className="flex items-start justify-between gap-2">
                   <p className="min-w-0 flex-1 truncate text-sm font-medium">
@@ -209,6 +222,35 @@ export function CartPanel({
                     <Trash2 className="size-4" aria-hidden />
                   </button>
                 </div>
+                {line.pack ? (
+                  <div
+                    className="mt-1.5 flex flex-wrap gap-1"
+                    data-testid="unit-chips"
+                  >
+                    <span className="sr-only">{t("pos.unitChips")}</span>
+                    {line.pack.levels.map((level) => {
+                      const on = (line.factor ?? 1) === level.base;
+                      return (
+                        <button
+                          key={level.base}
+                          type="button"
+                          aria-pressed={on}
+                          disabled={saving}
+                          onClick={() => cart.setLevel(line.key, level.base)}
+                          className={cn(
+                            "rounded-full border px-2.5 py-0.5 text-xs transition-colors disabled:opacity-50",
+                            on
+                              ? "border-primary bg-primary text-primary-foreground"
+                              : "bg-card hover:bg-muted",
+                          )}
+                          data-testid={`unit-chip-${level.unit}`}
+                        >
+                          {unitName(level.unit)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
                 <div className="mt-1.5 flex items-center justify-between gap-2">
                   <QtyInput line={line} />
                   <div className="flex items-center gap-1.5 text-sm">
@@ -237,6 +279,9 @@ export function CartPanel({
                     {t("pos.overrideHint", { value: f.money(line.listPrice) })}
                   </p>
                 ) : null}
+                {pharmacy || line.discountBp !== undefined ? (
+                  <LineDiscount line={line} disabled={saving} />
+                ) : null}
                 {line.stock !== undefined &&
                 inCart(line.productId) > Math.max(line.stock, 0) ? (
                   <p
@@ -246,9 +291,7 @@ export function CartPanel({
                   >
                     {line.stock <= 0
                       ? t("pos.noStockHint")
-                      : t("pos.stockHint", {
-                          stock: `${f.qty(line.stock)} ${unitName(line.unit)}`,
-                        })}
+                      : t("pos.stockHint", { stock: stockText(line) })}
                   </p>
                 ) : null}
               </li>
@@ -493,6 +536,52 @@ export function CartPanel({
       </div>
 
       <CustomerPicker open={customerOpen} onOpenChange={onCustomerOpenChange} />
+    </div>
+  );
+}
+
+/**
+ * A line's discount as a percentage (pharmacy): it starts at the shop's default and follows the
+ * line's amount when the quantity, unit or price changes. A product marked "no discount" cannot
+ * get one.
+ */
+function LineDiscount({
+  line,
+  disabled,
+}: {
+  line: CartLine;
+  disabled: boolean;
+}) {
+  const t = useTranslations("pos");
+  const f = useFormat();
+  const setShare = useCart((s) => s.setLineDiscountBp);
+  const locked = line.maxDiscountBp === 0;
+  return (
+    <div
+      className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"
+      data-testid="line-discount"
+    >
+      <span>{t("lineDiscount")}</span>
+      {locked ? (
+        <span>{t("noDiscountItem")}</span>
+      ) : (
+        <>
+          {/* Basis points are hundredths of a percent, so the taka box reads "5.5" as 550 = 5.5%. */}
+          <MoneyField
+            aria-label={t("lineDiscount")}
+            value={line.discountBp ?? 0}
+            onValue={(v) => setShare(line.key, v ?? 0)}
+            onFocus={keepInView}
+            disabled={disabled}
+            className="h-7 w-14 px-1.5 text-end text-xs"
+            data-testid="line-discount-input"
+          />
+          <span>%</span>
+          {line.discount > 0 ? (
+            <span className="ms-auto">−{f.money(line.discount)}</span>
+          ) : null}
+        </>
+      )}
     </div>
   );
 }

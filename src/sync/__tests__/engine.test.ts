@@ -300,6 +300,66 @@ describe("sync: one device", () => {
     expect(await d.db.categories.get(id)).toBeUndefined();
     expect(await serverCount(id)).toBe(0);
   });
+
+  it("keeps an operation an older server cannot read waiting, never undoing it", async () => {
+    const d = await newDevice();
+    const id = await addCategory(d, "From a newer app");
+    // A server rolled back to a version that refuses this payload version.
+    const older: SyncTransport = {
+      ...d.transport,
+      async push(request) {
+        return {
+          serverTime: new Date().toISOString(),
+          results: request.ops.map((op) => ({
+            operationId: (op as { operationId: string }).operationId,
+            status: "rejected" as const,
+            error: "UNSUPPORTED_SCHEMA_VERSION",
+          })),
+        };
+      },
+    };
+    await pushAll(d.db, older, d.options);
+    const [op] = await d.db.outbox.toArray();
+    expect(op).toMatchObject({
+      status: "pending",
+      lastError: "UNSUPPORTED_SCHEMA_VERSION",
+    });
+    expect(await d.db.categories.get(id)).toMatchObject({
+      name: "From a newer app",
+    });
+    // Once a server that reads it is live, it goes through.
+    await resetBackoff(d.db);
+    await d.sync();
+    expect(await serverCount(id)).toBe(1);
+  });
+
+  it("takes back a pharmacy switch the server refuses, when the server has no value to send", async () => {
+    const a = await newDevice();
+    const b = await newDevice();
+    // Device B puts tax on top of the prices; device A has not heard of it yet.
+    await runCommand(b.db, b.ctx, "setting.set", {
+      key: "tax.config",
+      value: { enabled: true, inclusive: false, defaultId: "", rates: [] },
+    });
+    await b.sync();
+    await runCommand(a.db, a.ctx, "setting.set", {
+      key: "store.businessType",
+      value: "pharmacy",
+    });
+    expect((await a.db.settings.get("store.businessType"))?.value).toBe(
+      "pharmacy",
+    );
+    await a.sync();
+    const op = await a.db.outbox
+      .filter((o) => o.type === "setting.set")
+      .first();
+    expect(op).toMatchObject({
+      status: "failed",
+      lastError: "PHARMACY_NEEDS_INCLUSIVE_TAX",
+    });
+    // Back to what the server says: no business type, a grocery shop.
+    expect(await a.db.settings.get("store.businessType")).toBeUndefined();
+  });
 });
 
 describe("sync: two devices", () => {

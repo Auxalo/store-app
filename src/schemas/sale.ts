@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_FACTOR } from "@/lib/packs";
 import { computeTotals } from "@/lib/sale-math";
 import { idSchema } from "./common";
 import { paymentMethodCodeSchema } from "./payment-method";
@@ -22,15 +23,37 @@ export const PAYMENT_METHODS = [
 /** The built-in method codes; a shop may add its own, so a method is any code. */
 export type PaymentMethod = string;
 
+/**
+ * The printed MRP a line was priced from: the product's MRP when it was rung up (1A: never a batch,
+ * so `batchId` is null). The server honours it while it is the product's MRP, or was until the
+ * owner changed it after the sale; a line priced above it is refused.
+ */
+export const priceRefSchema = z.object({
+  batchId: z.string().max(64).nullable(),
+  mrp: z.number().int().min(1).max(10_000_000_000),
+  mrpPer: z.number().int().min(1).max(MAX_FACTOR),
+});
+
 /** One line of a sale as entered at the counter. Product details are copied (a snapshot) so the receipt never changes later. */
 export const saleLineInput = z.object({
   productId: idSchema,
   productName: text(120).min(1),
   productNameBn: text(120).default(""),
+  /** The unit the line is sold in: the product's own unit, or one of its packs ("strip"). */
   unit: unitCodeSchema,
-  /** Milli-units. */
+  /** Milli-units of the line's own unit (2 strips = 2000). */
   qty: z.number().int().min(1).max(1_000_000_000_000),
-  /** What the product was listed at when added; a different unitPrice is a price override. */
+  /**
+   * Base units in one of the line's unit (a strip of 10 tablets: 10). Stock moves by qty × factor
+   * (see src/lib/packs.ts). 1 for a product sold in its own unit, and for every older line.
+   */
+  factor: z.number().int().min(1).max(MAX_FACTOR).default(1),
+  /** The MRP the line was priced from (pharmacy); absent for a product without one. */
+  priceRef: priceRefSchema.optional(),
+  /**
+   * What one of the line's unit was listed at when added; a different unitPrice is a price
+   * override. Prices and cost on a line are per line unit (per strip, for a strip line).
+   */
   listPrice: money,
   unitPrice: money,
   /**
@@ -64,10 +87,12 @@ const saleBase = z.object({
    */
   toAccount: money.default(0),
   /**
-   * Cash rounding added to (+) or taken off (−) the total, so it ends on 0 or 5 cents (euro). Set by
-   * the counter from the shop's currency; 0 for shops that do not round.
+   * Cash rounding added to (+) or taken off (−) the total, so it ends on 0 or 5 cents (euro) or on a
+   * whole taka (a pharmacy, which may round down by up to 99 poisha so it never charges above MRP).
+   * Set by the counter from the shop's rounding (see src/lib/business-type.ts); 0 for shops that do
+   * not round.
    */
-  rounding: z.number().int().min(-50).max(50).default(0),
+  rounding: z.number().int().min(-99).max(50).default(0),
   /** Prices include the tax (true) or it is added on top (false). Only matters when a line has tax. */
   taxInclusive: z.boolean().default(true),
   paymentMethod: paymentMethodCodeSchema.default("cash"),
@@ -117,7 +142,10 @@ export const saleVoidPayload = saleVoidInput.extend({
   due: money,
   /** The amount of the kept-on-account payment cancelled together with the sale (0 when none). */
   paymentAmount: money.optional(),
-  /** What goes back into stock: the goods not already returned (none, if all of it had come back). */
+  /**
+   * What goes back into stock: the goods not already returned (none, if all of it had come back),
+   * in milli BASE units (a strip line of 10 tablets puts back 10 000).
+   */
   lines: z.array(
     z.object({ productId: idSchema, qty: z.number().int().min(1) }),
   ),

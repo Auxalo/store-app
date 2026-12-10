@@ -7,6 +7,7 @@ import {
   type BillingState,
   billingStateOf,
 } from "@/billing/state";
+import { type BusinessType, businessTypeOf } from "@/lib/business-type";
 import { PLATFORM_STORE_ID } from "@/lib/constants";
 import { getPlatformBilling } from "./billing-settings";
 import { clearStoreCaches } from "./cache";
@@ -42,6 +43,8 @@ export interface ShopRow {
   lastSeenAt: string | null;
   billing: ShopBilling;
   contactPhone: string;
+  /** A grocery / general store ("retail") or a pharmacy (mirrored from the shop's setting). */
+  businessType: BusinessType;
 }
 
 export interface ShopDetail extends ShopRow {
@@ -125,6 +128,7 @@ export async function listShops(
       createdAt?: unknown;
       billing?: BillingDoc;
       contactPhone?: string;
+      businessType?: string;
     }>("stores")
     .find({
       ...filter,
@@ -179,6 +183,7 @@ export async function listShops(
       lastSeenAt: iso(device?.last),
       billing: shopBilling(s.billing, settings, now),
       contactPhone: String(s.contactPhone ?? ""),
+      businessType: businessTypeOf(s.businessType),
     };
   });
 }

@@ -1,5 +1,6 @@
 import type { Sale } from "@/db/local/types";
 import { divRound } from "./money";
+import { stockQty } from "./packs";
 import { lineTotal } from "./qty";
 
 /**
@@ -116,24 +117,68 @@ export function computeTotals(
 }
 
 /**
- * What brings an amount to the nearest multiple of `step` minor units (cash rounding): with 5,
- * 5,09 → 5,10 (+1), 65,02 → 65,00 (−2), 5,03 → 5,05 (+2), 5,07 → 5,05 (−2). 0 when not rounding.
+ * How a shop rounds a bill's total (`store.cashRounding`, see src/lib/business-type.ts):
+ *   - nearest: to the nearest multiple of the step (up or down), as euro shops do;
+ *   - nearestCapped: the same, but never above what the goods are listed at (a pharmacy may never
+ *     charge more than the printed MRP): when rounding up would, it rounds down instead;
+ *   - down: always down (the customer never pays the odd poisha);
+ *   - none: never rounded.
  */
-export function cashRounding(amount: number, step: number): number {
-  if (!(step > 1)) return 0;
-  return Math.round(amount / step) * step - amount;
+export const CASH_ROUNDING_MODES = [
+  "nearest",
+  "nearestCapped",
+  "down",
+  "none",
+] as const;
+export type CashRoundingMode = (typeof CASH_ROUNDING_MODES)[number];
+
+/**
+ * What brings an amount to a multiple of `step` minor units (cash rounding). With 5 and the
+ * nearest: 5,09 → 5,10 (+1), 65,02 → 65,00 (−2), 5,03 → 5,05 (+2), 5,07 → 5,05 (−2). 0 when not
+ * rounding. `cap` (nearestCapped only) is the most the rounded amount may come to.
+ */
+export function cashRounding(
+  amount: number,
+  step: number,
+  mode: CashRoundingMode = "nearest",
+  cap?: number,
+): number {
+  if (!(step > 1) || mode === "none") return 0;
+  const down = -(((amount % step) + step) % step) || 0;
+  if (mode === "down") return down;
+  const nearest = Math.round(amount / step) * step - amount;
+  if (mode === "nearestCapped" && cap !== undefined && amount + nearest > cap)
+    return down;
+  return nearest;
 }
 
-/** The rounding a sale gets: on its total after discounts and tax, never on the lines. */
+/**
+ * The rounding a sale gets: on its total after discounts and tax, never on the lines. With
+ * nearestCapped, the cap is what the lines are listed at (their list price, else the price charged).
+ * With tax inside the prices (every pharmacy) that is simply Σ lineTotal(listPrice, qty); with tax
+ * added on top, the tax on it is added too, so the cap is never below what is charged before
+ * rounding.
+ */
 export function roundingFor(
-  lines: SaleLineAmounts[],
+  lines: Array<SaleLineAmounts & { listPrice?: number }>,
   cartDiscount: number,
   step: number,
   taxInclusive = true,
+  mode: CashRoundingMode = "nearest",
 ): number {
+  const listed = lines.map((l) => ({
+    ...l,
+    unitPrice: l.listPrice ?? l.unitPrice,
+    discount: 0,
+  }));
+  const cap = taxInclusive
+    ? listed.reduce((sum, l) => sum + lineTotal(l.unitPrice, l.qty), 0)
+    : computeTotals(listed, 0, 0, 0, 0, false).total;
   return cashRounding(
     computeTotals(lines, cartDiscount, 0, 0, 0, taxInclusive).total,
     step,
+    mode,
+    cap,
   );
 }
 
@@ -200,13 +245,20 @@ export function itemCount(lines: Array<{ qty: number }>): number {
   return lines.reduce((n, l) => n + (l.qty % 1000 === 0 ? l.qty / 1000 : 1), 0);
 }
 
-/** Quantity of each product across all lines (the same product may appear on several lines). */
+/**
+ * Quantity of each product across all lines (the same product may appear on several lines), in
+ * milli BASE units: a line sold in strips of 10 counts `qty × 10` (see stockQty). Lines without a
+ * factor (every grocery line) count their quantity as it is.
+ */
 export function qtyByProduct(
-  lines: Array<{ productId: string; qty: number }>,
+  lines: Array<{ productId: string; qty: number; factor?: number | null }>,
 ): Map<string, number> {
   const totals = new Map<string, number>();
   for (const line of lines)
-    totals.set(line.productId, (totals.get(line.productId) ?? 0) + line.qty);
+    totals.set(
+      line.productId,
+      (totals.get(line.productId) ?? 0) + stockQty(line),
+    );
   return totals;
 }
 

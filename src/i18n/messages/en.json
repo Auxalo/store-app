@@ -25,7 +25,8 @@
     "home": "Home",
     "more": "More",
     "menu": "Menu",
-    "customize": "Customize"
+    "customize": "Customize",
+    "productsPharmacy": "Medicines & products"
   },
   "navGroups": {
     "main": "Main",
@@ -140,7 +141,18 @@
     "customerForDue": "Choose a customer to sell on credit",
     "supplierForDue": "Choose a supplier to buy on credit",
     "positive": "Must be more than 0",
-    "invalidPhone": "Enter a valid phone number"
+    "invalidPhone": "Enter a valid phone number",
+    "packTooMany": "At most two pack sizes (a strip and a box)",
+    "packBase": "A pack holds at least 2 whole units",
+    "packOrder": "A box must hold more than a strip",
+    "packMultiple": "A box must hold whole strips",
+    "packUnit": "Each pack needs its own unit, not the product's unit",
+    "packWhole": "Packs need a unit counted in whole numbers",
+    "mrpPer": "The MRP must be for one unit, one strip or one box of it",
+    "wholeUnit": "This unit is always counted in whole numbers",
+    "invalidSetting": "This setting is not valid",
+    "pharmacyNeedsTaka": "A pharmacy works in taka (MRPs are printed in taka). Change the currency to taka first.",
+    "pharmacyNeedsInclusiveTax": "A pharmacy's prices include VAT (as the MRP does). Set tax to be included in prices first."
   },
   "placeholder": {
     "title": "{page}",
@@ -252,7 +264,12 @@
       "DRAWER_ALREADY_SET": "Today's opening cash was already set. Only the owner can correct it.",
       "INVALID_LINE": "A returned line does not match the original.",
       "DUPLICATE_SKU": "Another product already has this SKU.",
-      "DUPLICATE_BARCODE": "Another product already has this barcode."
+      "DUPLICATE_BARCODE": "Another product already has this barcode.",
+      "ABOVE_MRP": "A medicine was priced above its MRP.",
+      "UNIT_LOCKED": "This product's unit can't change: it already has stock or stock history.",
+      "UNIT_IN_PACKS": "Products sell this unit in packs, so it must stay in whole numbers.",
+      "PHARMACY_NEEDS_TAKA": "A pharmacy works in taka. Change the currency to taka first.",
+      "PHARMACY_NEEDS_INCLUSIVE_TAX": "A pharmacy's prices include VAT. Set tax to be included in prices first."
     }
   },
   "categories": {
@@ -294,7 +311,19 @@
     "g": "g",
     "litre": "litre",
     "ml": "ml",
-    "meter": "meter"
+    "meter": "meter",
+    "tab": "tab",
+    "cap": "cap",
+    "strip": "strip",
+    "vial": "vial",
+    "amp": "ampoule",
+    "tube": "tube",
+    "sachet": "sachet",
+    "supp": "suppository",
+    "respule": "respule",
+    "pot": "pot",
+    "inhaler": "inhaler",
+    "pen": "pen"
   },
   "products": {
     "add": "Add product",
@@ -354,7 +383,20 @@
     "tax": "Tax",
     "taxDefault": "Default ({name})",
     "taxDefaultNone": "Default (none set)",
-    "noTax": "No tax"
+    "noTax": "No tax",
+    "unitLocked": "The unit can't change once the product has stock or stock history.",
+    "fromMrp": "Worked out from the MRP",
+    "aliases": "Generic / company",
+    "aliasesPlaceholder": "e.g. omeprazole 20mg, Square",
+    "noDiscount": "No discount on this item",
+    "noDiscountBadge": "Never discounted",
+    "packsTitle": "Packs and MRP",
+    "packsHint": "Stock is counted in {unit}. Leave a size empty if it is not sold that way.",
+    "stripSize": "Strip size",
+    "boxSize": "Box size",
+    "mrp": "MRP",
+    "mrpFor": "MRP is printed for",
+    "mrpForOne": "1 {unit}"
   },
   "inventory": {
     "tabAll": "All stock",
@@ -475,7 +517,10 @@
     "codeNotFound": "No product with this code or name.",
     "discountIncludesCut": "Includes {value} from lowered prices",
     "rounding": "Rounding",
-    "taxIncluded": "Tax included"
+    "taxIncluded": "Tax included",
+    "unitChips": "Sell in",
+    "noDiscountItem": "no discount on this item",
+    "shortcutsPharmacy": "Shortcuts: / search · F9 complete · F4 customer · Alt+U unit · Esc clear"
   },
   "sales": {
     "searchPlaceholder": "Invoice number, customer name or mobile",
@@ -659,7 +704,8 @@
     "dueNow": "Due now",
     "allSettled": "All settled",
     "itemCount": "Items",
-    "tax": "Tax"
+    "tax": "Tax",
+    "pricesIncludeVat": "All prices include VAT"
   },
   "customers": {
     "add": "Add customer",
@@ -1686,6 +1732,26 @@
       "noProductCategories": "No product categories yet.",
       "appliesTo": "For: {names}",
       "editNote": "Old receipts never change: every sale keeps the tax it was sold with. Products using a deleted tax fall back to their category's tax or the default."
+    },
+    "businessTypeCard": "Business type",
+    "businessTypeCardBody": "A grocery / general store, or a pharmacy (medicines by the strip and box, MRP prices).",
+    "businessType": {
+      "title": "Business type",
+      "intro": "Choose what kind of shop this is. A pharmacy counts medicines in tablets, sells them by the strip or box, and prices them from the printed MRP.",
+      "retail": "Grocery / general store",
+      "retailBody": "Products sold by the piece, kg or litre at your own prices.",
+      "pharmacy": "Pharmacy",
+      "pharmacyBody": "Medicines by the tablet, strip or box, never above MRP, the bill rounded to the taka.",
+      "pharmacyNeedsTaka": "A pharmacy works in taka, because MRPs are printed in taka. Change the currency to taka first.",
+      "pharmacyNeedsInclusiveTax": "A pharmacy's prices include VAT, as the MRP does. Set tax to be included in prices first.",
+      "openCurrency": "Open Currency",
+      "openTax": "Open Tax",
+      "ownerOnly": "Only the owner can change the business type.",
+      "saved": "Saved",
+      "policyTitle": "Pharmacy rules",
+      "defaultDiscount": "Default discount",
+      "defaultDiscountHint": "Every medicine gets this discount at the counter, except items marked “No discount”. The cashier can change it on a line.",
+      "save": "Save"
     }
   },
   "labels": {

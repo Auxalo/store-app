@@ -229,6 +229,91 @@ describe("reports: a device and the server agree", () => {
   });
 });
 
+describe("reports: pack levels (pharmacy)", () => {
+  it("count base units the same way on the device and the server", async () => {
+    // A shop of its own, so the figures above are untouched.
+    const shop = await mongo.seedStore("Pharmacy");
+    const boss = await mongo.seedUser(shop, "owner");
+    const a = await createDevice(mongo, shop, "owner", boss);
+    const napa = newId();
+    await runCommand(a.db, a.ctx, "product.create", {
+      id: napa,
+      name: "Napa Extra",
+      nameBn: "",
+      unit: "tab",
+      packs: [
+        { unit: "strip", base: 10 },
+        { unit: "box", base: 30 },
+      ],
+      mrp: 45_500,
+      mrpPer: 30,
+      purchasePrice: 1000,
+      sellingPrice: 1,
+      openingStock: 100_000,
+      openingMovementId: newId(),
+    });
+    const sold = newId();
+    await runCommand(a.db, a.ctx, "sale.create", {
+      id: sold,
+      lines: [
+        {
+          productId: napa,
+          productName: "Napa Extra",
+          productNameBn: "",
+          unit: "strip",
+          qty: 2000,
+          factor: 10,
+          listPrice: 15_166,
+          unitPrice: 15_166,
+          unitCost: 10_000,
+          discount: 0,
+        },
+      ],
+      tendered: 1_000_000,
+    });
+    // 4 tablets back from the strip line.
+    await runCommand(a.db, a.ctx, "saleReturn.create", {
+      id: newId(),
+      saleId: sold,
+      lines: [
+        {
+          itemIndex: 0,
+          productId: napa,
+          productName: "Napa Extra",
+          productNameBn: "",
+          unit: "tab",
+          qty: 4000,
+          factor: 1,
+          qtyBase: 4000,
+          unitPrice: 1516,
+        },
+      ],
+      settlement: "cash",
+    });
+    await a.sync();
+
+    const range = {
+      from: dayKey(Date.now() - 86_400_000),
+      to: dayKey(Date.now() + 86_400_000),
+    };
+    const fromA = JSON.parse(JSON.stringify(await loadSummary(a.db, range)));
+    const fromServer = JSON.parse(
+      JSON.stringify(await serverSummary(mongo.db, shop, range)),
+    );
+    expect(fromServer).toEqual(fromA);
+    // 20 tablets sold, 4 back; named in tablets though it was only sold in strips.
+    expect(fromA.byProduct).toHaveLength(1);
+    expect(fromA.byProduct[0]).toMatchObject({
+      unit: "tab",
+      soldQty: 20_000,
+      returnedQty: 4000,
+      qty: 16_000,
+    });
+    // Cost: 2 strips (20 000) less 4 tablets (4 000).
+    expect(fromA.cost).toBe(16_000);
+  });
+});
+
 describe("days", () => {
   it("turns a store day into UTC instants that compare correctly with stored timestamps", () => {
     // Dhaka is UTC+6: the 2nd starts at 18:00 UTC on the 1st.

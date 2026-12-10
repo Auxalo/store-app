@@ -1,5 +1,16 @@
 import { can } from "@/auth/permissions";
 import type { CommandPayload } from "@/commands/definitions";
+import {
+  aboveMrp,
+  costFor,
+  levelOfFactor,
+  listPriceFor,
+  mrpOf,
+  type PackLevel,
+  type PriceRef,
+  saleListPrice,
+  stockQty,
+} from "@/lib/packs";
 import type { EarlierReturn } from "@/lib/refund";
 import {
   computeTotals,
@@ -23,7 +34,13 @@ interface StoredSaleItem {
   productName: string;
   productNameBn: string;
   unit: string;
+  /** Milli-units of `unit`. */
   qty: number;
+  /** Base units in one of `unit` (absent = 1: every grocery line and every older one). */
+  factor?: number;
+  /** The MRP the line was priced from (pharmacy). */
+  priceRef?: PriceRef;
+  /** Prices and cost per 1 of `unit`. */
   listPrice: number;
   unitPrice: number;
   unitCost: number;
@@ -114,6 +131,57 @@ async function liveProducts(ctx: ServerCtx, ids: string[]) {
     .toArray();
   return new Map(found.map((p) => [p._id, p]));
 }
+
+/**
+ * What a line is listed at and what one of it cost the shop (both per line unit: per strip for a
+ * strip line), from the shop's own product record, never from the device: otherwise a device could
+ * claim the list price was whatever it charged, and sell below it without the price-override
+ * permission. Shared with the online path (prepare.ts).
+ *   - MRP product: the level price of the MRP the line was priced from, while that is the product's
+ *     MRP or was until the owner changed it after the sale was rung up; else of the current MRP.
+ *   - Otherwise: the selling price (per base unit) times the level size.
+ */
+export function serverLinePrices(
+  product: Record<string, unknown>,
+  line: {
+    factor?: number;
+    priceRef?: PriceRef | null;
+    listPrice: number;
+  },
+  opCreatedAt: string,
+): { listPrice: number; unitCost: number } {
+  const factor = line.factor ?? 1;
+  const priced = {
+    sellingPrice: Number(product.sellingPrice ?? 0),
+    mrp: product.mrp as number | null | undefined,
+    mrpPer: product.mrpPer as number | null | undefined,
+    previousMrp: product.previousMrp as number | null | undefined,
+    previousMrpPer: product.previousMrpPer as number | null | undefined,
+    mrpChangedAt: product.mrpChangedAt as string | null | undefined,
+  };
+  return {
+    // A record without a selling price (never written by the app) keeps what the device said.
+    listPrice:
+      typeof product.sellingPrice === "number" || mrpOf(priced)
+        ? saleListPrice(priced, line, opCreatedAt)
+        : line.listPrice,
+    unitCost: costFor(
+      { purchasePrice: Number(product.purchasePrice ?? 0) },
+      factor,
+    ),
+  };
+}
+
+/** The product's current list price for one of a level (per line unit). */
+const currentListPrice = (product: Record<string, unknown>, factor: number) =>
+  listPriceFor(
+    {
+      sellingPrice: Number(product.sellingPrice ?? 0),
+      mrp: product.mrp as number | null | undefined,
+      mrpPer: product.mrpPer as number | null | undefined,
+    },
+    factor,
+  );
 
 /**
  * Adds `direction * qty` to each product's stock. One product is one call; several are one bulk
@@ -225,39 +293,75 @@ export async function saleCreate(
   )
     return { status: "rejected", error: "NOT_FOUND" };
 
-  // What an item is listed at and what it costs come from the shop's own records, never from the
-  // device: otherwise a device could claim the list price was whatever it charged, and sell below
-  // it without the price-override permission.
+  // A line charged above the MRP it says it was priced from contradicts itself: refused, whatever
+  // the product looks like now.
+  if (p.lines.some(aboveMrp)) return { status: "rejected", error: "ABOVE_MRP" };
+
+  // What an item is listed at and what it costs come from the shop's own records (per line unit).
   const lines = p.lines.map((l) => {
     const product = products.get(l.productId);
     return product
-      ? {
-          ...l,
-          listPrice: Number(product.sellingPrice ?? l.listPrice),
-          unitCost: Number(product.purchasePrice ?? 0),
-        }
+      ? { ...l, ...serverLinePrices(product, l, ctx.opCreatedAt) }
       : l;
+  });
+
+  // A line in a level the product does not have (its packs were edited after the sale was rung
+  // up) is still a sale that happened: it is kept, priced by its level size, and flagged below.
+  const unknownLevel = lines.filter((l) => {
+    const product = products.get(l.productId);
+    return (
+      !!product &&
+      (l.factor ?? 1) !== 1 &&
+      !levelOfFactor(
+        {
+          unit: String(product.unit ?? ""),
+          packs: product.packs as PackLevel[] | undefined,
+        },
+        l.factor ?? 1,
+      )
+    );
   });
 
   // A line sold at the price the item had until the owner changed it, on a sale rung up before
   // that change, was not an override: the cashier could not have known. It is honoured at the
-  // price the customer was charged (the goods have left), and flagged for the owner below.
+  // price the customer was charged (the goods have left), and flagged for the owner below. An
+  // earlier MRP the line names is honoured by serverLinePrices, and flagged here the same way.
+  // The selling-price rule runs for MRP products too: a line with no MRP on it (an older app, or
+  // rung up before the product had an MRP) can only be matched by the old selling price, which
+  // the server records whenever the MRP moves the derived selling price.
   const stale = new Set<number>();
   lines.forEach((l, index) => {
     const product = products.get(l.productId);
+    if (!product) return;
+    const factor = l.factor ?? 1;
+    if (l.priceRef && l.listPrice !== currentListPrice(product, factor))
+      stale.add(index);
     if (
-      product &&
       l.unitPrice !== l.listPrice &&
-      product.previousSellingPrice === l.unitPrice &&
+      typeof product.previousSellingPrice === "number" &&
+      product.previousSellingPrice * factor === l.unitPrice &&
       typeof product.priceChangedAt === "string" &&
       product.priceChangedAt > ctx.opCreatedAt
-    )
+    ) {
       stale.add(index);
+      lines[index].listPrice = l.unitPrice;
+    }
   });
-  for (const index of stale) lines[index].listPrice = lines[index].unitPrice;
 
   // Selling at a price other than the listed one needs its own permission.
   const overridden = lines.filter((l) => l.unitPrice !== l.listPrice);
+  // Charged above the MRP the server honours for the line (a line that names no MRP, or one that
+  // is neither the product's MRP nor its earlier one). Not refused: an honest offline sale can
+  // land here when the MRP changed twice before it synced, and the goods have left. It is kept
+  // for the owner to see, apart from ordinary price changes.
+  const aboveMrpNow = lines.filter((l) => {
+    const product = products.get(l.productId);
+    return (
+      !!product &&
+      !!mrpOf(product as Parameters<typeof mrpOf>[0]) &&
+      l.unitPrice > l.listPrice
+    );
+  });
   if (overridden.length > 0 && !can(ctx.role, "sale.priceOverride"))
     return { status: "rejected", error: "FORBIDDEN" };
 
@@ -334,6 +438,9 @@ export async function saleCreate(
       productNameBn: l.productNameBn,
       unit: l.unit,
       qty: l.qty,
+      // Kept only when they say something, so a grocery sale is stored exactly as before.
+      ...((l.factor ?? 1) !== 1 ? { factor: l.factor } : {}),
+      ...(l.priceRef ? { priceRef: l.priceRef } : {}),
       listPrice: l.listPrice,
       unitPrice: l.unitPrice,
       unitCost: l.unitCost,
@@ -358,7 +465,8 @@ export async function saleCreate(
       storeId: ctx.storeId,
       productId: l.productId,
       type: "sale",
-      qtyDelta: -l.qty,
+      // Stock is counted in base units: 2 strips of 10 take 20 tablets off the shelf.
+      qtyDelta: -stockQty(l),
       note: "",
       refType: "sale",
       refId: p.id,
@@ -425,6 +533,36 @@ export async function saleCreate(
         productId: lines[index].productId,
         unitPrice: lines[index].unitPrice,
         currentPrice: products.get(lines[index].productId)?.sellingPrice,
+        ...((lines[index].factor ?? 1) !== 1
+          ? { factor: lines[index].factor }
+          : {}),
+        ...(lines[index].priceRef ? { priceRef: lines[index].priceRef } : {}),
+      })),
+    });
+  }
+  if (unknownLevel.length > 0) {
+    await writeAudit(ctx, {
+      action: "sale.unknownLevel",
+      entity: "sale",
+      entityId: p.id,
+      newValue: unknownLevel.map((l) => ({
+        productId: l.productId,
+        unit: l.unit,
+        factor: l.factor,
+      })),
+    });
+  }
+  if (aboveMrpNow.length > 0) {
+    await writeAudit(ctx, {
+      action: "sale.aboveMrp",
+      entity: "sale",
+      entityId: p.id,
+      newValue: aboveMrpNow.map((l) => ({
+        productId: l.productId,
+        factor: l.factor ?? 1,
+        listPrice: l.listPrice,
+        unitPrice: l.unitPrice,
+        ...(l.priceRef ? { priceRef: l.priceRef } : {}),
       })),
     });
   }
@@ -497,7 +635,8 @@ export async function saleVoid(
     .map((item, index) => ({
       item,
       index,
-      qty: item.qty - (restocked.get(index) ?? 0),
+      // In base units: a strip line puts its tablets back.
+      qty: stockQty(item) - (restocked.get(index) ?? 0),
     }))
     .filter(({ item, qty }) => qty > 0 && products.has(item.productId));
   const perProduct = qtyByProduct(

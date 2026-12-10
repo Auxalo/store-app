@@ -8,6 +8,7 @@ import {
   MessageCircle,
   Percent,
   Ruler,
+  Store,
 } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
@@ -30,6 +31,13 @@ interface Card {
 
 /** Each card opens one setting. More are added here as the app gets more to customize. */
 const CARDS: readonly Card[] = [
+  {
+    id: "business-type",
+    href: "/customize/business-type",
+    icon: Store,
+    title: "businessTypeCard",
+    body: "businessTypeCardBody",
+  },
   {
     id: "units",
     href: "/customize/units",

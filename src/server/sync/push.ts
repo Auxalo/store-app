@@ -187,6 +187,7 @@ export async function applyOperation(
           role,
           deviceId: op.deviceId,
           opCreatedAt: op.createdAt,
+          schemaVersion: op.schemaVersion,
           scratch: new Map(),
         };
         const handler = serverCommands[
@@ -265,8 +266,13 @@ async function processOp(
 
   if (op.deviceId !== device.deviceId) return reject("DEVICE_MISMATCH");
   if (!isCommandType(op.type)) return reject("UNKNOWN_COMMAND");
+  // Every older version is still read: a version-1 sale line has no `factor`, which the schema
+  // reads as 1 (sold in the product's own unit), exactly what it meant.
+  // A newer version than this server reads comes from a device that was updated before the server
+  // (or a server that was rolled back). Not a permanent refusal: the device keeps the operation,
+  // and its sale, waiting until a server that reads it is live.
   if (op.schemaVersion > OP_SCHEMA_VERSION)
-    return reject("UNSUPPORTED_SCHEMA_VERSION");
+    return { operationId: op.operationId, status: "retry" };
 
   const def = COMMANDS[op.type];
   const parsed = def.payload.safeParse(op.payload);

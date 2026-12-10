@@ -166,14 +166,11 @@ describe("push: applying operations", () => {
 });
 
 describe("push: validation and permissions", () => {
-  it("rejects unknown commands, bad payloads, future schema versions and device mismatch", async () => {
-    const [unknown, invalid, future, mismatch] = await push(
+  it("rejects unknown commands, bad payloads and device mismatch", async () => {
+    const [unknown, invalid, mismatch] = await push(
       deviceA,
       op("nope.nothing", {}),
       op("category.create", { id: randomUUID(), name: "" }),
-      createCategory(randomUUID(), "Future", {
-        schemaVersion: OP_SCHEMA_VERSION + 1,
-      }),
       createCategory(randomUUID(), "Other device", { deviceId: deviceB }),
     );
     expect(unknown).toMatchObject({
@@ -184,14 +181,25 @@ describe("push: validation and permissions", () => {
       status: "rejected",
       error: "INVALID_PAYLOAD",
     });
-    expect(future).toMatchObject({
-      status: "rejected",
-      error: "UNSUPPORTED_SCHEMA_VERSION",
-    });
     expect(mismatch).toMatchObject({
       status: "rejected",
       error: "DEVICE_MISMATCH",
     });
+  });
+
+  it("keeps a future schema version waiting (retry), never refuses it for good", async () => {
+    // A device updated before the server (or a server rolled back) must not lose its sales: a
+    // refusal would make the device undo them.
+    const [future, after] = await push(
+      deviceA,
+      createCategory(randomUUID(), "Future", {
+        schemaVersion: OP_SCHEMA_VERSION + 1,
+      }),
+      createCategory(randomUUID(), "Behind it"),
+    );
+    expect(future).toMatchObject({ status: "retry" });
+    // Nothing behind it may run ahead of it.
+    expect(after).toMatchObject({ status: "retry" });
   });
 
   it("enforces role permissions on the server, whatever the device claims", async () => {

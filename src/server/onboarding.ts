@@ -2,6 +2,10 @@ import "server-only";
 import { getAuth } from "@/auth/server";
 import type { BillingMode } from "@/billing/state";
 import { getDb } from "@/db/server/mongo";
+import {
+  BUSINESS_TYPE_SETTING_KEY,
+  type BusinessType,
+} from "@/lib/business-type";
 import { DEFAULT_CURRENCY, DEFAULT_TIME_ZONE } from "@/lib/constants";
 import { serverEnv } from "@/lib/env";
 import { newId } from "@/lib/ids";
@@ -37,9 +41,11 @@ export interface BillingStart {
 /**
  * Creates a store and its owner. Used by public signup, the operator panel and `pnpm shop:create`;
  * staff accounts reuse `createStoreUser`. Rolls the store back if the user cannot be created.
+ * `businessType` (the operator panel and `--type pharmacy`) makes it a pharmacy from the start;
+ * public signup always makes a retail shop (the owner can switch in Customize).
  */
 export async function createStoreWithOwner(
-  input: OwnerSignupInput,
+  input: OwnerSignupInput & { businessType?: BusinessType },
   billingStart: BillingStart = {},
 ) {
   const db = await getDb();
@@ -52,16 +58,37 @@ export async function createStoreWithOwner(
     now,
     billingStart,
   );
+  const pharmacy = input.businessType === "pharmacy";
   await db.collection<{ _id: string }>("stores").insertOne({
     _id: storeId,
     name: input.storeName,
     currency: DEFAULT_CURRENCY,
     timeZone: DEFAULT_TIME_ZONE,
-    syncSeq: 0,
+    // Mirrors the shop's `store.businessType` setting, written below (see setting.set).
+    ...(pharmacy ? { businessType: "pharmacy" } : {}),
+    syncSeq: pharmacy ? 1 : 0,
     billing,
     createdAt: now,
     updatedAt: now,
   } as never);
+  // The kind of shop is a synced setting like any other, so the owner's first device gets it with
+  // everything else (change number 1). A retail shop simply has none.
+  if (pharmacy) {
+    const at = now.toISOString();
+    await db.collection("settings").insertOne({
+      _id: `${storeId}:${BUSINESS_TYPE_SETTING_KEY}`,
+      storeId,
+      key: BUSINESS_TYPE_SETTING_KEY,
+      value: "pharmacy",
+      version: 1,
+      createdAt: at,
+      updatedAt: at,
+      updatedBy: "",
+      deviceId: "server",
+      deletedAt: null,
+      syncSeq: 1,
+    } as never);
+  }
 
   try {
     const user = await createStoreUser({
@@ -86,6 +113,7 @@ export async function createStoreWithOwner(
     return { storeId, userId: user.id };
   } catch (error) {
     await db.collection("stores").deleteOne({ _id: storeId } as never);
+    await db.collection("settings").deleteMany({ storeId } as never);
     throw error;
   }
 }

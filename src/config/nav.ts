@@ -22,6 +22,7 @@ import {
 
 import type { Permission, Role } from "@/auth/permissions";
 import { can } from "@/auth/permissions";
+import type { BusinessType } from "@/lib/units";
 
 export type NavKey =
   | "dashboard"
@@ -214,12 +215,38 @@ const NAV_PERMISSION: Partial<Record<NavKey, Permission>> = {
   billing: "billing.manage",
 };
 
-/** The menu for a role. (Screens also check permissions themselves; this just hides dead ends.) */
-export function navItemsFor(role: Role | undefined): NavItem[] {
-  return navItems.filter((item) => {
-    const needed = NAV_PERMISSION[item.key];
-    return !needed || can(role, needed);
-  });
+/** A menu entry with the name it shows (a key in the "nav" namespace). */
+export interface NavEntry extends NavItem {
+  label: string;
+}
+
+/**
+ * The name an entry shows (a key in the "nav" namespace): a pharmacy calls its products
+ * "Medicines & products"; everything else keeps its own name.
+ */
+export function navLabel(
+  key: NavKey,
+  businessType: BusinessType = "retail",
+): string {
+  return businessType === "pharmacy" && key === "products"
+    ? "productsPharmacy"
+    : key;
+}
+
+/**
+ * The menu for a role (and the kind of shop, which only changes names). Screens also check
+ * permissions themselves; this just hides dead ends.
+ */
+export function navItemsFor(
+  role: Role | undefined,
+  businessType: BusinessType = "retail",
+): NavEntry[] {
+  return navItems
+    .filter((item) => {
+      const needed = NAV_PERMISSION[item.key];
+      return !needed || can(role, needed);
+    })
+    .map((item) => ({ ...item, label: navLabel(item.key, businessType) }));
 }
 
 /** Where a role starts: the dashboard if it may see it, otherwise the counter. */

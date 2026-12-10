@@ -20,6 +20,10 @@ import { useSetting } from "@/hooks/use-setting";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { normalizePhone } from "@/lib/phone";
+import {
+  receiptLineDetail,
+  saysPricesIncludeVat,
+} from "@/lib/print/receipt-model";
 import { itemCount, saleStanding } from "@/lib/sale-math";
 import { receiptTaxLine } from "@/lib/tax";
 
@@ -83,7 +87,7 @@ export function ShareReceiptButton({
     lines.push("--------------------");
     for (const item of items)
       lines.push(
-        `${item.productName}  ${f.qty(item.qty)} ${tu(item.unit)} × ${f.money(item.unitPrice)} = ${f.money(item.lineTotal, "always")}`,
+        `${item.productName}  ${receiptLineDetail(item, tu, f)} = ${f.money(item.lineTotal, "always")}`,
       );
     lines.push("--------------------");
     if (sale.discount > 0)
@@ -116,6 +120,9 @@ export function ShareReceiptButton({
       if (after < 0)
         lines.push(`${t("advance")}: ${f.money(-after, "always")}`);
     }
+    // MRPs include VAT: a sale priced from them says so (read from the sale, not the shop's kind now).
+    if (saysPricesIncludeVat(sale, items))
+      lines.push("", t("pricesIncludeVat"));
     lines.push("", footer || t("thanks"));
     return lines.join("\n");
   };

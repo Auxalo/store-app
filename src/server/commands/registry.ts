@@ -1,6 +1,15 @@
 import type { CommandType } from "@/commands/definitions";
+import {
+  BUSINESS_TYPE_SETTING_KEY,
+  isBusinessType,
+  PHARMACY_GUARDED_KEYS,
+  pharmacySettingProblem,
+} from "@/lib/business-type";
+import { CURRENCY_SETTING_KEY } from "@/lib/currency";
 import { derivedSearchFields } from "@/lib/search-fields";
+import { TAX_SETTING_KEY } from "@/lib/tax";
 import { isTimeZone, TIME_ZONE_SETTING_KEY } from "@/lib/time-zone";
+import { SETTING_SCHEMAS } from "@/schemas/setting";
 import { writeAudit } from "../audit";
 import { caches } from "../cache";
 import { allocSeq } from "../sync/txn";
@@ -26,7 +35,7 @@ import {
   saleReturnCreate,
 } from "./purchasing";
 import { saleCreate, saleVoid } from "./sales";
-import type { ApplyResult, ServerHandler } from "./types";
+import type { ApplyResult, ServerCtx, ServerHandler } from "./types";
 import { unitSave } from "./units";
 
 const suppliers: MasterConfig = {
@@ -58,6 +67,39 @@ interface StoredSetting {
   deviceId: string;
   deletedAt: string | null;
   syncSeq: number;
+}
+
+/**
+ * Why saving this setting would leave a pharmacy without taka prices or with tax on top of the MRP
+ * (becoming a pharmacy, or changing the currency or tax of one), as a rejection code, or null.
+ * Read from the shop's own settings: two small reads, only for those three keys.
+ */
+async function pharmacyProblem(
+  ctx: ServerCtx,
+  key: string,
+  value: unknown,
+): Promise<string | null> {
+  const settings = ctx.db.collection<StoredSetting>("settings");
+  // One after the other: operations of one transaction must not run at the same time.
+  const read = async (k: string) =>
+    k === key
+      ? undefined
+      : (
+          await settings.findOne(
+            { _id: `${ctx.storeId}:${k}`, deletedAt: null },
+            { session: ctx.session, projection: { value: 1 } },
+          )
+        )?.value;
+  const problem = pharmacySettingProblem(key, value, {
+    businessType: await read(BUSINESS_TYPE_SETTING_KEY),
+    currency: await read(CURRENCY_SETTING_KEY),
+    tax: await read(TAX_SETTING_KEY),
+  });
+  return problem === "pharmacyNeedsTaka"
+    ? "PHARMACY_NEEDS_TAKA"
+    : problem === "pharmacyNeedsInclusiveTax"
+      ? "PHARMACY_NEEDS_INCLUSIVE_TAX"
+      : null;
 }
 
 /**
@@ -131,11 +173,31 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
     const col = ctx.db.collection<StoredSetting>("settings");
     const _id = `${ctx.storeId}:${key}`;
     const existing = await col.findOne({ _id }, { session: ctx.session });
+    const docsOf = (doc: StoredSetting) => [
+      { collection: "settings" as const, doc: { ...doc, id: key } as never },
+    ];
     const wire = (doc: StoredSetting): ApplyResult => ({
       status: "applied",
-      docs: [{ collection: "settings", doc: { ...doc, id: key } as never }],
+      docs: docsOf(doc),
+    });
+    // A refusal sends back what the server has, so the device puts its own row back (without a
+    // row here, the device removes the value it saved: see applyPushResults in src/sync/engine.ts).
+    const refuse = (error: string): ApplyResult => ({
+      status: "rejected",
+      error,
+      docs: existing ? docsOf(existing) : [],
     });
     if (existing && ctx.opCreatedAt < existing.updatedAt) return wire(existing);
+    // Some keys have a shape (the command's schema checks it too; this keeps a stored value right
+    // whatever path it came by).
+    const schema = SETTING_SCHEMAS[key];
+    if (schema && !schema.safeParse(value).success)
+      return refuse("INVALID_PAYLOAD");
+    // A pharmacy prices from printed MRPs, which are in taka and include VAT.
+    if (PHARMACY_GUARDED_KEYS.includes(key)) {
+      const problem = await pharmacyProblem(ctx, key, value);
+      if (problem) return refuse(problem);
+    }
 
     const syncSeq = await allocSeq(ctx.db, ctx.session, ctx.storeId);
     const doc: StoredSetting = {
@@ -162,6 +224,16 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
           { session: ctx.session },
         );
       caches.timeZones.delete(ctx.storeId);
+    }
+    // So is what kind of shop it is (the operator panel and /api/stores/current read it there).
+    if (key === BUSINESS_TYPE_SETTING_KEY && isBusinessType(value)) {
+      await ctx.db
+        .collection<{ _id: string; businessType?: string }>("stores")
+        .updateOne(
+          { _id: ctx.storeId },
+          { $set: { businessType: value } },
+          { session: ctx.session },
+        );
     }
     return wire(doc);
   },

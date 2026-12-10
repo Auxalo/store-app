@@ -27,8 +27,9 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCategories, useCommand, useRecord } from "@/data/hooks";
 import type { Product, StockMovement } from "@/db/local/types";
-import { useUnits } from "@/hooks/use-units";
+import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { levelsOf, listPriceFor, mrpOf } from "@/lib/packs";
 import { cn } from "@/lib/utils";
 import { usePreferences } from "@/stores/preferences";
 import { StockAdjustDialog } from "./stock-adjust-dialog";
@@ -62,6 +63,7 @@ function Row({
 export function ProductViewScreen() {
   const t = useTranslations();
   const { name: unitName } = useUnits();
+  const packQty = usePackQty();
   const f = useFormat();
   const router = useRouter();
   const run = useCommand();
@@ -161,10 +163,19 @@ export function ProductViewScreen() {
                   product.stock < 0 && "text-destructive",
                 )}
               >
-                {f.qty(product.stock)}{" "}
-                <span className="text-base font-normal text-muted-foreground">
-                  {unit}
-                </span>
+                {product.packs?.length ? (
+                  // In its levels: "4 box 7 strip 6 tab".
+                  <span className="text-2xl" data-testid="pack-stock">
+                    {packQty(product.stock, product)}
+                  </span>
+                ) : (
+                  <>
+                    {f.qty(product.stock)}{" "}
+                    <span className="text-base font-normal text-muted-foreground">
+                      {unit}
+                    </span>
+                  </>
+                )}
               </p>
               <div className="mt-1">
                 <StockBadge product={product} />
@@ -178,9 +189,39 @@ export function ProductViewScreen() {
             ) : null}
           </div>
           <dl className="mt-3 divide-y">
-            <Row label={t("products.sellingPrice")}>
-              {f.money(product.sellingPrice)}
-            </Row>
+            {product.packs?.length || mrpOf(product) ? (
+              // A price for each level it is sold in, from the MRP when it has one.
+              levelsOf(product).map((level) => (
+                <Row
+                  key={level.unit}
+                  label={`${t("products.sellingPrice")} · ${t("products.mrpForOne", { unit: unitName(level.unit) })}`}
+                >
+                  {f.money(listPriceFor(product, level.base))}
+                </Row>
+              ))
+            ) : (
+              <Row label={t("products.sellingPrice")}>
+                {f.money(product.sellingPrice)}
+              </Row>
+            )}
+            {mrpOf(product) ? (
+              <Row label={t("products.mrp")}>
+                {f.money(product.mrp ?? 0)}
+                {(product.mrpPer ?? 1) > 1
+                  ? ` / ${f.integer(product.mrpPer ?? 1)} ${unit}`
+                  : ""}
+              </Row>
+            ) : null}
+            {product.aliases ? (
+              <Row label={t("products.aliases")}>{product.aliases}</Row>
+            ) : null}
+            {product.maxDiscountBp === 0 ? (
+              <Row label={t("products.noDiscount")}>
+                <Badge variant="secondary">
+                  {t("products.noDiscountBadge")}
+                </Badge>
+              </Row>
+            ) : null}
             {can(role, "purchasePrice.view") &&
             product.purchasePrice !== undefined ? (
               <Row label={t("products.purchasePrice")}>
@@ -250,7 +291,9 @@ export function ProductViewScreen() {
                     )}
                   >
                     {m.qtyDelta > 0 ? "+" : ""}
-                    {f.qty(m.qtyDelta)}
+                    {product.packs?.length
+                      ? packQty(m.qtyDelta, product)
+                      : f.qty(m.qtyDelta)}
                   </span>
                 </li>
               ))}

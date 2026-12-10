@@ -8,6 +8,7 @@ import { useSetting } from "@/hooks/use-setting";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { PAPER } from "@/lib/print/paper";
+import { saysPricesIncludeVat } from "@/lib/print/receipt-model";
 import { itemCount, saleStanding } from "@/lib/sale-math";
 import { receiptTaxLine } from "@/lib/tax";
 import { cn } from "@/lib/utils";
@@ -34,6 +35,8 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
   const size = PAPER[paper];
   const profile = useSetting<StoreProfile>("store.profile", NO_PROFILE).value;
   const footer = useSetting<string>("receipt.footer", "").value;
+  // MRPs include VAT: a sale priced from them says so (read from the sale, not the shop's kind now).
+  const vatNote = saysPricesIncludeVat(sale, items);
   const itemName = (i: SaleItem) => i.productName;
   // One tax line: "IVA €1,73" (all rates together, no percentages).
   const taxLine = receiptTaxLine(sale, t("tax"));
@@ -165,6 +168,11 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
         {sale.customerId ? <Standing sale={sale} /> : null}
       </div>
 
+      {vatNote ? (
+        <p className="mt-2 text-center" data-testid="receipt-vat-note">
+          {t("pricesIncludeVat")}
+        </p>
+      ) : null}
       <p className="mt-3 text-center">{footer || t("thanks")}</p>
     </div>
   );

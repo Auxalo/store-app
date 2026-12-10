@@ -77,8 +77,12 @@ import {
 } from "@/schemas/supplier";
 import { unitSaveInput, unitSavePayload } from "@/schemas/unit";
 
-/** Bump when a payload shape changes incompatibly; the server rejects versions it cannot read. */
-export const OP_SCHEMA_VERSION = 1;
+/**
+ * Bump when a payload shape changes incompatibly; the server rejects versions it cannot read.
+ * 2: sale lines carry `factor` and `priceRef`, return lines `factor` and `qtyBase` (pack levels).
+ * Every version-1 payload still reads as factor 1. Deploy the server before the app.
+ */
+export const OP_SCHEMA_VERSION = 2;
 
 /** Collections that sync both ways. Each has a Dexie table and a Mongo collection of the same name. */
 export const SYNC_COLLECTIONS = [

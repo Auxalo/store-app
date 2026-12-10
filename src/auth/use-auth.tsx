@@ -8,6 +8,7 @@ import {
   useMemo,
   useState,
 } from "react";
+import { businessTypeOf } from "@/lib/business-type";
 import { authClient } from "./client";
 import { isRole } from "./permissions";
 import {
@@ -43,7 +44,8 @@ export function useAuth(): AuthState {
       username: user.username ?? "",
       role: user.role,
       storeId: user.storeId,
-      storeName: readProfile()?.storeName,
+      // The store's name, and its type when the cache is for this same store (else asked below).
+      ...storeFacts(readProfile(), user.storeId),
       cachedAt: Date.now(),
     };
   }, [user]);
@@ -53,11 +55,17 @@ export function useAuth(): AuthState {
   useEffect(() => {
     if (!live) return;
     writeProfile(live);
-    if (live.storeName) return;
+    if (live.storeName && live.businessType) return;
     fetch("/api/stores/current")
       .then((r) => (r.ok ? r.json() : null))
-      .then((store: { name?: string } | null) => {
-        if (store?.name) writeProfile({ ...live, storeName: store.name });
+      .then((store: { name?: string; businessType?: unknown } | null) => {
+        if (!store) return;
+        writeProfile({
+          ...live,
+          ...(store.name ? { storeName: store.name } : {}),
+          // A store that never chose is a retail shop (and so is an older server that does not say).
+          businessType: businessTypeOf(store.businessType),
+        });
       })
       .catch(() => {});
   }, [liveKey]);
@@ -75,6 +83,20 @@ export function useAuth(): AuthState {
   if (cached && unreachable)
     return { status: "authenticated", profile: cached, offline: true };
   return { status: "unauthenticated", profile: null };
+}
+
+/** The store's name from the last profile, and its type when that profile was for this store. */
+function storeFacts(
+  cached: CachedProfile | null,
+  storeId: string,
+): Pick<CachedProfile, "storeName" | "businessType"> {
+  if (!cached) return {};
+  const facts: Pick<CachedProfile, "storeName" | "businessType"> = {
+    storeName: cached.storeName,
+  };
+  if (cached.storeId === storeId && cached.businessType)
+    facts.businessType = cached.businessType;
+  return facts;
 }
 
 const ProfileContext = createContext<CachedProfile | null>(null);

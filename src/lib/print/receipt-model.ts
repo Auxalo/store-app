@@ -22,6 +22,30 @@ export interface ReceiptModelInput {
 }
 
 /**
+ * Whether a receipt says "All prices include VAT": a sale priced from printed MRPs (which include
+ * VAT), with its tax inside the prices. Read from the sale itself, never from what kind of shop it
+ * is now, so an old receipt reads the same after a switch and never contradicts its own tax line.
+ */
+export const saysPricesIncludeVat = (
+  sale: Pick<Sale, "taxInclusive">,
+  items: ReadonlyArray<Pick<SaleItem, "priceRef">>,
+) => sale.taxInclusive !== false && items.some((item) => !!item.priceRef);
+
+/**
+ * One line's quantity and price as every receipt reads it: "2 strip × ৳151.66", with the line's own
+ * discount after it ("− ৳7.58") when it has one, so the line adds up to its amount.
+ */
+export function receiptLineDetail(
+  item: Pick<SaleItem, "qty" | "unit" | "unitPrice" | "discount">,
+  tu: (unit: string) => string,
+  f: Pick<ReturnType<typeof createFormat>, "qty" | "money">,
+): string {
+  return `${f.qty(item.qty)} ${tu(item.unit)} × ${f.money(item.unitPrice)}${
+    item.discount > 0 ? ` − ${f.money(item.discount)}` : ""
+  }`;
+}
+
+/**
  * What the printed receipt says, as rows of plain text: the same content as the paper receipt on
  * screen (src/components/pos/receipt.tsx), in the current language.
  */
@@ -89,13 +113,14 @@ export function buildReceiptModel(input: ReceiptModelInput): ReceiptModel {
     meta,
     items: items.map((item) => ({
       name: item.productName,
-      detail: `${f.qty(item.qty)} ${tu(item.unit)} × ${f.money(item.unitPrice)}${
-        item.discount > 0 ? ` − ${f.money(item.discount)}` : ""
-      }`,
+      detail: receiptLineDetail(item, tu, f),
       amount: money(item.lineTotal),
     })),
     totals,
     standing,
+    ...(saysPricesIncludeVat(sale, items)
+      ? { note: t("pricesIncludeVat") }
+      : {}),
     footer: input.footer || t("thanks"),
   };
 }

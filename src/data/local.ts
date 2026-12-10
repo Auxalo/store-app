@@ -125,6 +125,8 @@ async function addProductNames(db: StoreDB, items: Doc[]) {
     item.productName = p?.name ?? "";
     item.productNameBn = p?.nameBn ?? "";
     item.productUnit = p?.unit ?? "";
+    // A medicine's levels, so a movement of 476 tablets can read "4 box 7 strip 6 tab".
+    if (p?.packs?.length) item.productPacks = p.packs;
   }
 }
 

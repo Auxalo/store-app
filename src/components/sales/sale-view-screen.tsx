@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRecord } from "@/data/hooks";
 import type { ReturnDoc, Sale, SaleItem } from "@/db/local/types";
+import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { isFullyReturned, returnSplit } from "@/lib/refund";
 
@@ -28,12 +29,21 @@ interface ReturnRecord {
   cashBack?: number;
   credited?: number;
   settlement?: "cash" | "credit";
-  lines: Array<{ itemIndex: number; qty: number; productName: string }>;
+  lines: Array<{
+    itemIndex: number;
+    qty: number;
+    productName: string;
+    /** The unit it came back in, and that unit's size in base units (absent: the line's own). */
+    unit?: string;
+    factor?: number;
+    qtyBase?: number;
+  }>;
 }
 
 export function SaleViewScreen() {
   const t = useTranslations();
   const f = useFormat();
+  const { name: unitName } = useUnits();
   const { role, storeName } = useProfile();
   const id = useSearchParams().get("id") ?? "";
   const [voiding, setVoiding] = useState(false);
@@ -65,8 +75,9 @@ export function SaleViewScreen() {
   const returnedTotal = saleReturns.reduce((sum, r) => sum + r.total, 0);
   const fullyReturned =
     sale.status === "active" &&
+    // In base units: a strip sold and its 10 tablets back is the whole line.
     isFullyReturned(
-      items.map((i) => Number(i.qty)),
+      items.map((i) => ({ qty: Number(i.qty), factor: i.factor })),
       saleReturns,
     );
   // Once anything has come back, the rest also comes back as a return: cancelling would reverse
@@ -144,7 +155,13 @@ export function SaleViewScreen() {
                       {items[l.itemIndex]?.productName ?? l.productName}
                     </span>
                     <span className="shrink-0">
-                      {t("sales.returnedQty", { n: f.qty(l.qty) })}
+                      {t("sales.returnedQty", {
+                        // In the unit it came back in when that is not the line's own.
+                        n:
+                          l.unit && l.unit !== items[l.itemIndex]?.unit
+                            ? `${f.qty(l.qty)} ${unitName(l.unit)}`
+                            : f.qty(l.qty),
+                      })}
                     </span>
                   </p>
                 ))}

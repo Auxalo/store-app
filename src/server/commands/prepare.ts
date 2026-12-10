@@ -1,10 +1,12 @@
 import type { CommandInput, CommandType } from "@/commands/definitions";
 import { onlineNumber, onlineSku, yearMonth } from "@/lib/doc-number";
+import { stockQty } from "@/lib/packs";
 import { methodSettingKey } from "@/lib/payment-methods";
 import { saleRecordIds } from "@/lib/sale-math";
 import { unitSettingKey } from "@/lib/units";
 import { storeTimeZone } from "../data/service";
 import { PrepareRejection } from "../sync/push";
+import { serverLinePrices } from "./sales";
 import type { ServerCtx } from "./types";
 
 /**
@@ -65,7 +67,14 @@ const withBase = async <I extends object>(
 };
 const passthrough = async <I>(_ctx: ServerCtx, input: I) => input;
 
-type Lines = Array<{ itemIndex: number; productId: string; qty: number }>;
+type Lines = Array<{
+  itemIndex: number;
+  productId: string;
+  qty: number;
+  /** A sale return may name the level it comes back in (4 tablets of a strip line). */
+  unit?: string;
+  factor?: number;
+}>;
 interface StoredItem {
   productId: string;
   productName: string;
@@ -74,6 +83,7 @@ interface StoredItem {
   unitPrice?: number;
   unitCost?: number;
   qty: number;
+  factor?: number;
 }
 
 /** Rebuilds a return's lines from the original document, so the refund is what was really paid. */
@@ -86,7 +96,7 @@ function rebuildLines(
     const item = items[line.itemIndex];
     if (!item || item.productId !== line.productId)
       throw new PrepareRejection("INVALID_LINE");
-    return {
+    const base = {
       itemIndex: line.itemIndex,
       productId: item.productId,
       productName: item.productName,
@@ -94,6 +104,16 @@ function rebuildLines(
       unit: item.unit,
       qty: line.qty,
       [amountField]: item[amountField] ?? 0,
+    };
+    // A sale line can come back in any level of the product; without one it is the sold line's.
+    if (amountField !== "unitPrice") return base;
+    const named = line.factor !== undefined && !!line.unit;
+    const factor = named ? (line.factor as number) : (item.factor ?? 1);
+    return {
+      ...base,
+      unit: named ? (line.unit as string) : item.unit,
+      factor,
+      qtyBase: line.qty * factor,
     };
   });
 }
@@ -182,15 +202,12 @@ export const preparePayload: {
       `products:${ids.slice().sort().join(",")}`,
       new Map(found.filter((p) => p.deletedAt == null).map((p) => [p._id, p])),
     );
-    // What an item costs and is listed at comes from the shop's records, not from the browser.
+    // What an item costs and is listed at comes from the shop's records, not from the browser
+    // (per line unit, by the same rule as saleCreate).
     const lines = input.lines.map((line) => {
       const product = products.get(line.productId);
       return product
-        ? {
-            ...line,
-            listPrice: Number(product.sellingPrice ?? line.listPrice),
-            unitCost: Number(product.purchasePrice ?? 0),
-          }
+        ? { ...line, ...serverLinePrices(product, line, ctx.opCreatedAt) }
         : line;
     });
     const customer = input.customerId
@@ -223,7 +240,8 @@ export const preparePayload: {
       due: Number(sale.due ?? 0) + Number(sale.creditUsed ?? 0),
       paymentAmount:
         linked && linked.status !== "voided" ? Number(linked.amount ?? 0) : 0,
-      lines: items.map((i) => ({ productId: i.productId, qty: i.qty })),
+      // In base units (a strip line puts its tablets back).
+      lines: items.map((i) => ({ productId: i.productId, qty: stockQty(i) })),
     };
   },
 
@@ -246,8 +264,13 @@ export const preparePayload: {
     const ret = await find(ctx, "returns", input.id);
     if (!ret) throw new PrepareRejection("NOT_FOUND");
     const kind = ret.kind as "sale" | "purchase";
-    const lines =
-      (ret.lines as Array<{ productId: string; qty: number }>) ?? [];
+    const lines = (
+      (ret.lines as Array<{
+        productId: string;
+        qty: number;
+        qtyBase?: number;
+      }>) ?? []
+    ).map((l) => ({ productId: l.productId, qty: l.qtyBase ?? l.qty }));
     const credited =
       typeof ret.credited === "number"
         ? ret.credited

@@ -1,7 +1,15 @@
 import type { StoreDB } from "@/db/local/db";
 import { divRound } from "@/lib/money";
 import { lineTotal } from "@/lib/qty";
-import { refundAmounts, resolveSplit, returnSplit } from "@/lib/refund";
+import {
+  type ReturnedLine,
+  refundAmounts,
+  resolveSplit,
+  returnedQuantities,
+  returnLineBase,
+  returnLinesProblem,
+  returnSplit,
+} from "@/lib/refund";
 import { qtyByProduct, saleIdOfPayment } from "@/lib/sale-math";
 import { derivedSearchFields } from "@/lib/search-fields";
 import { purchaseTotals } from "@/schemas/purchase";
@@ -419,42 +427,62 @@ export async function expenseVoid(
   return input;
 }
 
-/** How much of each line of a sale/purchase has already come back, by line position. */
+/**
+ * How much of each line of a sale/purchase has already come back, by line position, in milli BASE
+ * units (`items`, a sale's lines, give the factor of older returns that do not say; a purchase is
+ * always in base units).
+ */
 async function alreadyReturned(
   db: StoreDB,
   kind: "sale" | "purchase",
   refId: string,
+  items?: ArrayLike<{ factor?: number | null }>,
 ) {
-  const returned = new Map<number, number>();
-  for (const r of await db.returns.where("refId").equals(refId).toArray()) {
-    if (r.kind !== kind || r.status === "voided") continue;
-    for (const l of r.lines)
-      returned.set(l.itemIndex, (returned.get(l.itemIndex) ?? 0) + l.qty);
-  }
-  return returned;
+  const returns = (
+    await db.returns.where("refId").equals(refId).toArray()
+  ).filter((r) => r.kind === kind && r.status !== "voided");
+  return returnedQuantities(returns, items);
 }
 
-async function checkReturnLines(
-  db: StoreDB,
-  kind: "sale" | "purchase",
-  refId: string,
-  original: Array<{ productId: string; qty: number }>,
-  lines: Array<{ itemIndex: number; productId: string; qty: number }>,
+/** Refuses lines that are not on the original, or more of a line than is left to come back. */
+function checkReturnLines(
+  original: ArrayLike<{ productId: string; qty: number; factor?: number }>,
+  returned: Map<number, number>,
+  lines: Array<ReturnedLine & { productId: string }>,
 ) {
-  const returned = await alreadyReturned(db, kind, refId);
-  const asked = new Map<number, number>();
-  for (const line of lines) {
-    const item = original[line.itemIndex];
-    if (!item || item.productId !== line.productId)
-      throw new NotFoundError("line");
-    asked.set(line.itemIndex, (asked.get(line.itemIndex) ?? 0) + line.qty);
-  }
-  for (const [index, qty] of asked) {
-    const item = original[index];
-    if (qty > item.qty - (returned.get(index) ?? 0))
-      throw new Error("RETURN_TOO_MUCH");
-  }
+  const problem = returnLinesProblem(original, returned, lines);
+  if (problem === "INVALID_LINE") throw new NotFoundError("line");
+  if (problem) throw new Error(problem);
 }
+
+/**
+ * A sale return line with its level spelled out. A line of a sale sold in a pack level (or one the
+ * person typed in another level) carries `factor` and `qtyBase`, so the server, the overlays and the
+ * reports never have to guess; a grocery line (factor 1 throughout) stays exactly as it was.
+ */
+function inBaseUnits<
+  L extends {
+    qty: number;
+    factor?: number;
+    qtyBase?: number;
+    itemIndex: number;
+  },
+>(line: L, itemFactor: number | undefined): L {
+  if (line.factor === undefined && line.qtyBase === undefined && !itemFactor)
+    return line;
+  return {
+    ...line,
+    factor: line.factor ?? itemFactor ?? 1,
+    qtyBase: returnLineBase(line, itemFactor ?? 1),
+  };
+}
+
+/** Milli base units a (normalised) sale return line puts back. */
+const saleReturnBase = (line: {
+  qty: number;
+  factor?: number;
+  qtyBase?: number;
+}) => line.qtyBase ?? line.qty * (line.factor ?? 1);
 
 export async function saleReturnCreate(
   db: StoreDB,
@@ -475,22 +503,26 @@ export async function saleReturnCreate(
   const items = (
     await db.saleItems.where("saleId").equals(sale.id).toArray()
   ).sort((a, b) => Number(a.id.split(":i")[1]) - Number(b.id.split(":i")[1]));
-  await checkReturnLines(db, "sale", sale.id, items, rawInput.lines);
+  // Counted in base units: 4 tablets of a strip line are checked against the strip's 10.
+  const returned = await alreadyReturned(db, "sale", sale.id, items);
+  checkReturnLines(items, returned, rawInput.lines);
 
-  // What goes back is what the customer really paid for the goods (see src/lib/refund.ts): the
-  // same rule the server applies, so both show the same amount.
+  // What goes back is what the customer really paid for the goods (see src/lib/refund.ts), the
+  // bill's cash rounding included: the same rule the server applies, so both show the same amount.
   const amounts = refundAmounts(
     items,
     sale.discount,
-    await alreadyReturned(db, "sale", sale.id),
+    returned,
     rawInput.lines,
     sale.taxInclusive === false,
+    sale.rounding ?? 0,
   );
   const input = {
     ...rawInput,
     lines: rawInput.lines.map((l, i) => ({
-      ...l,
+      ...inBaseUnits(l, items[l.itemIndex]?.factor),
       amount: amounts[i],
+      // Per one of the unit it came back in (per tablet, when tablets of a strip come back).
       unitPrice: divRound(amounts[i] * 1000, l.qty),
     })),
   };
@@ -514,7 +546,7 @@ export async function saleReturnCreate(
                 storeId: ctx.storeId,
                 productId: line.productId,
                 type: "sale_return" as const,
-                qtyDelta: line.qty,
+                qtyDelta: saleReturnBase(line),
                 note: returnNo,
                 refType: "sale_return",
                 refId: input.id,
@@ -526,7 +558,13 @@ export async function saleReturnCreate(
           : [],
       ),
     );
-    for (const [productId, qty] of qtyByProduct(input.lines)) {
+    const back = qtyByProduct(
+      input.lines.map((l) => ({
+        productId: l.productId,
+        qty: saleReturnBase(l),
+      })),
+    );
+    for (const [productId, qty] of back) {
       if (!live.has(productId)) continue;
       const product = await db.products.get(productId);
       if (product)
@@ -570,6 +608,8 @@ export async function saleReturnCreate(
       productNameBn: l.productNameBn,
       unit: l.unit,
       qty: l.qty,
+      ...(l.factor !== undefined ? { factor: l.factor } : {}),
+      ...(l.qtyBase !== undefined ? { qtyBase: l.qtyBase } : {}),
       unitAmount: l.unitPrice,
       amount: l.amount,
     })),
@@ -614,7 +654,11 @@ export async function purchaseReturnCreate(
   const items = (
     await db.purchaseItems.where("purchaseId").equals(purchase.id).toArray()
   ).sort((a, b) => Number(a.id.split(":i")[1]) - Number(b.id.split(":i")[1]));
-  await checkReturnLines(db, "purchase", purchase.id, items, input.lines);
+  checkReturnLines(
+    items,
+    await alreadyReturned(db, "purchase", purchase.id),
+    input.lines,
+  );
 
   const returnNo = await nextDocNo(db, ctx.deviceId, now, "PR");
   const total = returnTotal(input.lines);

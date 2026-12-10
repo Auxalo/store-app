@@ -43,6 +43,8 @@ export interface ShopRow {
   devices: number;
   lastSeenAt: string | null;
   contactPhone: string;
+  /** A grocery / general store or a pharmacy (absent from an older server: retail). */
+  businessType?: "retail" | "pharmacy";
   billing: {
     mode: "off" | "free" | "paid";
     state: BillingState;
@@ -208,6 +210,14 @@ export function ShopsTab() {
                       >
                         {s.name}
                       </Link>
+                      {s.businessType === "pharmacy" ? (
+                        <span
+                          className="ms-2 rounded-full bg-primary/10 px-2 py-0.5 text-xs font-medium text-primary"
+                          data-testid="admin-shop-pharmacy"
+                        >
+                          Pharmacy
+                        </span>
+                      ) : null}
                       {s.status === "suspended" ? (
                         <span className="ms-2 rounded-full bg-destructive px-2 py-0.5 text-xs font-medium text-white">
                           Paused
@@ -290,6 +300,9 @@ function NewShopDialog({
   const [start, setStart] = useState<"trial" | "free" | "off" | "until">(
     "trial",
   );
+  const [businessType, setBusinessType] = useState<"retail" | "pharmacy">(
+    "retail",
+  );
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -318,6 +331,8 @@ function NewShopDialog({
         ...(String(form.get("email") ?? "").trim()
           ? { email: String(form.get("email")).trim() }
           : {}),
+        // Only a pharmacy says so; a shop created without it is a retail shop, as before.
+        ...(businessType === "pharmacy" ? { businessType } : {}),
         billing,
       },
     });
@@ -366,6 +381,21 @@ function NewShopDialog({
             placeholder="Password (8+ characters)"
             required
           />
+          <div className="flex flex-col gap-1.5">
+            <Label htmlFor="new-shop-type">Kind of shop</Label>
+            <select
+              id="new-shop-type"
+              value={businessType}
+              onChange={(e) =>
+                setBusinessType(e.target.value as typeof businessType)
+              }
+              className="h-9 rounded-md border bg-background px-2 text-sm"
+              data-testid="admin-new-shop-type"
+            >
+              <option value="retail">Grocery / general store</option>
+              <option value="pharmacy">Pharmacy</option>
+            </select>
+          </div>
           <div className="flex flex-col gap-1.5">
             <Label htmlFor="new-shop-billing">Billing starts with</Label>
             <select

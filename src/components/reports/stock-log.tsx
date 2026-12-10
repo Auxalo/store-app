@@ -10,8 +10,9 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import type { ListResult } from "@/data/hooks";
-import { useUnits } from "@/hooks/use-units";
+import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import type { PackLevel } from "@/lib/packs";
 import { normalizeSearch } from "@/lib/search";
 import { cn } from "@/lib/utils";
 import type { DayRange } from "@/reports/compute";
@@ -39,6 +40,8 @@ interface LogMovement {
   note?: string;
   productName?: string;
   productUnit?: string;
+  /** The product's pack levels (a medicine), so the quantity reads in them. */
+  productPacks?: PackLevel[];
 }
 
 /**
@@ -58,6 +61,7 @@ export function StockLog({
   const t = useTranslations("reports");
   const ti = useTranslations("inventory");
   const tu = useUnits().name;
+  const packQty = usePackQty();
   const f = useFormat();
   const [view, setViewState] = useState<View>(readView);
   const setView = (v: View) => {
@@ -274,8 +278,12 @@ export function StockLog({
                         className={`shrink-0 tabular-nums ${m.qtyDelta < 0 ? "text-destructive" : ""}`}
                       >
                         {m.qtyDelta > 0 ? "+" : ""}
-                        {f.qty(m.qtyDelta)}
-                        {m.productUnit ? ` ${tu(m.productUnit as never)}` : ""}
+                        {m.productPacks?.length && m.productUnit
+                          ? packQty(m.qtyDelta, {
+                              unit: m.productUnit,
+                              packs: m.productPacks,
+                            })
+                          : `${f.qty(m.qtyDelta)}${m.productUnit ? ` ${tu(m.productUnit as never)}` : ""}`}
                       </span>
                     </li>
                   ))}

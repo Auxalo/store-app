@@ -21,6 +21,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { navGroups, navItemsFor } from "@/config/nav";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useShopName } from "@/hooks/use-shop-name";
 import { AppSidebarFooter } from "./app-sidebar-footer";
 
@@ -29,6 +30,7 @@ export function AppSidebar() {
   const t = useTranslations();
   const pathname = usePathname();
   const profile = useProfile();
+  const businessType = useBusinessType();
   const shopName = useShopName();
   const { setOpenMobile, isMobile } = useSidebar();
   // Billing shows only for a shop that has it; while locked, every other entry leads to it.
@@ -67,7 +69,7 @@ export function AppSidebar() {
             <SidebarGroupLabel>{t(`navGroups.${group}`)}</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {navItemsFor(profile.role)
+                {navItemsFor(profile.role, businessType)
                   .filter((item) => item.group === group)
                   .filter(
                     (item) => item.key !== "billing" || billingMode !== "off",
@@ -80,14 +82,14 @@ export function AppSidebar() {
                           pathname === item.href ||
                           pathname.startsWith(`${item.href}/`)
                         }
-                        tooltip={t(`nav.${item.key}`)}
+                        tooltip={t(`nav.${item.label}` as never)}
                       >
                         <Link
                           href={item.href}
                           onClick={() => setOpenMobile(false)}
                         >
                           <item.icon aria-hidden />
-                          <span>{t(`nav.${item.key}`)}</span>
+                          <span>{t(`nav.${item.label}` as never)}</span>
                           {locked && item.key !== "billing" ? (
                             <Lock
                               className="ms-auto size-3.5 opacity-60"

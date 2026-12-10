@@ -1,6 +1,7 @@
 import { applyServerDocs } from "@/db/local/apply-server";
 import type { StoreDB } from "@/db/local/db";
 import { setMeta } from "@/db/local/meta";
+import { undoneByRemoving } from "./engine";
 import { undoLocalEffects } from "./undo";
 
 /**
@@ -73,7 +74,7 @@ export async function discardOperation(
     await undoLocalEffects(db, op);
 
     if (op.serverDoc) await applyServerDocs(db, op.collection, [op.serverDoc]);
-    else if (op.type.endsWith(".create"))
+    else if (undoneByRemoving(op))
       await db.table(op.collection).delete(op.entityId);
     else await setMeta(db, "cursor", 0);
   });

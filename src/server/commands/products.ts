@@ -1,5 +1,18 @@
 import type { CommandPayload } from "@/commands/definitions";
+import {
+  derivedSellingPrice,
+  mrpOf,
+  mrpProblem,
+  type PackLevel,
+  packProblem,
+} from "@/lib/packs";
 import { derivedSearchFields } from "@/lib/search-fields";
+import {
+  mergeUnits,
+  unitDecimals,
+  unitRecordsFromSettings,
+  unitSettingKey,
+} from "@/lib/units";
 import { PRODUCT_CRITICAL_FIELDS } from "@/schemas/product";
 import type { WireChange } from "@/schemas/sync";
 import { writeAudit } from "../audit";
@@ -7,10 +20,127 @@ import { allocSeq } from "../sync/txn";
 import { type MasterConfig, type StoredDoc, toWire } from "./master-data";
 import type { ApplyResult, ServerCtx } from "./types";
 
+/** How many decimals each of these units allows in this shop (its saved units, else the built-in ones). */
+async function unitDecimalsOf(ctx: ServerCtx, codes: string[]) {
+  const rows = await ctx.db
+    .collection<{
+      _id: string;
+      key: string;
+      value: unknown;
+      createdAt: string;
+      deletedAt?: string | null;
+    }>("settings")
+    .find(
+      {
+        _id: {
+          $in: [...new Set(codes)].map(
+            (code) => `${ctx.storeId}:${unitSettingKey(code)}`,
+          ),
+        },
+      },
+      { session: ctx.session },
+    )
+    .toArray();
+  const units = mergeUnits(unitRecordsFromSettings(rows));
+  return (code: string) => unitDecimals(code, units);
+}
+
+/**
+ * What is wrong with a product's packs and MRP as it will be saved (the device checks the same
+ * before it queues anything), or null. Every level, the base unit included, is counted in whole
+ * numbers, and the MRP is printed for at most the biggest level.
+ */
+async function packsAndMrpProblem(
+  ctx: ServerCtx,
+  p: Record<string, unknown>,
+): Promise<string | null> {
+  const unit = String(p.unit ?? "");
+  const packs = Array.isArray(p.packs) ? (p.packs as PackLevel[]) : [];
+  if (packs.length > 0) {
+    const decimals = await unitDecimalsOf(ctx, [
+      unit,
+      ...packs.map((l) => l.unit),
+    ]);
+    if (packProblem(unit, packs, decimals)) return "INVALID_PAYLOAD";
+  }
+  if (
+    mrpProblem({
+      mrp: p.mrp as number | null | undefined,
+      mrpPer: p.mrpPer as number | null | undefined,
+      packs,
+    })
+  )
+    return "INVALID_PAYLOAD";
+  return null;
+}
+
+/** Stock has moved: some movement names it, or its stock is not zero. */
+async function hasStockHistory(ctx: ServerCtx, product: StoredDoc) {
+  if (Number(product.stock ?? 0) !== 0) return true;
+  return (
+    (await ctx.db
+      .collection("stockMovements")
+      .countDocuments(
+        { storeId: ctx.storeId, productId: product._id } as never,
+        { session: ctx.session, limit: 1 },
+      )) > 0
+  );
+}
+
+const PACK_FIELDS = ["unit", "packs", "mrp", "mrpPer"] as const;
+
+/** A stored record's MRP fields, as the pack math reads them. */
+const mrpFields = (d: Record<string, unknown>) => ({
+  mrp: d.mrp as number | null | undefined,
+  mrpPer: d.mrpPer as number | null | undefined,
+});
+
 export const productConfig: MasterConfig = {
   collection: "products",
   criticalFields: PRODUCT_CRITICAL_FIELDS,
   derive: (doc) => derivedSearchFields("products", doc),
+  refine: async (ctx, before, effective) => {
+    const after = { ...before, ...effective };
+    // A product sold in packs counts stock, movements and every sale line's factor in its base
+    // unit: once anything has moved, changing it would silently turn 30 tablets into 30 strips. A
+    // product without packs (every grocery item) may still change its unit, as it always could,
+    // exactly like the device (src/commands/local/registry.ts).
+    const hasPacks = (d: Record<string, unknown>) =>
+      Array.isArray(d.packs) && d.packs.length > 0;
+    if (
+      "unit" in effective &&
+      effective.unit !== before.unit &&
+      (hasPacks(before) || hasPacks(after)) &&
+      (await hasStockHistory(ctx, before))
+    )
+      return { error: "UNIT_LOCKED" };
+    // Only an edit of the packs or the MRP is checked, so an older record can still be edited.
+    if (PACK_FIELDS.some((f) => f in effective)) {
+      const problem = await packsAndMrpProblem(ctx, after);
+      if (problem) return { error: problem };
+    }
+    // With an MRP the selling price (per base unit) is worked out from it, whatever was sent, so
+    // lists and reports that read the selling price keep working.
+    const derived = derivedSellingPrice(mrpFields(after));
+    if (
+      derived !== null &&
+      ("sellingPrice" in effective || derived !== before.sellingPrice)
+    )
+      effective.sellingPrice = derived;
+    // When and from what the MRP changed: a sale rung up offline at the old MRP before the change
+    // is still honoured (see saleListPrice in src/lib/packs.ts).
+    const was = mrpOf(mrpFields(before));
+    const now = mrpOf(mrpFields(after));
+    if (was && (!now || now.mrp !== was.mrp || now.mrpPer !== was.mrpPer))
+      return {
+        also: {
+          previousMrp: was.mrp,
+          previousMrpPer: was.mrpPer,
+          mrpChangedAt: new Date().toISOString(),
+        },
+      };
+    return {};
+  },
 };
 
 export interface StoredMovement {
@@ -72,7 +202,8 @@ export async function productCreate(
   ctx: ServerCtx,
   payload: CommandPayload<"product.create">,
 ): Promise<ApplyResult> {
-  const { id, openingStock, openingMovementId, ...fields } = payload;
+  const { id, openingStock, openingMovementId, ...sent } = payload;
+  const fields: Record<string, unknown> = { ...sent };
   const products = ctx.db.collection<StoredDoc>("products");
   const movements = ctx.db.collection<StoredMovement>("stockMovements");
 
@@ -85,6 +216,11 @@ export async function productCreate(
       return { status: "rejected", error: "ID_COLLISION" };
     return { status: "applied", docs: [productChange(existing)] };
   }
+  const problem = await packsAndMrpProblem(ctx, fields);
+  if (problem) return { status: "rejected", error: problem };
+  // With an MRP the selling price is worked out from it (see productConfig.refine).
+  const derived = derivedSellingPrice(mrpFields(fields));
+  if (derived !== null) fields.sellingPrice = derived;
 
   const withMovement = openingStock !== 0;
   const first = await allocSeq(

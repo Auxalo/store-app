@@ -51,6 +51,22 @@ const toEnvelope = (op: OutboxOp): OpEnvelope => ({
   ...(op.proof ? { proof: op.proof } : {}),
 });
 
+/**
+ * Errors that mean "not yet" rather than "never": a server older than this device (rolled back, or
+ * not yet updated) refuses a payload version it cannot read. Undoing the operation would erase an
+ * honest sale from the device, so it waits and is sent again once the server can read it.
+ */
+const NOT_YET = new Set(["UNSUPPORTED_SCHEMA_VERSION"]);
+
+/**
+ * Whether undoing a refused operation means removing its record from the device: a create, or a
+ * setting saved when the device knew of no value for it (the server has none to send back).
+ */
+export const undoneByRemoving = (op: Pick<OutboxOp, "type" | "payload">) =>
+  op.type.endsWith(".create") ||
+  (op.type === "setting.set" &&
+    (op.payload as { baseVersion?: number } | null)?.baseVersion === 0);
+
 /** After a crash, operations marked `syncing` may or may not have reached the server. Re-send them: the server de-duplicates. */
 export async function recoverInterrupted(db: StoreDB): Promise<void> {
   await db.outbox
@@ -108,13 +124,20 @@ async function applyPushResults(
       const seq = op.seq as number;
       const result = results.get(op.operationId);
 
-      if (!result || result.status === "retry") {
+      if (
+        !result ||
+        result.status === "retry" ||
+        (result.status === "rejected" && NOT_YET.has(result.error ?? ""))
+      ) {
         const attempts = op.attempts + 1;
         await db.outbox.update(seq, {
           status: "pending",
           attempts,
           nextAttemptAt: now + backoffDelay(attempts),
-          lastError: "SERVER_BUSY",
+          lastError:
+            result?.status === "rejected"
+              ? (result.error ?? "SERVER_BUSY")
+              : "SERVER_BUSY",
         });
         continue;
       }
@@ -154,7 +177,7 @@ async function applyPushResults(
         // Take back what the operation did to the rest of the device (stock, balances, lines).
         await undoLocalEffects(db, op);
         if (own.length) await applyServerDocs(db, op.collection, own);
-        else if (op.type.endsWith(".create"))
+        else if (undoneByRemoving(op))
           await db.table(op.collection).delete(op.entityId);
       }
     }
@@ -214,7 +237,14 @@ export async function pushAll(
     await applyPushResults(db, due, response, clock());
     sent += due.length;
     // Something needs backing off: stop here, the manager will come back after the delay.
-    if (response.results.some((r) => r.status === "retry")) break;
+    if (
+      response.results.some(
+        (r) =>
+          r.status === "retry" ||
+          (r.status === "rejected" && NOT_YET.has(r.error ?? "")),
+      )
+    )
+      break;
   }
   return { sent };
 }

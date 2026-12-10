@@ -5,12 +5,11 @@ import { useCallback } from "react";
 import { toast } from "sonner";
 import { isOffline } from "@/data/errors";
 import { useCommand } from "@/data/hooks";
+import { useCashRounding } from "@/hooks/use-business-type";
 import { useTaxConfig } from "@/hooks/use-tax";
-import { useFormat } from "@/i18n/use-format";
-import { currencyOf } from "@/lib/currency";
 import { newId } from "@/lib/ids";
-import { computeTotals, priceCut, roundingFor } from "@/lib/sale-math";
-import { cartTotals, taxedLines, useCart } from "@/stores/cart";
+import { computeTotals, priceCut } from "@/lib/sale-math";
+import { cartRounding, cartTotals, taxedLines, useCart } from "@/stores/cart";
 
 /**
  * Turns the cart into a sale. Offline mode saves on the device and returns at once. Online mode
@@ -24,11 +23,12 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
   const cart = useCart();
   const saving = cart.saving;
 
-  // Euro shops round the total to 0 or 5 cents; the rounding is saved on the sale.
-  const cashStep = currencyOf(useFormat().currency).cashStep;
+  // How the shop rounds a bill: euro shops to 0 or 5 cents, a pharmacy to the whole taka without
+  // going above MRP, a taka grocery not at all. The rounding is saved on the sale.
+  const rounding = useCashRounding();
   // The shop's tax: each line is sold with its product's tax, saved on the sale.
   const tax = useTaxConfig();
-  const totals = cartTotals(cart, cashStep, tax);
+  const totals = cartTotals(cart, rounding, tax);
   const needsCustomer = totals.due > 0 && !cart.customerId;
   // A discount bigger than the goods would be quietly cut down to the total: say so, don't sell.
   const discountTooBig = cart.discount > totals.subtotal;
@@ -42,10 +42,10 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
     if (state.lines.length === 0 || state.saving) return;
     const credit = state.customerId && state.useCredit ? state.credit : 0;
     const taxed = taxedLines(state.lines, tax);
-    const rounding = roundingFor(
+    const roundedBy = cartRounding(
       taxed,
       state.discount,
-      cashStep,
+      rounding,
       tax.inclusive,
     );
     const { total, due, creditUsed } = computeTotals(
@@ -53,7 +53,7 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
       state.discount,
       state.tendered ?? Number.MAX_SAFE_INTEGER,
       credit,
-      rounding,
+      roundedBy,
       tax.inclusive,
     );
     if (due > 0 && !state.customerId) return;
@@ -69,6 +69,11 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
         stock: _stock,
         taxId: _tax,
         categoryId: _cat,
+        // What the cart keeps for itself (levels, the discount share): not part of the sale.
+        pack: _pack,
+        discountBp: _bp,
+        discountSource: _source,
+        maxDiscountBp: _max,
         ...line
       }) => {
         const lowered = priceCut(line);
@@ -93,7 +98,7 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
           : 0,
       paymentMethod: state.paymentMethod,
       notes: state.notes,
-      rounding,
+      rounding: roundedBy,
       taxInclusive: tax.inclusive,
     };
     // Same cart as the last try: same ids. A changed cart is a different sale: new ids.
@@ -123,7 +128,7 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
     } finally {
       state.setSaving(false);
     }
-  }, [run, onSold, t, cashStep, tax]);
+  }, [run, onSold, t, rounding, tax]);
 
   return {
     complete,

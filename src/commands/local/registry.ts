@@ -1,8 +1,17 @@
 import type { Role } from "@/auth/permissions";
 import type { StoreDB } from "@/db/local/db";
+import type { Product } from "@/db/local/types";
+import {
+  BUSINESS_TYPE_SETTING_KEY,
+  PHARMACY_GUARDED_KEYS,
+  pharmacySettingProblem,
+} from "@/lib/business-type";
+import { CURRENCY_SETTING_KEY } from "@/lib/currency";
+import { derivedSellingPrice, mrpProblem, packProblem } from "@/lib/packs";
 import { derivedSearchFields } from "@/lib/search-fields";
+import { TAX_SETTING_KEY } from "@/lib/tax";
 import type { CommandInput, CommandPayload, CommandType } from "../definitions";
-import { AlreadyExistsError, NotFoundError } from "../errors";
+import { AlreadyExistsError, ConflictError, NotFoundError } from "../errors";
 import { drawerSet } from "./drawer";
 import { paymentMethodSave } from "./payment-methods";
 import {
@@ -28,7 +37,7 @@ import {
   saleVoid,
 } from "./sales";
 import { claimSku } from "./sku";
-import { unitSave } from "./units";
+import { shopUnitDecimals, unitSave } from "./units";
 
 export interface LocalContext {
   storeId: string;
@@ -37,6 +46,38 @@ export interface LocalContext {
   deviceId: string;
   /** The signing key of the person working (made when they typed their PIN); see src/auth/op-proof.ts. */
   proofKey?: string;
+}
+
+/**
+ * The pack and MRP rules on a whole product (the schema checks what it can without the shop's units
+ * or, for an edit, the rest of the product). Refused as CONFLICT:<validation key>, e.g.
+ * "CONFLICT:packWhole": every level must be a unit counted in whole numbers.
+ */
+async function checkPacks(
+  db: StoreDB,
+  p: Pick<Product, "unit" | "packs" | "mrp" | "mrpPer">,
+) {
+  const problem =
+    packProblem(p.unit, p.packs, await shopUnitDecimals(db)) ?? mrpProblem(p);
+  if (problem) throw new ConflictError(problem);
+}
+
+/**
+ * The fields a product edit may touch that change its packs or its MRP. An edit that touches none
+ * of them (every grocery edit) is saved exactly as before.
+ */
+const PACK_FIELDS = ["unit", "packs", "mrp", "mrpPer", "sellingPrice"] as const;
+
+/**
+ * A product sold in packs counts its stock, its movements and every sale line's factor in its base
+ * unit, so that unit cannot change once stock has moved: 30 tablets would silently become 30 strips.
+ * (A product without packs may still change its unit, as it always could: its lines have factor 1.)
+ */
+async function hasMoved(db: StoreDB, product: Product) {
+  if (product.stock !== 0) return true;
+  return (
+    (await db.stockMovements.where("productId").equals(product.id).count()) > 0
+  );
 }
 
 /**
@@ -93,8 +134,14 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     if (await db.products.get(input.id))
       throw new AlreadyExistsError("product");
     const { openingStock, openingMovementId, ...fields } = input;
+    if (fields.packs?.length || typeof fields.mrp === "number")
+      await checkPacks(db, fields);
+    // With a printed MRP the selling price is worked out from it (per base unit), so every list and
+    // report that reads the selling price keeps working; the server works it out the same way.
+    const derived = derivedSellingPrice(fields);
     const product = {
       ...fields,
+      ...(derived !== null ? { sellingPrice: derived } : {}),
       sku: await claimSku(db, ctx.deviceId, fields.sku),
     };
     await db.products.add({
@@ -122,20 +169,40 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
         deviceId: ctx.deviceId,
       });
     }
-    return { ...input, sku: product.sku };
+    return { ...input, sku: product.sku, sellingPrice: product.sellingPrice };
   },
 
   "product.update": async (db, _ctx, input, now) => {
     const doc = await db.products.get(input.id);
     if (!doc || doc.deletedAt) throw new NotFoundError("product");
-    const next = { ...doc, ...input.changes };
+    let changes = input.changes;
+    if (PACK_FIELDS.some((field) => changes[field] !== undefined)) {
+      const merged = { ...doc, ...changes };
+      if (
+        changes.unit !== undefined &&
+        changes.unit !== doc.unit &&
+        (!!doc.packs?.length || !!merged.packs?.length) &&
+        (await hasMoved(db, doc))
+      )
+        throw new ConflictError("UNIT_LOCKED");
+      if (merged.packs?.length || typeof merged.mrp === "number")
+        await checkPacks(db, merged);
+      // The selling price follows the MRP (it is in the edit, so the server and the overlays agree).
+      const derived = derivedSellingPrice(merged);
+      if (
+        derived !== null &&
+        (derived !== doc.sellingPrice || changes.sellingPrice !== undefined)
+      )
+        changes = { ...changes, sellingPrice: derived };
+    }
+    const next = { ...doc, ...changes };
     await db.products.update(input.id, {
-      ...input.changes,
+      ...changes,
       ...derivedSearchFields("products", next),
       version: doc.version + 1,
       updatedAt: now,
     });
-    return { ...input, baseVersion: doc.version };
+    return { ...input, changes, baseVersion: doc.version };
   },
 
   "product.delete": async (db, _ctx, input, now) => {
@@ -208,6 +275,18 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     paymentMethodSave(db, ctx, input, now),
 
   "setting.set": async (db, ctx, input, now) => {
+    // (The value's shape is checked by the command's schema, see SETTING_SCHEMAS.)
+    // MRPs are printed in taka and include VAT: a pharmacy needs both, when it becomes one and for
+    // as long as it is one.
+    if (PHARMACY_GUARDED_KEYS.includes(input.key)) {
+      const saved = async (key: string) => (await db.settings.get(key))?.value;
+      const problem = pharmacySettingProblem(input.key, input.value, {
+        businessType: await saved(BUSINESS_TYPE_SETTING_KEY),
+        currency: await saved(CURRENCY_SETTING_KEY),
+        tax: await saved(TAX_SETTING_KEY),
+      });
+      if (problem) throw new ConflictError(problem);
+    }
     const existing = await db.settings.get(input.key);
     await db.settings.put({
       id: input.key,

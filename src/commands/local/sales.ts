@@ -1,6 +1,8 @@
 import type { StoreDB } from "@/db/local/db";
 import { getMeta, setMeta } from "@/db/local/meta";
+import type { Product } from "@/db/local/types";
 import { yearMonth } from "@/lib/doc-number";
+import { aboveMrp, costFor, mrpOf, stockQty } from "@/lib/packs";
 import {
   computeTotals,
   lineAmount,
@@ -149,13 +151,17 @@ export async function saleCreate(
       : 0;
 
   // Lines: a snapshot of what was sold, and (when the product still exists) the stock leaving.
-  const live = new Set<string>();
+  const products = new Map<string, Product>();
   for (const productId of new Set(input.lines.map((l) => l.productId))) {
     const product = await db.products.get(productId);
-    if (product && !product.deletedAt) live.add(productId);
+    if (product && !product.deletedAt) products.set(productId, product);
   }
+  const live = new Set(products.keys());
+  const lines = input.lines.map((line) => pricedLine(line, products));
+  // Never above the printed MRP: the server refuses such a sale, so it is refused here first.
+  if (lines.some(aboveMrp)) throw new ConflictError("ABOVE_MRP");
   await db.saleItems.bulkAdd(
-    input.lines.map((line, index) => ({
+    lines.map((line, index) => ({
       id: saleRecordIds.item(input.id, index),
       saleId: input.id,
       productId: line.productId,
@@ -163,6 +169,9 @@ export async function saleCreate(
       productNameBn: line.productNameBn,
       unit: line.unit,
       qty: line.qty,
+      // Only a line sold in a pack level keeps its factor: every other line reads as factor 1.
+      ...(line.factor !== 1 ? { factor: line.factor } : {}),
+      ...(line.priceRef ? { priceRef: line.priceRef } : {}),
       listPrice: line.listPrice,
       unitPrice: line.unitPrice,
       unitCost: line.unitCost,
@@ -173,7 +182,7 @@ export async function saleCreate(
     })),
   );
   await db.stockMovements.bulkAdd(
-    input.lines.flatMap((line, index) =>
+    lines.flatMap((line, index) =>
       live.has(line.productId)
         ? [
             {
@@ -181,7 +190,8 @@ export async function saleCreate(
               storeId: ctx.storeId,
               productId: line.productId,
               type: "sale" as const,
-              qtyDelta: -line.qty,
+              // Base units (10 tablets for a strip), whatever level the line was sold in.
+              qtyDelta: -stockQty(line),
               note: "",
               refType: "sale",
               refId: input.id,
@@ -193,7 +203,7 @@ export async function saleCreate(
         : [],
     ),
   );
-  for (const [productId, qty] of qtyByProduct(input.lines)) {
+  for (const [productId, qty] of qtyByProduct(lines)) {
     if (live.has(productId)) await moveStock(db, productId, -qty, now);
   }
 
@@ -296,10 +306,32 @@ export async function saleCreate(
 
   return {
     ...input,
+    lines,
     creditUsed: totals.creditUsed,
     toAccount,
     invoiceNo,
     customerPhone,
+  };
+}
+
+type SaleLine = CommandInput<"sale.create">["lines"][number];
+
+/**
+ * A sale line as the device keeps it. A line of an MRP product names the MRP it was priced from
+ * (the product's MRP now, when the counter did not say), so the server can honour it after the owner
+ * changes the MRP. A line sold in a pack level costs the purchase price (per base unit) times the
+ * level's size, the same as the server works it out. A grocery line is kept exactly as it came.
+ */
+function pricedLine(line: SaleLine, products: Map<string, Product>): SaleLine {
+  const product = products.get(line.productId);
+  if (!product) return line;
+  const anchor = mrpOf(product);
+  return {
+    ...line,
+    ...(!line.priceRef && anchor
+      ? { priceRef: { batchId: null, mrp: anchor.mrp, mrpPer: anchor.mrpPer } }
+      : {}),
+    ...(line.factor !== 1 ? { unitCost: costFor(product, line.factor) } : {}),
   };
 }
 
@@ -329,9 +361,10 @@ export async function saleVoid(
     .filter((r) => r.kind === "sale" && r.status !== "voided")
     .toArray();
   if (earlierReturns.length > 0) throw new ConflictError("HAS_RETURNS");
+  // In base units: a strip line of 10 tablets puts 10 tablets back.
   const left = ordered.map((item) => ({
     productId: item.productId,
-    qty: item.qty,
+    qty: stockQty(item),
   }));
   // What the sale put on the customer's balance: its due, and the store credit it used up.
   const dueLeft = sale.due + (sale.creditUsed ?? 0);

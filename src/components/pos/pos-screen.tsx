@@ -13,6 +13,7 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useFormat } from "@/i18n/use-format";
 import { refocusOnComputer } from "@/lib/focus";
 import { useCart } from "@/stores/cart";
@@ -24,12 +25,32 @@ import { useCompleteSale } from "./use-complete-sale";
 /**
  * The counter. Desktop: products on the left, cart on the right. Phone: products full screen with
  * a cart bar at the bottom that opens the cart as a sheet. Keyboard: "/" or F2 search, F9 or
- * Ctrl+Enter complete, F4 customer, Esc clears the search box.
+ * Ctrl+Enter complete, F4 customer, Esc clears the search box, Alt+U switches the unit (tablet,
+ * strip, box) of the line being edited, or of the newest one.
  */
+/** The next unit of the line being edited (focus inside it), else of the newest line with packs. */
+function cycleLevel() {
+  const { lines, setLevel } = useCart.getState();
+  const focused =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+          .closest<HTMLElement>("[data-line-key]")
+          ?.getAttribute("data-line-key")
+      : null;
+  const line =
+    lines.find((l) => l.key === focused && l.pack) ??
+    [...lines].reverse().find((l) => l.pack);
+  if (!line?.pack) return;
+  const levels = line.pack.levels;
+  const at = levels.findIndex((l) => l.base === (line.factor ?? 1));
+  setLevel(line.key, levels[(at + 1) % levels.length].base);
+}
+
 export function PosScreen() {
   const t = useTranslations();
   const f = useFormat();
   const wide = useMediaQuery("(min-width: 1024px)");
+  const pharmacy = useBusinessType() === "pharmacy";
   const searchRef = useRef<HTMLInputElement>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [customerOpen, setCustomerOpen] = useState(false);
@@ -63,6 +84,8 @@ export function PosScreen() {
   useHotkeys("escape", () => searchRef.current?.blur(), {
     enableOnFormTags: true,
   });
+  // Only a pharmacy sells in levels. Elsewhere the keys stay free (Option+U types an umlaut on a Mac).
+  useHotkeys("alt+u", () => cycleLevel(), { ...opts, enabled: pharmacy });
 
   const cartPanel = (
     <CartPanel
@@ -81,7 +104,7 @@ export function PosScreen() {
       <section className="flex h-[calc(100dvh-13.5rem)] min-h-0 min-w-0 flex-1 flex-col lg:h-[calc(100dvh-8.5rem)]">
         <ProductPicker searchRef={searchRef} />
         <p className="mt-2 hidden text-xs text-muted-foreground lg:block">
-          {t("pos.shortcuts")}
+          {t(pharmacy ? "pos.shortcutsPharmacy" : "pos.shortcuts")}
         </p>
       </section>
 

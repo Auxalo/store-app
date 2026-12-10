@@ -1,7 +1,15 @@
-import type { CommandPayload } from "@/commands/definitions";
+import { type CommandPayload, OP_SCHEMA_VERSION } from "@/commands/definitions";
 import { divRound } from "@/lib/money";
 import { lineTotal } from "@/lib/qty";
-import { refundAmounts, resolveSplit, returnSplit } from "@/lib/refund";
+import {
+  type ReturnedLine,
+  refundAmounts,
+  resolveSplit,
+  returnedQuantities,
+  returnLineBase,
+  returnLinesProblem,
+  returnSplit,
+} from "@/lib/refund";
 import { qtyByProduct, saleIdOfPayment } from "@/lib/sale-math";
 import { derivedSearchFields } from "@/lib/search-fields";
 import { purchaseTotals } from "@/schemas/purchase";
@@ -549,8 +557,8 @@ export async function expenseVoid(
 }
 
 /**
- * Rejects a return that would send back more than was sold/bought, counting earlier returns too.
- * Also says how much of each line had come back before (the refund depends on it).
+ * Rejects a purchase return that would send back more than was bought, counting earlier returns
+ * too. (A sale return counts in base units instead: see saleReturnCreate.)
  */
 async function returnProblem(
   ctx: ServerCtx,
@@ -585,6 +593,9 @@ async function returnProblem(
   return { problem: null, returned };
 }
 
+/** The payload version from which a refund includes its share of the bill's cash rounding. */
+const ROUNDING_IN_REFUNDS_SINCE = 2;
+
 export async function saleReturnCreate(
   ctx: ServerCtx,
   payload: CommandPayload<"saleReturn.create">,
@@ -608,10 +619,12 @@ export async function saleReturnCreate(
       customerId: string | null;
       customerName: string;
       discount?: number;
+      rounding?: number;
       taxInclusive?: boolean;
       items: Array<{
         productId: string;
         qty: number;
+        factor?: number;
         unitPrice: number;
         discount?: number;
         taxRate?: number;
@@ -630,32 +643,54 @@ export async function saleReturnCreate(
     !sale.customerId
   )
     return { status: "rejected", error: "NO_CUSTOMER" };
-  const { problem, returned } = await returnProblem(
-    ctx,
-    "sale",
-    sale._id,
+  // Everything is counted in base units: 4 tablets back from a strip line of 10 are 4 of its 10.
+  const prior = await returns
+    .find(
+      {
+        storeId: ctx.storeId,
+        kind: "sale",
+        refId: sale._id,
+        status: { $ne: "voided" },
+      } as never,
+      { session: ctx.session },
+    )
+    .toArray();
+  const returned = returnedQuantities(
+    prior as unknown as Array<{ lines: ReturnedLine[] }>,
     sale.items,
-    payload.lines,
   );
+  const problem = returnLinesProblem(sale.items, returned, payload.lines);
   if (problem) return { status: "rejected", error: problem };
 
   // What goes back is what the customer really paid for the goods (the line's price less its
-  // discount and its share of the bill discount), worked out here from the sale itself and never
-  // taken from the device.
+  // discount, its share of the bill discount and of the bill's cash rounding), worked out here
+  // from the sale itself and never taken from the device. A version-1 return was priced by an
+  // older app that left the rounding out, and it handed that amount over: it keeps that math, or
+  // the drawer and the customer's account would disagree with what really changed hands.
+  const roundingCounts =
+    (ctx.schemaVersion ?? OP_SCHEMA_VERSION) >= ROUNDING_IN_REFUNDS_SINCE;
   const amounts = refundAmounts(
     sale.items,
     sale.discount ?? 0,
     returned,
     payload.lines,
     sale.taxInclusive === false,
+    roundingCounts ? (sale.rounding ?? 0) : 0,
   );
   const p = {
     ...payload,
-    lines: payload.lines.map((l, i) => ({
-      ...l,
-      amount: amounts[i],
-      unitPrice: divRound(amounts[i] * 1000, l.qty),
-    })),
+    lines: payload.lines.map((l, i) => {
+      const itemFactor = sale.items[l.itemIndex]?.factor ?? 1;
+      return {
+        ...l,
+        // The level it came back in; an older device's line is in the sold line's own level.
+        factor: l.factor ?? itemFactor,
+        qtyBase: returnLineBase(l, itemFactor),
+        amount: amounts[i],
+        // Per 1 of the unit it came back in.
+        unitPrice: divRound(amounts[i] * 1000, l.qty),
+      };
+    }),
   };
 
   const total = returnTotal(p.lines);
@@ -665,7 +700,7 @@ export async function saleReturnCreate(
     ? await liveProducts(ctx, [...new Set(p.lines.map((l) => l.productId))])
     : new Map<string, StoredDoc>();
   const stockRows = p.lines
-    .map((l, index) => ({ index, productId: l.productId, delta: l.qty }))
+    .map((l, index) => ({ index, productId: l.productId, delta: l.qtyBase }))
     .filter((r) => products.has(r.productId));
   const deltas = qtyByProduct(
     stockRows.map((r) => ({ productId: r.productId, qty: r.delta })),
@@ -698,6 +733,11 @@ export async function saleReturnCreate(
       productNameBn: l.productNameBn,
       unit: l.unit,
       qty: l.qty,
+      // Kept whenever a level is involved (always, for a line sold in packs: tablets back from a
+      // strip line must not read as strips later); a grocery return is stored as before.
+      ...(l.factor !== 1 || (sale.items[l.itemIndex]?.factor ?? 1) !== 1
+        ? { factor: l.factor, qtyBase: l.qtyBase }
+        : {}),
       unitAmount: l.unitPrice,
       amount: l.amount,
     })),

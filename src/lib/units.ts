@@ -17,17 +17,50 @@ export const DEFAULT_UNITS = [
   { code: "meter", decimals: 2 },
 ] as const;
 
+/**
+ * Units only a pharmacy needs (tablet, strip...). They come with the app like the ones above, but a
+ * retail shop does not see them in its pickers (an old record that names one still shows its name).
+ * Always counted in whole numbers: a medicine level is never sold in parts.
+ */
+export const PHARMACY_UNITS = [
+  { code: "tab", decimals: 0 },
+  { code: "cap", decimals: 0 },
+  { code: "strip", decimals: 0 },
+  { code: "vial", decimals: 0 },
+  { code: "amp", decimals: 0 },
+  { code: "tube", decimals: 0 },
+  { code: "sachet", decimals: 0 },
+  { code: "supp", decimals: 0 },
+  { code: "respule", decimals: 0 },
+  { code: "pot", decimals: 0 },
+  { code: "inhaler", decimals: 0 },
+  { code: "pen", decimals: 0 },
+] as const;
+
+/** What kind of shop this is: a grocery / general store ("retail", the default) or a pharmacy. */
+export type BusinessType = "retail" | "pharmacy";
+
 /** A unit is named by its code. The built-in ones use the codes above; a shop's own are "u_<id>". */
 export type UnitCode = string;
 
 export type Decimals = 0 | 1 | 2 | 3;
 
+/** The general built-in units (what a retail shop is offered). */
 export const DEFAULT_UNIT_CODES: readonly string[] = DEFAULT_UNITS.map(
   (u) => u.code,
 );
 
+const PHARMACY_UNIT_CODES: readonly string[] = PHARMACY_UNITS.map(
+  (u) => u.code,
+);
+
+/** A built-in unit only pharmacies see; it is always counted in whole numbers. */
+export const isPharmacyUnit = (code: string) =>
+  PHARMACY_UNIT_CODES.includes(code);
+
+/** A unit that comes with the app (a pharmacy one included): it has a translated default name. */
 export const isDefaultUnit = (code: string) =>
-  DEFAULT_UNIT_CODES.includes(code);
+  DEFAULT_UNIT_CODES.includes(code) || isPharmacyUnit(code);
 
 /** A shop's settings key for one unit. */
 export const unitSettingKey = (code: string) => `unit.${code}`;
@@ -55,24 +88,37 @@ export interface UnitDef {
   customName: string;
   decimals: Decimals;
   removed: boolean;
+  /** A built-in pharmacy unit (tablet, strip...): only a pharmacy's pickers offer it. */
+  pharmacyOnly?: boolean;
 }
 
 /**
  * The shop's units: the built-in ones (as saved, or as shipped), then the shop's own in the order
- * they were added. Pure, so it is the same on every screen and in tests.
+ * they were added. Pure, so it is the same on every screen and in tests. The pharmacy units are
+ * always in the list (marked `pharmacyOnly`), so a record that names one shows its name in any
+ * shop; only the pickers of a retail shop leave them out (see makeUnitHelpers).
  */
 export function mergeUnits(records: readonly UnitRecord[]): UnitDef[] {
   const byCode = new Map(records.map((r) => [r.code, r]));
-  const builtin: UnitDef[] = DEFAULT_UNITS.map((u) => {
+  const builtinOf = (
+    u: { code: string; decimals: Decimals },
+    pharmacyOnly: boolean,
+  ): UnitDef => {
     const saved = byCode.get(u.code)?.value;
     return {
       code: u.code,
       builtin: true,
       customName: saved?.name ?? "",
-      decimals: saved?.decimals ?? u.decimals,
+      // A pharmacy unit is always whole, whatever an old record says.
+      decimals: pharmacyOnly ? 0 : (saved?.decimals ?? u.decimals),
       removed: saved?.removed ?? false,
+      ...(pharmacyOnly ? { pharmacyOnly: true } : {}),
     };
-  });
+  };
+  const builtin: UnitDef[] = [
+    ...DEFAULT_UNITS.map((u) => builtinOf(u, false)),
+    ...PHARMACY_UNITS.map((u) => builtinOf(u, true)),
+  ];
   const own: UnitDef[] = records
     .filter((r) => !isDefaultUnit(r.code))
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
@@ -99,6 +145,8 @@ export function makeUnitHelpers(
   records: readonly UnitRecord[],
   /** The translated default name of a built-in unit. */
   defaultName: (code: string) => string,
+  /** A retail shop's pickers leave the pharmacy units out. */
+  businessType: BusinessType = "retail",
 ) {
   const all = mergeUnits(records);
   const byCode = new Map(all.map((u) => [u.code, u]));
@@ -106,7 +154,9 @@ export function makeUnitHelpers(
     /** Every unit, removed ones included (old records still name them). */
     all,
     /** What a picker offers. */
-    active: all.filter((u) => !u.removed),
+    active: all.filter(
+      (u) => !u.removed && (businessType === "pharmacy" || !u.pharmacyOnly),
+    ),
     /** The name to show for a code: the shop's own, else the default; an unknown code shows as itself. */
     name(code: string): string {
       const unit = byCode.get(code);

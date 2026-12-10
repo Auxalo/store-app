@@ -7,6 +7,7 @@ export const dynamic = "force-dynamic";
 
 import { z } from "zod";
 import { endOfDhakaDay } from "@/billing/state";
+import { BUSINESS_TYPES } from "@/lib/business-type";
 import { ownerCreateSchema } from "@/schemas/auth";
 import { dayKeySchema } from "@/schemas/billing";
 import { listShops, logAdminAction } from "@/server/admin-shops";
@@ -26,6 +27,8 @@ export async function GET(request: Request) {
 }
 
 const createSchema = ownerCreateSchema.extend({
+  /** A pharmacy from the start (absent: a retail shop). */
+  businessType: z.enum(BUSINESS_TYPES).optional(),
   billing: z
     .object({
       mode: z.enum(["off", "free", "paid"]),

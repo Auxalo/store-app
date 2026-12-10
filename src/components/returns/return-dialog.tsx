@@ -4,19 +4,24 @@ import { useTranslations } from "next-intl";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { QtyField } from "@/components/shared/qty-field";
+import { useRefusalText } from "@/components/shared/refusal-text";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Field, FieldGroup, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { useCommand, useRecord } from "@/data/hooks";
-import { useUnits } from "@/hooks/use-units";
+import type { Product } from "@/db/local/types";
+import { useBusinessType } from "@/hooks/use-business-type";
+import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { newId } from "@/lib/ids";
+import { type Level, levelsOf, mayHaveLevels } from "@/lib/packs";
 import {
   creditShare,
   lineNets,
   refundFor,
+  returnedQuantities,
   type SettleMode,
   splitFor,
 } from "@/lib/refund";
@@ -29,15 +34,32 @@ interface Candidate {
   productName: string;
   productNameBn: string;
   unit: Parameters<typeof QtyField>[0]["unit"];
-  /** Quantity that can still come back. */
+  /** Base units in one of the sold unit (a strip of 10: 10); 1 for everything sold in its own unit. */
+  factor: number;
+  /** What can still come back, in milli BASE units (= milli-units when the factor is 1). */
   remaining: number;
-  /** Refund per unit (the price, or for a purchase the cost). */
+  /** Refund per 1 of the sold unit (the price, or for a purchase the cost). */
   amount: number;
   /** A sale: what the customer really paid for the whole line, and how much of it came back before. */
   net: number;
+  /** Sold and returned before, in milli base units. */
   itemQty: number;
   returnedBefore: number;
 }
+
+/** What the person is returning of a line: a quantity in the unit they chose (any level). */
+interface Pick {
+  /** Milli-units of the chosen unit. */
+  qty: number;
+  /** Base units in one of it; absent = the unit the line was sold in. */
+  factor?: number;
+  unit?: Candidate["unit"];
+}
+
+const factorOf = (c: Candidate, pick?: Pick) => pick?.factor ?? c.factor;
+/** Milli base units a pick brings back. */
+const baseOf = (c: Candidate, pick?: Pick) =>
+  (pick?.qty ?? 0) * factorOf(c, pick);
 
 type Kind = "sale" | "purchase";
 
@@ -57,9 +79,9 @@ export function ReturnDialog({
   onClose: () => void;
 }) {
   const t = useTranslations();
-  const { name: unitName } = useUnits();
   const f = useFormat();
   const run = useCommand();
+  const refusal = useRefusalText();
 
   // The invoice with its lines, and the returns already made against it (same shape in both modes).
   const loaded = useRecord(
@@ -72,15 +94,23 @@ export function ReturnDialog({
       | undefined;
     if (!parent) return null;
     const items = parent.items ?? [];
-    const returned = new Map<number, number>();
-    for (const r of loaded.extra.returns ?? []) {
-      if (r.kind !== kind || r.status === "voided") continue;
-      for (const l of (r.lines ?? []) as Array<{
-        itemIndex: number;
-        qty: number;
-      }>)
-        returned.set(l.itemIndex, (returned.get(l.itemIndex) ?? 0) + l.qty);
-    }
+    const factors = items.map((item) => ({
+      factor: kind === "sale" ? Number(item.factor ?? 1) || 1 : 1,
+    }));
+    // What came back already, in base units (an older return without a level counts in the line's).
+    const returned = returnedQuantities(
+      (loaded.extra.returns ?? [])
+        .filter((r) => r.kind === kind && r.status !== "voided")
+        .map((r) => ({
+          lines: (r.lines ?? []) as Array<{
+            itemIndex: number;
+            qty: number;
+            factor?: number;
+            qtyBase?: number;
+          }>,
+        })),
+      factors,
+    );
     const partyId =
       kind === "sale"
         ? (parent.customerId as string | null)
@@ -97,6 +127,8 @@ export function ReturnDialog({
             })),
             Number(parent.discount ?? 0),
             parent.taxInclusive === false,
+            // The bill's rounding is shared over the lines, so a full return gives back what was paid.
+            Number(parent.rounding ?? 0),
           )
         : [];
     const candidates: Candidate[] = items.map((item, itemIndex) => ({
@@ -105,10 +137,13 @@ export function ReturnDialog({
       productName: String(item.productName),
       productNameBn: String(item.productNameBn ?? ""),
       unit: item.unit as Candidate["unit"],
-      remaining: Number(item.qty) - (returned.get(itemIndex) ?? 0),
+      factor: factors[itemIndex].factor,
+      remaining:
+        Number(item.qty) * factors[itemIndex].factor -
+        (returned.get(itemIndex) ?? 0),
       amount: Number("unitPrice" in item ? item.unitPrice : item.unitCost),
       net: nets[itemIndex] ?? 0,
-      itemQty: Number(item.qty),
+      itemQty: Number(item.qty) * factors[itemIndex].factor,
       returnedBefore: returned.get(itemIndex) ?? 0,
     }));
     // What this sale paid with store credit, and how much of the sale has been refunded already.
@@ -124,7 +159,7 @@ export function ReturnDialog({
     };
   }, [kind, loaded.record, loaded.extra]);
 
-  const [qtys, setQtys] = useState<Record<number, number>>({});
+  const [picks, setPicks] = useState<Record<number, Pick>>({});
   // How the refund is settled. Nothing comes off a due unless the person says so: while they owe
   // something the screen asks (no choice made), otherwise it starts as cash.
   const [mode, setMode] = useState<SettleMode | null>(null);
@@ -133,13 +168,20 @@ export function ReturnDialog({
   const [saving, setSaving] = useState(false);
 
   const candidates = data?.candidates ?? [];
-  const chosen = candidates.filter((c) => (qtys[c.itemIndex] ?? 0) > 0);
-  // What goes back for a line of a sale is what was really paid for it (the server works out the
-  // same amount; this is what the screen shows and sends).
+  const chosen = candidates.filter((c) => (picks[c.itemIndex]?.qty ?? 0) > 0);
+  // What goes back for a line of a sale is what was really paid for it, in proportion to the base
+  // units coming back (the server works out the same amount; this is what the screen shows and sends).
   const refundOf = (c: Candidate) =>
     kind === "sale"
-      ? refundFor(c.net, c.itemQty, c.returnedBefore, qtys[c.itemIndex])
-      : returnTotal([{ qty: qtys[c.itemIndex], unitCost: c.amount }]);
+      ? refundFor(
+          c.net,
+          c.itemQty,
+          c.returnedBefore,
+          baseOf(c, picks[c.itemIndex]),
+        )
+      : returnTotal([
+          { qty: picks[c.itemIndex]?.qty ?? 0, unitCost: c.amount },
+        ]);
   const total = chosen.reduce((sum, c) => sum + refundOf(c), 0);
   // How the refund is settled: what the customer (or the shop, for a supplier) still owes comes off
   // first, so cash never leaves the till for money that is also still owed.
@@ -176,17 +218,29 @@ export function ReturnDialog({
     if (!canSave) return;
     setSaving(true);
     try {
-      const lines = chosen.map((c) => ({
-        itemIndex: c.itemIndex,
-        productId: c.productId,
-        productName: c.productName,
-        productNameBn: c.productNameBn,
-        unit: c.unit,
-        qty: qtys[c.itemIndex],
-        ...(kind === "sale"
-          ? { unitPrice: c.amount, amount: refundOf(c) }
-          : { unitCost: c.amount }),
-      }));
+      const lines = chosen.map((c) => {
+        const pick = picks[c.itemIndex];
+        const factor = factorOf(c, pick);
+        // A line sold in packs, or returned in another level, says its level and its base units;
+        // a grocery line is sent exactly as before.
+        const levelled = kind === "sale" && (c.factor !== 1 || factor !== 1);
+        return {
+          itemIndex: c.itemIndex,
+          productId: c.productId,
+          productName: c.productName,
+          productNameBn: c.productNameBn,
+          unit: pick.unit ?? c.unit,
+          qty: pick.qty,
+          ...(levelled ? { factor, qtyBase: pick.qty * factor } : {}),
+          ...(kind === "sale"
+            ? {
+                // Per 1 of the unit it comes back in.
+                unitPrice: Math.round((c.amount * factor) / c.factor),
+                amount: refundOf(c),
+              }
+            : { unitCost: c.amount }),
+        };
+      });
       if (kind === "sale")
         await run("saleReturn.create", {
           id: newId(),
@@ -206,12 +260,12 @@ export function ReturnDialog({
           settlement: split.credited > 0 ? "credit" : "cash",
           notes,
         });
-      setQtys({});
+      setPicks({});
       setNotes("");
       setMode(null);
       onClose();
-    } catch {
-      toast.error(t("common.somethingWrong"));
+    } catch (error) {
+      toast.error(refusal(error));
     } finally {
       setSaving(false);
     }
@@ -239,31 +293,16 @@ export function ReturnDialog({
               {candidates
                 .filter((c) => c.remaining > 0)
                 .map((c) => (
-                  <li
+                  <ReturnRow
                     key={c.itemIndex}
-                    className="flex items-center gap-3 rounded-lg border p-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">{name(c)}</p>
-                      <p className="text-xs text-muted-foreground">
-                        {t("returns.max", {
-                          value: `${f.qty(c.remaining)} ${unitName(c.unit)}`,
-                        })}{" "}
-                        · {f.money(c.amount)}
-                      </p>
-                    </div>
-                    <QtyField
-                      aria-label={t("returns.returnQty")}
-                      className="h-9 w-20 text-center"
-                      value={qtys[c.itemIndex] ?? 0}
-                      unit={c.unit}
-                      min={0}
-                      max={c.remaining}
-                      onValue={(q) =>
-                        setQtys((s) => ({ ...s, [c.itemIndex]: q }))
-                      }
-                    />
-                  </li>
+                    kind={kind}
+                    candidate={c}
+                    name={name(c)}
+                    pick={picks[c.itemIndex]}
+                    onPick={(pick) =>
+                      setPicks((s) => ({ ...s, [c.itemIndex]: pick }))
+                    }
+                  />
                 ))}
             </ul>
 
@@ -451,5 +490,100 @@ export function ReturnDialog({
         </form>
       )}
     </ResponsiveDialog>
+  );
+}
+
+/**
+ * One line that can come back. A medicine sold in packs can come back in any of its levels (a strip
+ * sold, 4 tablets back): chips choose the unit, starting with the one it was sold in, and the most
+ * that can come back follows the unit.
+ */
+function ReturnRow({
+  kind,
+  candidate: c,
+  name,
+  pick,
+  onPick,
+}: {
+  kind: Kind;
+  candidate: Candidate;
+  name: string;
+  pick?: Pick;
+  onPick: (pick: Pick) => void;
+}) {
+  const t = useTranslations();
+  const f = useFormat();
+  const { name: unitName } = useUnits();
+  const packQty = usePackQty();
+  // The product's levels, for a sale line (it may have packs even when sold in its base unit).
+  // Only looked up where packs can exist: a grocery return costs no extra request per line.
+  const businessType = useBusinessType();
+  const loaded = useRecord(
+    "products",
+    kind === "sale" && mayHaveLevels(businessType, c) ? c.productId : null,
+  );
+  const product = loaded.record as Product | undefined;
+  const levels: Level[] =
+    product?.packs?.length && levelsOf(product).some((l) => l.base === c.factor)
+      ? levelsOf(product)
+      : [];
+  const factor = factorOf(c, pick);
+  const unit = pick?.unit ?? c.unit;
+  // The most that can come back in the chosen unit: whole ones of a pack level.
+  const max =
+    factor === 1 ? c.remaining : Math.floor(c.remaining / factor / 1000) * 1000;
+  const remainingText =
+    levels.length > 0 && product
+      ? packQty(c.remaining, product)
+      : `${f.qty(c.remaining / c.factor)} ${unitName(c.unit)}`;
+
+  return (
+    <li className="flex flex-col gap-2 rounded-lg border p-2">
+      <div className="flex items-center gap-3">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium">{name}</p>
+          <p className="text-xs text-muted-foreground">
+            {t("returns.max", { value: remainingText })} · {f.money(c.amount)}
+            {c.factor !== 1 ? ` / ${unitName(c.unit)}` : ""}
+          </p>
+        </div>
+        <QtyField
+          aria-label={t("returns.returnQty")}
+          className="h-9 w-20 text-center"
+          value={pick?.qty ?? 0}
+          unit={unit}
+          min={0}
+          max={max}
+          onValue={(q) => onPick({ ...pick, qty: q })}
+        />
+      </div>
+      {levels.length > 1 ? (
+        <div className="flex flex-wrap gap-1" data-testid="return-unit-chips">
+          <span className="sr-only">{t("pos.unitChips")}</span>
+          {levels.map((level) => {
+            const on = level.base === factor;
+            return (
+              <button
+                key={level.base}
+                type="button"
+                aria-pressed={on}
+                // Changing the unit starts the count again (4 strips are not 4 tablets).
+                onClick={() =>
+                  onPick({ qty: 0, factor: level.base, unit: level.unit })
+                }
+                className={cn(
+                  "rounded-full border px-2.5 py-0.5 text-xs transition-colors",
+                  on
+                    ? "border-primary bg-primary text-primary-foreground"
+                    : "bg-card hover:bg-muted",
+                )}
+              >
+                {unitName(level.unit)}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </li>
   );
 }

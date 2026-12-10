@@ -47,7 +47,13 @@ export function derivedSearchFields(
   switch (collection) {
     case "products":
       return {
-        searchWords: searchWords(str(doc.name), str(doc.sku), str(doc.barcode)),
+        // Aliases (a medicine's generic name, strength, company) find it too.
+        searchWords: searchWords(
+          str(doc.name),
+          str(doc.sku),
+          str(doc.barcode),
+          str(doc.aliases),
+        ),
         nameKey: normalizeSearch(str(doc.name)),
       };
     case "customers":

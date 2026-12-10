@@ -1,46 +1,106 @@
 import { divRound } from "./money";
+import { stockQty } from "./packs";
 import { lineTax, shareDiscount } from "./sale-math";
 
 /**
  * What a customer really paid, line by line, and what comes back when goods are returned.
  * One set of rules for the screen, the device and the server.
+ *
+ * Quantities that come back are counted in BASE units (milli tablets, not strips): a strip line can
+ * come back as 4 tablets now and 6 later. A line or return without a factor (every grocery sale and
+ * every older record) has factor 1, so its base quantity is its quantity and nothing changes.
  */
 
 export interface PaidLine {
-  /** Milli-units. */
+  /** Milli-units of the line's own unit. */
   qty: number;
-  /** Poisha per 1 unit. */
+  /** Poisha per 1 of the line's unit. */
   unitPrice: number;
   /** Poisha taken off this line. */
   discount?: number;
   /** Tax rate (hundredths of a percent), when the sale had tax. */
   taxRate?: number;
+  /** Base units in one of the line's unit (absent = 1). */
+  factor?: number | null;
+}
+
+/** A line of a return, as the person typed it (in any level) and in base units. */
+export interface ReturnedLine {
+  itemIndex: number;
+  /** Milli-units of the unit it was returned in. */
+  qty: number;
+  /** Base units in one of that unit; absent on older returns (the sold line's own factor). */
+  factor?: number | null;
+  /** Milli base units coming back; absent on older returns. */
+  qtyBase?: number | null;
+}
+
+/**
+ * How many milli base units a return line brings back: its `qtyBase`, else its quantity in the
+ * unit it names, else (an older return) in the sold line's own unit.
+ */
+export function returnLineBase(line: ReturnedLine, itemFactor = 1): number {
+  if (typeof line.qtyBase === "number") return line.qtyBase;
+  return line.qty * (line.factor ?? itemFactor);
+}
+
+const factorAt = (
+  items: ArrayLike<{ factor?: number | null }> | undefined,
+  index: number,
+) => items?.[index]?.factor ?? 1;
+
+/**
+ * Shares `amount` (either sign) over values in proportion to them, worked out from the running
+ * total so the shares add up to `amount` exactly.
+ */
+function shareOver(values: number[], amount: number): number[] {
+  const total = values.reduce((a, b) => a + b, 0);
+  if (amount === 0 || total <= 0) return values.map(() => 0);
+  let before = 0;
+  let allocated = 0;
+  return values.map((v) => {
+    before += v;
+    const cumulative = divRound(amount * before, total);
+    const share = cumulative - allocated;
+    allocated = cumulative;
+    return share;
+  });
 }
 
 /**
  * The amount each line of a sale really cost the customer: its price × quantity, less its own
  * discount, less its share of the bill discount (so the lines add up to the sale's total exactly),
- * plus its tax when the tax was added on top of the prices.
+ * plus its tax when the tax was added on top of the prices, plus its share of the bill's cash
+ * rounding (taken off when the bill was rounded down, added when rounded up), so returning
+ * everything gives back exactly what was paid. Without rounding (older sales) nothing changes.
  */
 export function lineNets(
   lines: PaidLine[],
   billDiscount: number,
   taxOnTop = false,
+  rounding = 0,
 ): number[] {
   const amounts = lines.map((l) => ({
     qty: l.qty,
     unitPrice: l.unitPrice,
     discount: l.discount ?? 0,
   }));
-  const nets = shareDiscount(amounts, billDiscount);
-  if (!taxOnTop) return nets;
-  return nets.map((net, i) => net + lineTax(net, lines[i].taxRate ?? 0, false));
+  const discounted = shareDiscount(amounts, billDiscount);
+  const nets = taxOnTop
+    ? discounted.map(
+        (net, i) => net + lineTax(net, lines[i].taxRate ?? 0, false),
+      )
+    : discounted;
+  if (!rounding) return nets;
+  const shares = shareOver(nets, rounding);
+  return nets.map((net, i) => Math.max(0, net + shares[i]));
 }
 
 /**
  * What goes back for returning `qty` of a line that cost `net` in all and had `itemQty` sold, when
  * `alreadyReturned` of it came back earlier. Worked out from the running total, so the pieces of
- * several returns always add up to exactly `net` and never more.
+ * several returns always add up to exactly `net` and never more. All three quantities are in the
+ * same unit: base units for a line sold in packs (itemQty = qty × factor).
  */
 export function refundFor(
   net: number,
@@ -55,48 +115,91 @@ export function refundFor(
   );
 }
 
-/** The refund for each requested line of a return (lines of the same item are counted in order). */
+/**
+ * The refund for each requested line of a return (lines of the same item are counted in order).
+ * `returnedBefore` is in milli base units (see returnedQuantities); `rounding` is the sale's.
+ */
 export function refundAmounts(
   items: PaidLine[],
   billDiscount: number,
   returnedBefore: Map<number, number>,
-  lines: Array<{ itemIndex: number; qty: number }>,
+  lines: ReturnedLine[],
   taxOnTop = false,
+  rounding = 0,
 ): number[] {
-  const nets = lineNets(items, billDiscount, taxOnTop);
+  const nets = lineNets(items, billDiscount, taxOnTop, rounding);
   const running = new Map(returnedBefore);
-  return lines.map(({ itemIndex, qty }) => {
-    const item = items[itemIndex];
+  return lines.map((line) => {
+    const item = items[line.itemIndex];
     if (!item) return 0;
-    const before = running.get(itemIndex) ?? 0;
-    running.set(itemIndex, before + qty);
-    return refundFor(nets[itemIndex], item.qty, before, qty);
+    const base = returnLineBase(line, item.factor ?? 1);
+    const before = running.get(line.itemIndex) ?? 0;
+    running.set(line.itemIndex, before + base);
+    return refundFor(nets[line.itemIndex], stockQty(item), before, base);
   });
 }
 
-/** How much of each line came back through returns, whether or not it went back into stock. */
+/**
+ * How much of each line came back through returns, whether or not it went back into stock, in
+ * milli base units. `items` (the sale's lines) gives the factor of older returns that do not say.
+ */
 export function returnedQuantities(
-  returns: Array<{ lines: Array<{ itemIndex: number; qty: number }> }>,
+  returns: Array<{ lines: ReturnedLine[] }>,
+  items?: ArrayLike<{ factor?: number | null }>,
 ): Map<number, number> {
   const back = new Map<number, number>();
   for (const r of returns)
     for (const l of r.lines)
-      back.set(l.itemIndex, (back.get(l.itemIndex) ?? 0) + l.qty);
+      back.set(
+        l.itemIndex,
+        (back.get(l.itemIndex) ?? 0) +
+          returnLineBase(l, factorAt(items, l.itemIndex)),
+      );
   return back;
+}
+
+/**
+ * Which problem a return's lines have, or null: a line that is not on the sale (or names another
+ * product), or more of a line coming back than was sold less what already came back. Counted in
+ * base units, so 4 tablets of a strip line are checked against the strip's 10.
+ */
+export function returnLinesProblem(
+  items: ArrayLike<{ productId: string; qty: number; factor?: number | null }>,
+  returnedBefore: Map<number, number>,
+  lines: Array<ReturnedLine & { productId: string }>,
+): "INVALID_LINE" | "RETURN_TOO_MUCH" | null {
+  const asked = new Map<number, number>();
+  for (const line of lines) {
+    const item = items[line.itemIndex];
+    if (!item || item.productId !== line.productId) return "INVALID_LINE";
+    asked.set(
+      line.itemIndex,
+      (asked.get(line.itemIndex) ?? 0) + returnLineBase(line, item.factor ?? 1),
+    );
+  }
+  for (const [index, base] of asked)
+    if (base > stockQty(items[index]) - (returnedBefore.get(index) ?? 0))
+      return "RETURN_TOO_MUCH";
+  return null;
 }
 
 /**
  * Every line has come back in full. Such a sale has nothing left to cancel (the goods and the money
  * were already reversed by the returns), and cancelling it would only make its returns disappear
- * from the reports.
+ * from the reports. `items` are the sale's lines, or their quantities already in base units.
  */
 export function isFullyReturned(
-  itemQtys: number[],
-  returns: Array<{ lines: Array<{ itemIndex: number; qty: number }> }>,
+  items: Array<number | { qty: number; factor?: number | null }>,
+  returns: Array<{ lines: ReturnedLine[] }>,
 ): boolean {
-  if (itemQtys.length === 0) return false;
-  const back = returnedQuantities(returns);
-  return itemQtys.every((qty, index) => (back.get(index) ?? 0) >= qty);
+  if (items.length === 0) return false;
+  const lines = items.map((i) => (typeof i === "number" ? {} : i));
+  const back = returnedQuantities(returns, lines);
+  return items.every(
+    (item, index) =>
+      (back.get(index) ?? 0) >=
+      (typeof item === "number" ? item : stockQty(item)),
+  );
 }
 
 /**
@@ -204,7 +307,7 @@ export function returnSplit(ret: {
 }
 
 export interface EarlierReturn {
-  lines: Array<{ itemIndex: number; qty: number }>;
+  lines: ReturnedLine[];
   settlement?: "cash" | "credit";
   cashBack?: number;
   credited?: number;
@@ -213,16 +316,24 @@ export interface EarlierReturn {
 }
 
 /**
- * What earlier returns of a sale already did: the quantity of each line put back into stock, and
- * the money taken off the customer's due. Cancelling the sale must reverse only what is left.
+ * What earlier returns of a sale already did: the quantity of each line put back into stock (milli
+ * base units), and the money taken off the customer's due. Cancelling the sale must reverse only
+ * what is left. `items` (the sale's lines) gives the factor of older returns that do not say.
  */
-export function returnedOf(returns: EarlierReturn[]) {
+export function returnedOf(
+  returns: EarlierReturn[],
+  items?: ArrayLike<{ factor?: number | null }>,
+) {
   const restocked = new Map<number, number>();
   let credited = 0;
   for (const r of returns) {
     if (r.restock !== false)
       for (const l of r.lines)
-        restocked.set(l.itemIndex, (restocked.get(l.itemIndex) ?? 0) + l.qty);
+        restocked.set(
+          l.itemIndex,
+          (restocked.get(l.itemIndex) ?? 0) +
+            returnLineBase(l, factorAt(items, l.itemIndex)),
+        );
     credited += returnSplit(r).credited;
   }
   return { restocked, credited };

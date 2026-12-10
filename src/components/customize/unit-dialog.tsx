@@ -3,6 +3,7 @@
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
+import { useRefusalText } from "@/components/shared/refusal-text";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
@@ -59,6 +60,10 @@ function UnitForm({
 }) {
   const t = useTranslations("customize.units");
   const tc = useTranslations("common");
+  const tv = useTranslations("validation");
+  const refusal = useRefusalText();
+  // A pharmacy unit (tablet, strip...) is always counted in whole numbers.
+  const alwaysWhole = !!unit?.pharmacyOnly;
   const units = useUnits();
   const save = useSaveUnit();
   const startName = unit ? units.name(unit.code) : "";
@@ -86,13 +91,19 @@ function UnitForm({
       await save({
         code,
         name: keepDefault ? "" : clean,
-        decimals: loose ? (unit && unit.decimals > 0 ? unit.decimals : 3) : 0,
+        decimals:
+          loose && !alwaysWhole
+            ? unit && unit.decimals > 0
+              ? unit.decimals
+              : 3
+            : 0,
         removed: false,
       });
       toast.success(t("saved"));
       onDone(code);
-    } catch {
-      toast.error(tc("somethingWrong"));
+    } catch (error) {
+      // E.g. a unit that products sell in packs must stay whole.
+      toast.error(refusal(error));
     } finally {
       setSaving(false);
     }
@@ -125,20 +136,29 @@ function UnitForm({
         ) : null}
       </Field>
 
-      <div className="flex items-start gap-3 rounded-lg border p-3">
-        <Checkbox
-          id="unit-loose"
-          checked={loose}
-          onCheckedChange={(v) => setLoose(v === true)}
-          data-testid="unit-loose"
-        />
-        <div className="min-w-0">
-          <label htmlFor="unit-loose" className="text-sm font-medium">
-            {t("loosePrompt")}
-          </label>
-          <FieldDescription>{t("looseHint")}</FieldDescription>
+      {alwaysWhole ? (
+        <p
+          className="rounded-lg border p-3 text-sm text-muted-foreground"
+          data-testid="unit-always-whole"
+        >
+          {tv("wholeUnit")}
+        </p>
+      ) : (
+        <div className="flex items-start gap-3 rounded-lg border p-3">
+          <Checkbox
+            id="unit-loose"
+            checked={loose}
+            onCheckedChange={(v) => setLoose(v === true)}
+            data-testid="unit-loose"
+          />
+          <div className="min-w-0">
+            <label htmlFor="unit-loose" className="text-sm font-medium">
+              {t("loosePrompt")}
+            </label>
+            <FieldDescription>{t("looseHint")}</FieldDescription>
+          </div>
         </div>
-      </div>
+      )}
 
       <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button type="button" variant="outline" onClick={onCancel}>

@@ -210,12 +210,16 @@ async function addProductNames(db: Db, viewer: Viewer, items: WireDoc[]) {
     ),
   ];
   const products = await db
-    .collection<{ _id: string; name?: string; nameBn?: string; unit?: string }>(
-      "products",
-    )
+    .collection<{
+      _id: string;
+      name?: string;
+      nameBn?: string;
+      unit?: string;
+      packs?: unknown[];
+    }>("products")
     .find(
       { _id: { $in: ids }, storeId: viewer.storeId },
-      { projection: { name: 1, nameBn: 1, unit: 1 } },
+      { projection: { name: 1, nameBn: 1, unit: 1, packs: 1 } },
     )
     .maxTimeMS(MAX_TIME_MS)
     .toArray();
@@ -225,6 +229,8 @@ async function addProductNames(db: Db, viewer: Viewer, items: WireDoc[]) {
     item.productName = p?.name ?? "";
     item.productNameBn = p?.nameBn ?? "";
     item.productUnit = p?.unit ?? "";
+    // A medicine's levels, so a movement of 476 tablets can read "4 box 7 strip 6 tab".
+    if (p?.packs?.length) item.productPacks = p.packs;
   }
 }
 

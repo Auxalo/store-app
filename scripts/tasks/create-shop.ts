@@ -1,4 +1,5 @@
 import { getDb } from "@/db/server/mongo";
+import { isBusinessType } from "@/lib/business-type";
 import { ownerCreateSchema } from "@/schemas/auth";
 import { createStoreWithOwner, UsernameTakenError } from "@/server/onboarding";
 import { ask, parseFlags } from "../lib/prompt";
@@ -8,6 +9,7 @@ import { ask, parseFlags } from "../lib/prompt";
  * MONGODB_DB if they are set). Asks for the shop name, the owner's name, the username to sign in
  * with (letters, numbers, . _ - ; a phone number works) and a password (typed without showing).
  * For scripting, pass --store, --name, --username and --password; --yes skips the question.
+ * `--type pharmacy` makes a pharmacy (the default is a retail shop).
  */
 
 const flags = parseFlags();
@@ -30,6 +32,12 @@ async function main() {
     email: flags.get("email") || undefined,
   };
 
+  const type = flags.get("type") || "retail";
+  if (!isBusinessType(type)) {
+    console.error('- --type is "retail" or "pharmacy".');
+    process.exit(1);
+  }
+
   const parsed = ownerCreateSchema.safeParse(input);
   if (!parsed.success) {
     const problems: Record<string, string> = {
@@ -49,7 +57,7 @@ async function main() {
 
   if (!flags.has("yes")) {
     console.log(
-      `\nShop:      ${parsed.data.storeName}\nOwner:     ${parsed.data.ownerName}\nUsername:  ${parsed.data.username.toLowerCase()}\nDatabase:  ${dbName}\n`,
+      `\nShop:      ${parsed.data.storeName}\nType:      ${type}\nOwner:     ${parsed.data.ownerName}\nUsername:  ${parsed.data.username.toLowerCase()}\nDatabase:  ${dbName}\n`,
     );
     const answer = (await ask('Type "yes" to create it: '))
       .trim()
@@ -62,7 +70,10 @@ async function main() {
 
   await getDb(); // fail early, with a clear message, if the database cannot be reached
   try {
-    const result = await createStoreWithOwner(parsed.data);
+    const result = await createStoreWithOwner({
+      ...parsed.data,
+      businessType: type,
+    });
     console.log(
       `\nDone. The shop "${parsed.data.storeName}" was created (id ${result.storeId}).\nSign in with username "${parsed.data.username.toLowerCase()}" and the password you typed. The owner will be guided through first-time setup.`,
     );
