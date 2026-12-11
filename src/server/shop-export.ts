@@ -20,6 +20,7 @@ export const SHOP_COLLECTIONS = [
   "settings",
   "products",
   "stockMovements",
+  "batches",
   "customers",
   "suppliers",
   "sales",

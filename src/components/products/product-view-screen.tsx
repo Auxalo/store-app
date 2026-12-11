@@ -43,6 +43,12 @@ const LabelPrintDialog = dynamic(
   { ssr: false },
 );
 
+// A medicine's batches: only for a product that keeps them (never loaded for a grocery item).
+const ProductBatches = dynamic(
+  () => import("./product-batches").then((m) => m.ProductBatches),
+  { ssr: false },
+);
+
 import { StockBadge } from "./stock-badge";
 
 function Row({
@@ -258,6 +264,8 @@ export function ProductViewScreen() {
         </CardContent>
       </Card>
 
+      {product.trackBatch ? <ProductBatches product={product} /> : null}
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base">{t("products.history")}</CardTitle>
@@ -281,6 +289,12 @@ export function ProductViewScreen() {
                     </p>
                     <p className="truncate text-xs text-muted-foreground">
                       {f.dateTime(m.createdAt)}
+                      {m.reason &&
+                      t.has(
+                        `pharmacy.batches.writeOffReasons.${m.reason}` as never,
+                      )
+                        ? ` · ${t(`pharmacy.batches.writeOffReasons.${m.reason}` as never)}`
+                        : ""}
                       {m.note ? ` · ${m.note}` : ""}
                     </p>
                   </div>

@@ -1,5 +1,6 @@
 import Dexie from "dexie";
 import type { StoreDB } from "@/db/local/db";
+import { batchesOfProduct } from "@/db/local/queries/batches";
 import { queryTokens } from "@/lib/search-fields";
 import { rangeBounds } from "@/reports/compute";
 import {
@@ -63,6 +64,13 @@ async function candidates(
     if (tokens.length > 0 || ids.size > 0)
       return (await table.bulkGet([...ids])).filter((d): d is Doc => !!d);
   }
+
+  // One product's batches: through its index (a shop may have thousands of batches).
+  if (resource === "batches" && (params as { productId?: string }).productId)
+    return table
+      .where("productId")
+      .equals((params as { productId: string }).productId)
+      .toArray();
 
   // A date range: only the records inside it.
   if ((p.from || p.to) && (BY_CREATED.has(resource) || BY_DATE.has(resource))) {
@@ -197,6 +205,9 @@ export async function localRecord(
       await db.returns.where("refId").equals(id).toArray()
     ).filter((r) => r.kind === "purchase") as unknown as Doc[];
   } else if (resource === "products") {
+    // A product that keeps batches comes with them (first expiry first), as from the server.
+    if (doc.trackBatch)
+      extra.batches = (await batchesOfProduct(db, id)) as unknown as Doc[];
     extra.stockMovements = (await db.stockMovements
       .where("[productId+createdAt]")
       .between([id, Dexie.minKey], [id, Dexie.maxKey])

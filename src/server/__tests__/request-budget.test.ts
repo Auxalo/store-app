@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { parseListParams } from "@/data/spec";
+import { batchIdentity, batchIdFor } from "@/lib/batches";
 import { startMongo, type TestMongo } from "../../../tests/helpers/mongo";
 import { clearStoreCaches } from "../cache";
 import {
@@ -222,6 +223,110 @@ describe("database commands per online request (warm server)", () => {
     // update and its read-back, the "done" record) and its commit. It was about 15 and went up with
     // every line in the cart.
     expect(seen.length).toBeLessThanOrEqual(11);
+  });
+
+  /** A medicine kept in batches, with one batch of 330 tablets. */
+  async function medicine() {
+    const { id, result } = create({
+      unit: "tab",
+      purchasePrice: 1000,
+      sellingPrice: 1500,
+      packs: [{ unit: "strip", base: 10 }],
+      mrp: 15_000,
+      mrpPer: 10,
+      trackBatch: true,
+      openingStock: 0,
+    });
+    await result;
+    return id;
+  }
+  const batchLine = (productId: string, batchNo: string) => ({
+    productId,
+    productName: "Seclo",
+    productNameBn: "",
+    unit: "strip",
+    factor: 10,
+    qty: 33_000,
+    unitCost: 10_000,
+    discount: 0,
+    batchNo,
+    expiry: "2028-01-31",
+    mrp: 15_000,
+    mrpPer: 10,
+    batchId: batchIdFor(
+      storeId,
+      productId,
+      batchIdentity({ batchNo, expiry: "2028-01-31" }),
+    ),
+  });
+  const buy = (lines: unknown[]) =>
+    runOnlineCommand(mongo, actor(), {
+      operationId: randomUUID(),
+      type: "purchase.create",
+      input: {
+        id: randomUUID(),
+        date: "2026-10-02",
+        lines,
+        paid: 10_000_000,
+        paymentMethod: "cash",
+      },
+    });
+
+  it("a pharmacy sale costs at most two more than a grocery one (its batches: one read, one write)", async () => {
+    const a = await medicine();
+    const b = await medicine();
+    expect((await buy([batchLine(a, "A1"), batchLine(b, "B1")])).ok).toBe(true);
+    const strip = (productId: string) => ({
+      ...lineFor(productId),
+      productName: "Seclo",
+      unit: "strip",
+      factor: 10,
+      listPrice: 15_000,
+      unitPrice: 15_000,
+    });
+    const sell = () =>
+      runOnlineCommand(mongo, actor(), {
+        operationId: randomUUID(),
+        type: "sale.create",
+        input: {
+          id: randomUUID(),
+          lines: [strip(a), strip(b)],
+          discount: 0,
+          tendered: 30_000,
+          paymentMethod: "cash",
+          notes: "",
+        },
+      });
+    await sell();
+    const seen = await commandsOf(async () => {
+      const result = await sell();
+      expect(result).toMatchObject({ ok: true });
+    });
+    expect(seen.length).toBeLessThanOrEqual(13);
+  });
+
+  it("a purchase into batches costs at most two more than a grocery purchase", async () => {
+    const milk = create();
+    await milk.result;
+    const groceryLine = {
+      productId: milk.id,
+      productName: "Milk",
+      productNameBn: "",
+      unit: "pcs",
+      qty: 10_000,
+      unitCost: 4000,
+      discount: 0,
+    };
+    await buy([groceryLine]);
+    const grocery = await commandsOf(async () => {
+      expect((await buy([groceryLine])).ok).toBe(true);
+    });
+    const med = await medicine();
+    await buy([batchLine(med, "W1")]);
+    const pharmacy = await commandsOf(async () => {
+      expect((await buy([batchLine(med, "W1")])).ok).toBe(true);
+    });
+    expect(pharmacy.length).toBeLessThanOrEqual(grocery.length + 2);
   });
 
   it("creating a product stays within its budget", async () => {

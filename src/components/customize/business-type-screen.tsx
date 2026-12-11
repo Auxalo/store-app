@@ -10,6 +10,7 @@ import { useProfile } from "@/auth/use-auth";
 import { MoneyField } from "@/components/pos/money-field";
 import { useRefusalText } from "@/components/shared/refusal-text";
 import { Button } from "@/components/ui/button";
+import { Switch } from "@/components/ui/switch";
 import { useBusinessType, usePharmacyPolicy } from "@/hooks/use-business-type";
 import { useSetting } from "@/hooks/use-setting";
 import { useSavedCurrency } from "@/hooks/use-shop-currency";
@@ -183,6 +184,18 @@ function PharmacyPolicyCard({ mayChange }: { mayChange: boolean }) {
     }
   }
 
+  async function setShowBatch(on: boolean) {
+    setSaving(true);
+    try {
+      await setting.set({ ...policy, receiptShowBatch: on });
+      toast.success(t("saved"));
+    } catch (error) {
+      toast.error(refusal(error));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   return (
     <section
       className="flex flex-col gap-2 rounded-xl border bg-card p-4"
@@ -219,6 +232,31 @@ function PharmacyPolicyCard({ mayChange }: { mayChange: boolean }) {
       <p className="text-xs text-muted-foreground">
         {t("defaultDiscountHint")}
       </p>
+      <label
+        htmlFor="receipt-show-batch"
+        className="mt-2 flex items-center gap-3 text-sm"
+      >
+        <Switch
+          id="receipt-show-batch"
+          checked={policy.receiptShowBatch}
+          onCheckedChange={(on) => void setShowBatch(on)}
+          disabled={!mayChange || saving}
+          data-testid="receipt-show-batch"
+        />
+        <span className="min-w-0 flex-1">
+          <span className="block">{t("receiptShowBatch")}</span>
+          <span className="block text-xs text-muted-foreground">
+            {t("receiptShowBatchHint")}
+          </span>
+        </span>
+      </label>
+      <Link
+        href="/pharmacy/profile"
+        className="mt-1 text-sm font-medium text-primary underline-offset-4 hover:underline"
+        data-testid="open-pharmacy-profile"
+      >
+        {t("openProfile")}
+      </Link>
     </section>
   );
 }

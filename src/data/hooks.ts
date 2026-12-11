@@ -12,6 +12,7 @@ import type { CommandArgs, CommandType } from "@/commands/definitions";
 import { getLocalDb } from "@/db/local/db";
 import { findDuplicateCode } from "@/db/local/queries/products";
 import type {
+  Batch,
   Category,
   Customer,
   Expense,
@@ -68,6 +69,7 @@ export interface RecordOf {
   payments: Payment;
   returns: ReturnDoc;
   stockMovements: StockMovement;
+  batches: Batch;
 }
 
 export type ListStatus = "loading" | "ready" | "error";

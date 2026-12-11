@@ -18,6 +18,8 @@ export interface ReceiptModel {
     /** "2 kg × ৳50", under the name. */
     detail: string;
     amount: string;
+    /** A pharmacy's batch line under it ("ব্যাচ BX2307A · মেয়াদ ০৭/২৭"). */
+    batch?: string;
   }>;
   /** Label on the left, figure on the right. */
   totals: Array<{ label: string; value: string; bold?: boolean }>;
@@ -165,6 +167,11 @@ export function layoutReceipt(
       y += lineH;
     }
     pair(item.detail, item.amount, false);
+    if (item.batch)
+      for (const l of lineFit(item.batch, false, size - 2)) {
+        text(l, { size: size - 2 });
+        y += Math.round((size - 2) * 1.35);
+      }
   }
   if (model.items.length > 0) rule();
   for (const row of model.totals) pair(row.label, row.value, !!row.bold);

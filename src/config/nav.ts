@@ -2,6 +2,7 @@ import {
   ArrowLeftRight,
   Banknote,
   Boxes,
+  CalendarClock,
   ChartColumn,
   CreditCard,
   LayoutDashboard,
@@ -30,6 +31,7 @@ export type NavKey =
   | "products"
   | "categories"
   | "inventory"
+  | "expiry"
   | "sales"
   | "purchases"
   | "returns"
@@ -61,6 +63,8 @@ export interface NavItem {
   phase: number;
   /** Shown in the phone bottom bar. */
   bottom?: boolean;
+  /** Only for this kind of shop (a pharmacy's expiry screen). */
+  only?: BusinessType;
 }
 
 export const navItems: readonly NavItem[] = [
@@ -101,6 +105,14 @@ export const navItems: readonly NavItem[] = [
     icon: Boxes,
     group: "catalog",
     phase: 3,
+  },
+  {
+    key: "expiry",
+    href: "/pharmacy/expiry",
+    icon: CalendarClock,
+    group: "catalog",
+    phase: 10,
+    only: "pharmacy",
   },
   {
     key: "sales",
@@ -204,6 +216,7 @@ export const navGroups: readonly NavGroupKey[] = [
 const NAV_PERMISSION: Partial<Record<NavKey, Permission>> = {
   dashboard: "dashboard.view",
   categories: "product.edit",
+  expiry: "stock.adjust",
   purchases: "purchase.manage",
   returns: "sale.void",
   suppliers: "purchase.manage",
@@ -243,6 +256,7 @@ export function navItemsFor(
 ): NavEntry[] {
   return navItems
     .filter((item) => {
+      if (item.only && item.only !== businessType) return false;
       const needed = NAV_PERMISSION[item.key];
       return !needed || can(role, needed);
     })

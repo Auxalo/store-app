@@ -49,6 +49,8 @@ interface AppliedOp {
 /** Looks the actor up in the database: the role is never taken from the device. */
 /** How far ahead of the server's clock an operation may be dated (honest clock differences). */
 const CLOCK_SLACK_MS = 5 * 60_000;
+/** A device dated this far ahead has its batch sales flagged `clockSkew` (plan §6.4). */
+const CLOCK_SKEW_FLAG_MS = 10 * 60_000;
 
 /** How long a person's previous PIN key still verifies work they queued before changing their PIN. */
 const PREVIOUS_KEY_GRACE_MS = 14 * 24 * 3_600_000;
@@ -167,6 +169,8 @@ export async function applyOperation(
    * so a document number is only used up if the document is really saved.
    */
   prepare?: (ctx: ServerCtx) => Promise<unknown>,
+  /** The date the device put on the operation, before any correction (see handlePush). */
+  signedAt?: string,
 ) {
   const applied = deps.db.collection<AppliedOp>(COL.appliedOps);
 
@@ -188,7 +192,12 @@ export async function applyOperation(
           deviceId: op.deviceId,
           opCreatedAt: op.createdAt,
           schemaVersion: op.schemaVersion,
+          ...(signedAt !== undefined &&
+          Date.parse(signedAt) > Date.now() + CLOCK_SKEW_FLAG_MS
+            ? { clockSkew: true }
+            : {}),
           scratch: new Map(),
+          ...(prepare ? { prepared: true } : {}),
         };
         const handler = serverCommands[
           op.type as keyof typeof serverCommands
@@ -295,6 +304,8 @@ async function processOp(
     op,
     actor.role,
     parsed.data as never,
+    undefined,
+    signedAt,
   );
   if (result.status === "retry")
     return { operationId: op.operationId, status: "retry" };

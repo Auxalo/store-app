@@ -103,6 +103,10 @@ export async function ensureSyncIndexes(db: Db): Promise<void> {
         ["returns", { createdAt: -1 }],
         ["returns", { total: -1 }],
         ["stockMovements", { createdAt: -1 }],
+        // Batches by expiry (the Expiry screen, the reports) and newest first. Also the
+        // {storeId, expiry} index of plan §13.3 (its prefix).
+        ["batches", { expiry: 1 }],
+        ["batches", { createdAt: -1 }],
       ] as const
     ).map(([name, keys]) =>
       db.collection(name).createIndex({
@@ -139,6 +143,27 @@ export async function ensureSyncIndexes(db: Db): Promise<void> {
       .collection("cashDrawer")
       .createIndex({ storeId: 1, day: 1, createdAt: -1 }),
     db.collection("returns").createIndex({ storeId: 1, kind: 1, refId: 1 }),
+    // Batches (pharmacy): pulled by change number, read per product (allocation, the batch tab),
+    // found by batch no. (a recall), and the ones below zero (stock problems).
+    db.collection("batches").createIndex({ storeId: 1, syncSeq: 1 }),
+    db
+      .collection("batches")
+      .createIndex({ storeId: 1, productId: 1, expiry: 1 }),
+    db.collection("batches").createIndex({ storeId: 1, batchKey: 1 }),
+    db
+      .collection("batches")
+      .createIndex(
+        { storeId: 1, qty: 1 },
+        { name: "negative_qty", partialFilterExpression: { qty: { $lt: 0 } } },
+      ),
+    // A batch's own movements (verify-stock, the batch history).
+    db.collection("stockMovements").createIndex(
+      { storeId: 1, batchId: 1, createdAt: 1 },
+      {
+        name: "batch_movements",
+        partialFilterExpression: { batchId: { $exists: true } },
+      },
+    ),
     db.collection("purchases").createIndex({ storeId: 1, date: -1 }),
     db
       .collection("payments")

@@ -30,6 +30,7 @@ export const COLLECTION: Record<Resource, string> = {
   payments: "payments",
   returns: "returns",
   stockMovements: "stockMovements",
+  batches: "batches",
 };
 
 export interface Viewer {
@@ -61,13 +62,7 @@ export function shape(
   withLines = false,
 ): WireDoc {
   const wire = toWire(doc as StoredDoc) as unknown as Record<string, unknown>;
-  if (!viewer.canSeeCost) {
-    if (resource === "products") delete wire.purchasePrice;
-    if (Array.isArray(wire.items))
-      wire.items = (wire.items as Array<Record<string, unknown>>).map(
-        ({ unitCost: _unitCost, ...item }) => item,
-      );
-  }
+  if (!viewer.canSeeCost) hideCost(resource, wire);
   if (!withLines && (resource === "sales" || resource === "purchases"))
     delete wire.items;
   return wire as unknown as WireDoc;
@@ -83,6 +78,24 @@ export class BadCursorError extends Error {
   constructor() {
     super("BAD_CURSOR");
   }
+}
+
+/**
+ * Takes what the shop paid out of a record (in place), for someone who may not see it: a product's
+ * purchase price, the cost of sold goods, a purchase line's landed cost, a batch's cost and the
+ * cost a stock movement moved. The same rule for lists, records and the changes a save returns.
+ */
+function hideCost(collection: string, doc: Record<string, unknown>) {
+  if (collection === "products") delete doc.purchasePrice;
+  if (collection === "batches") {
+    delete doc.costTotal;
+    delete doc.costQty;
+  }
+  if (collection === "stockMovements") delete doc.costDelta;
+  if (Array.isArray(doc.items))
+    doc.items = (doc.items as Array<Record<string, unknown>>).map(
+      ({ unitCost: _unitCost, landed: _landed, ...item }) => item,
+    );
 }
 
 /** One page of a list, in the order of `src/data/spec.ts`. */
@@ -443,11 +456,7 @@ export function hideCostInChanges(
   if (viewer.canSeeCost) return changes;
   return changes.map((change) => {
     const doc = { ...(change.doc as unknown as Record<string, unknown>) };
-    if (change.collection === "products") delete doc.purchasePrice;
-    if (Array.isArray(doc.items))
-      doc.items = (doc.items as Array<Record<string, unknown>>).map(
-        ({ unitCost: _unitCost, ...item }) => item,
-      );
+    hideCost(change.collection, doc);
     return { ...change, doc: doc as never };
   });
 }

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { ObjectId } from "mongodb";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { batchIdentity, batchIdFor } from "@/lib/batches";
 import { startMongo, type TestMongo } from "../../../tests/helpers/mongo";
 import { runOnlineCommand } from "../online-commands";
 import {
@@ -95,6 +96,53 @@ async function fill(shop: string, owner: string, tag: string) {
       paymentMethod: "cash",
     }),
   );
+  // A medicine kept in batches (the shop's batches travel in the backup too).
+  const medicine = randomUUID();
+  ok(
+    await run(shop, owner, "product.create", {
+      id: medicine,
+      name: `${tag} Seclo`,
+      unit: "tab",
+      purchasePrice: 1000,
+      sellingPrice: 1500,
+      packs: [{ unit: "strip", base: 10 }],
+      mrp: 15_000,
+      mrpPer: 10,
+      trackBatch: true,
+      openingStock: 0,
+      openingMovementId: randomUUID(),
+      sku: `${tag}-MED`,
+    }),
+  );
+  ok(
+    await run(shop, owner, "purchase.create", {
+      id: randomUUID(),
+      date: "2026-10-02",
+      lines: [
+        {
+          productId: medicine,
+          productName: `${tag} Seclo`,
+          productNameBn: "",
+          unit: "strip",
+          factor: 10,
+          qty: 5000,
+          unitCost: 10_000,
+          discount: 0,
+          batchNo: `${tag}-B1`,
+          expiry: "2028-01-31",
+          mrp: 15_000,
+          mrpPer: 10,
+          batchId: batchIdFor(
+            shop,
+            medicine,
+            batchIdentity({ batchNo: `${tag}-B1`, expiry: "2028-01-31" }),
+          ),
+        },
+      ],
+      paid: 50_000,
+      paymentMethod: "cash",
+    }),
+  );
   ok(
     await run(shop, owner, "expense.create", {
       id: randomUUID(),
@@ -167,6 +215,7 @@ describe("backing up and restoring one shop", () => {
     const before = await snapshot(shopA);
     const otherBefore = await snapshot(shopB);
     expect(before.length).toBeGreaterThan(500); // a real shop, not an empty one
+    expect(lines.some((l) => l.includes('"batches"'))).toBe(true);
     // The shop's records and its people; not other shops' and not sign-in sessions.
     expect(lines.join("\n")).not.toContain("BBB");
     expect(lines.join("\n")).not.toContain("t-");
@@ -226,7 +275,9 @@ describe("backing up and restoring one shop", () => {
     const result = await restoreShop(mongo.db, () => iter(lines), {
       dryRun: true,
     });
-    expect(result.counts.products).toBe(1);
+    // The grocery item and the medicine, with its batch.
+    expect(result.counts.products).toBe(2);
+    expect(result.counts.batches).toBe(1);
     expect(
       await mongo.db
         .collection("stores")

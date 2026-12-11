@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
 import { getLocalDb } from "@/db/local/db";
 import type { Product } from "@/db/local/types";
+import type { AllocationPart, LineAllocation } from "@/lib/batches";
 import type { CashRoundingSetting } from "@/lib/business-type";
 import { newId } from "@/lib/ids";
 import { divRound } from "@/lib/money";
@@ -61,6 +62,31 @@ export interface CartLine {
   discountSource?: "default" | "manual";
   /** The product's own limit on its discount (0 = never discounted; absent = none). */
   maxDiscountBp?: number;
+  // Batches (pharmacy). All absent on a line of a product that does not keep batches.
+  /** The product keeps its stock in batches: the line is allocated (first expiry first). */
+  trackBatch?: true;
+  /** The batch the cashier chose for this line (Alt+B); absent = first expiry first. */
+  pinnedBatchId?: string;
+  /** Where its base units come from, as last worked out (sent with the sale). */
+  batches?: AllocationPart[];
+  /** What that allocation said about the line (shown under it). */
+  alloc?: LineAllocNotice;
+  /** A higher price the line would now have (its batches' MRP went up): asked at Complete. */
+  priceUp?: number;
+}
+
+/** What an allocation says about a line on screen. */
+export interface LineAllocNotice {
+  splitNotice?: true;
+  pinnedShort?: true;
+  blocked?: LineAllocation["blocked"];
+  needsManager?: true;
+}
+
+/** A line's new allocation (see allocateCart), by line key. */
+export interface LineAllocUpdate {
+  key: string;
+  allocation: LineAllocation;
 }
 
 /** A product with pack levels, as a cart line remembers it. */
@@ -87,6 +113,56 @@ function withDiscount(line: CartLine): CartLine {
     ...line,
     discount: discountFromBp(line.unitPrice, line.qty, line.discountBp),
   };
+}
+
+const same = (a: unknown, b: unknown) =>
+  JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * A line with its new allocation: its batches, what the allocation says about it, the MRP it is
+ * priced from and its price. A line priced for the first time (no batches yet) or now cheaper takes
+ * the new price; a higher one waits for the cashier (`priceUp`). A price the cashier typed below
+ * the list price stays, never above the new price. The same line comes back when nothing changed.
+ */
+function withAllocation(line: CartLine, a: LineAllocation): CartLine {
+  const notice: LineAllocNotice = {
+    ...(a.splitNotice ? { splitNotice: true as const } : {}),
+    ...(a.pinnedShort ? { pinnedShort: true as const } : {}),
+    ...(a.blocked ? { blocked: a.blocked } : {}),
+    ...(a.needsManager ? { needsManager: true as const } : {}),
+  };
+  const fresh = line.batches === undefined;
+  const overridden = line.unitPrice !== line.listPrice;
+  let listPrice = line.listPrice;
+  let unitPrice = line.unitPrice;
+  let priceUp: number | undefined;
+  if (fresh || a.unitPrice <= line.listPrice) {
+    listPrice = a.unitPrice;
+    unitPrice = overridden
+      ? Math.min(line.unitPrice, a.unitPrice)
+      : a.unitPrice;
+  } else priceUp = a.unitPrice;
+  const priceRef = a.priceRef ?? undefined;
+  if (
+    !fresh &&
+    same(line.batches, a.batches) &&
+    same(line.alloc ?? {}, notice) &&
+    same(line.priceRef, priceRef) &&
+    line.listPrice === listPrice &&
+    line.unitPrice === unitPrice &&
+    line.priceUp === priceUp
+  )
+    return line;
+  const { priceUp: _up, alloc: _alloc, priceRef: _ref, ...rest } = line;
+  return withDiscount({
+    ...rest,
+    batches: a.batches,
+    ...(Object.keys(notice).length > 0 ? { alloc: notice } : {}),
+    ...(priceRef ? { priceRef } : {}),
+    listPrice,
+    unitPrice,
+    ...(priceUp !== undefined ? { priceUp } : {}),
+  });
 }
 
 /** How a product is added to the cart (pharmacy): the level and the default discount. */
@@ -144,6 +220,16 @@ interface CartState extends CartContents {
   setLevel: (key: string, factor: number) => void;
   /** The cashier's own discount on a line, as a share in basis points. */
   setLineDiscountBp: (key: string, bp: number) => void;
+  /** Sells the line from this batch (null: first expiry first again). */
+  setPin: (key: string, batchId: string | null) => void;
+  /**
+   * Puts the latest allocations on their lines. A line priced for the first time, or now cheaper,
+   * takes the new price at once; a higher price is only noted (`priceUp`) until the cashier agrees
+   * (`acceptPrices`). Lines whose allocation did not change are left as they are.
+   */
+  applyAllocations: (updates: LineAllocUpdate[]) => void;
+  /** The cashier agreed to the higher prices ("দাম বদলেছে"). */
+  acceptPrices: (keys?: string[]) => void;
   setUnitPrice: (key: string, unitPrice: number) => void;
   removeLine: (key: string) => void;
   setCustomer: (id: string | null, name: string, credit?: number) => void;
@@ -229,7 +315,12 @@ export const useCart = create<CartState>()(
               l.productId === product.id &&
               l.unit === level.unit &&
               (l.factor ?? 1) === factor &&
-              l.unitPrice === listPrice &&
+              !l.pinnedBatchId &&
+              // A line priced from its batches may sit below the product's own price: not repriced
+              // by the cashier is what counts.
+              (l.trackBatch
+                ? l.unitPrice === l.listPrice
+                : l.unitPrice === listPrice) &&
               (l.discountBp === undefined
                 ? l.discount === 0 && bp === 0
                 : l.discountSource === "default" && l.discountBp === bp),
@@ -272,6 +363,7 @@ export const useCart = create<CartState>()(
             ...(bp > 0
               ? { discountBp: bp, discountSource: "default" as const }
               : {}),
+            ...(product.trackBatch ? { trackBatch: true as const } : {}),
           };
           return { lines: [...s.lines, withDiscount(line)] };
         }),
@@ -297,7 +389,14 @@ export const useCart = create<CartState>()(
               if (!level) return l;
               // Same count, the new unit's price (a price typed for the old unit no longer fits).
               const listPrice = listPriceFor(l.pack, factor);
-              const { factor: _old, ...rest } = l;
+              // Its batches are worked out again for the new unit (and priced from them).
+              const {
+                factor: _old,
+                batches: _batches,
+                alloc: _alloc,
+                priceUp: _up,
+                ...rest
+              } = l;
               return withDiscount({
                 ...rest,
                 ...(factor !== 1 ? { factor } : {}),
@@ -323,6 +422,59 @@ export const useCart = create<CartState>()(
                     ...l,
                     discountBp: share,
                     discountSource: "manual",
+                  });
+                }),
+              },
+        ),
+      setPin: (key, batchId) =>
+        set((s) =>
+          s.saving
+            ? {}
+            : {
+                lines: s.lines.map((l) => {
+                  if (l.key !== key || !l.trackBatch) return l;
+                  // Priced again from the chosen batch (or the shelf) when it is next allocated.
+                  const {
+                    pinnedBatchId: _pin,
+                    batches: _batches,
+                    alloc: _alloc,
+                    priceUp: _up,
+                    ...rest
+                  } = l;
+                  return batchId ? { ...rest, pinnedBatchId: batchId } : rest;
+                }),
+              },
+        ),
+      applyAllocations: (updates) =>
+        set((s) => {
+          if (s.saving || updates.length === 0) return {};
+          const byKey = new Map(updates.map((u) => [u.key, u.allocation]));
+          let changed = false;
+          const lines = s.lines.map((l) => {
+            const a = byKey.get(l.key);
+            if (!a) return l;
+            const next = withAllocation(l, a);
+            if (next !== l) changed = true;
+            return next;
+          });
+          return changed ? { lines } : {};
+        }),
+      acceptPrices: (keys) =>
+        set((s) =>
+          s.saving
+            ? {}
+            : {
+                lines: s.lines.map((l) => {
+                  if (
+                    l.priceUp === undefined ||
+                    (keys && !keys.includes(l.key))
+                  )
+                    return l;
+                  const { priceUp, ...rest } = l;
+                  return withDiscount({
+                    ...rest,
+                    listPrice: priceUp,
+                    unitPrice: priceUp,
                   });
                 }),
               },

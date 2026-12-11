@@ -8,6 +8,8 @@
  *     undoes the sale instead of counting as goods coming in, so it reduces "sold";
  *   - cancelling a purchase or a return (refType "purchase_void" / "return_void") writes the same
  *     type with the opposite sign; that undoes the original, so it reduces that same type.
+ * A "transfer" (stock moved between a product's batches, or a batch and its pool) adds up to nothing
+ * for the product and is left out.
  */
 
 /** Movements that undo an earlier one of the same type (a cancelled purchase or return). */
@@ -68,6 +70,8 @@ export function aggregateMovements(
 export function foldMovements(rows: MovementAgg[]): MovementCard[] {
   const cards = new Map<string, MovementCard>();
   for (const row of rows) {
+    // Stock moved between a product's own batches (or its pool) neither came in nor went out.
+    if (row.type === "transfer") continue;
     const card = cards.get(row.productId) ?? {
       productId: row.productId,
       in: {},

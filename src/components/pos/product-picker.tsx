@@ -21,10 +21,17 @@ import { useCategories, useList, useProductLookup } from "@/data/hooks";
 import { useDataMode } from "@/data/mode-store";
 import { stockStatus } from "@/db/local/queries/products";
 import type { Product } from "@/db/local/types";
+import {
+  useDeviceBatchesOf,
+  useExpiryText,
+  useShopToday,
+} from "@/hooks/use-batches";
 import { useBusinessType, usePharmacyPolicy } from "@/hooks/use-business-type";
 import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { nearestExpiry, sellableQty, unsellableQty } from "@/lib/batches";
 import { defaultDiscountBp } from "@/lib/business-type";
+import { expiryState } from "@/lib/expiry";
 import { refocusOnComputer } from "@/lib/focus";
 import { bnToEn } from "@/lib/numerals";
 import {
@@ -88,6 +95,22 @@ export function ProductPicker({
   );
   const items = list.items;
   const { hasMore, loadMore } = list;
+
+  // A medicine kept in batches shows what can be sold today and its nearest expiry (on the device,
+  // where it is instant; online the list shows the stock as before). A grocery list reads nothing.
+  const today = useShopToday(pharmacy);
+  const expiryText = useExpiryText();
+  const trackedKey = pharmacy
+    ? items
+        .filter((p) => p.trackBatch)
+        .map((p) => p.id)
+        .join(",")
+    : "";
+  const trackedIds = useMemo(
+    () => (trackedKey ? trackedKey.split(",") : []),
+    [trackedKey],
+  );
+  const batchesOf = useDeviceBatchesOf(trackedIds);
 
   const inCart = useMemo(() => {
     const totals = new Map<string, number>();
@@ -230,6 +253,10 @@ export function ProductPicker({
               // The price of the unit a tap adds (the strip of a medicine that has one).
               const factor = defaultLevelFactor(p);
               const level = levelOfFactor(p, factor);
+              const own = p.trackBatch ? batchesOf?.get(p.id) : undefined;
+              const sellable = own ? sellableQty(p, own, today) : p.stock;
+              const nearest = own ? nearestExpiry(own, today) : null;
+              const setAside = own ? unsellableQty(p, own, today) : 0;
               return (
                 <div
                   key={row.key}
@@ -259,10 +286,24 @@ export function ProductPicker({
                       <span
                         className={cn(
                           "block truncate text-xs text-muted-foreground",
-                          p.stock <= 0 && "text-destructive",
+                          sellable <= 0 && "text-destructive",
                         )}
                       >
-                        {t("pos.inStock", { value: packQty(p.stock, p) })}
+                        {t("pos.inStock", { value: packQty(sellable, p) })}
+                        {setAside > 0
+                          ? ` ${t("pharmacy.pos.setAsideCount", { value: packQty(setAside, p) })}`
+                          : ""}
+                        {nearest ? (
+                          <span
+                            className={cn(
+                              expiryState(nearest, today) === "near" &&
+                                "font-medium text-amber-600",
+                            )}
+                            data-testid="picker-expiry"
+                          >
+                            {` · ${t("pharmacy.pos.expiryShort")} ${expiryText(nearest)}`}
+                          </span>
+                        ) : null}
                       </span>
                     </span>
                     {count ? (

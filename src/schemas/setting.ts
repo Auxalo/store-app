@@ -4,13 +4,40 @@ import {
   BUSINESS_TYPES,
   CASH_ROUNDING_SETTING_KEY,
   MAX_CASH_STEP,
+  PHARMACIST_GRADES,
+  PHARMACY_ACCREDITATIONS,
   PHARMACY_POLICY_SETTING_KEY,
+  PHARMACY_PROFILE_SETTING_KEY,
 } from "@/lib/business-type";
 import { CASH_ROUNDING_MODES } from "@/lib/sale-math";
 
 export const settingKeySchema = z.string().min(1).max(100);
 
 const bp = z.number().int().min(0).max(10_000);
+const text = (max: number) => z.string().trim().max(max);
+const ymd = z.iso.date();
+
+/** A pharmacist who works (or worked) at the shop: printed on the receipt while on duty. */
+export const pharmacistSchema = z.object({
+  name: text(120).min(1),
+  /** Pharmacy Council registration no. */
+  regNo: text(40).default(""),
+  grade: z.enum(PHARMACIST_GRADES),
+  from: ymd,
+  to: ymd.nullable().optional(),
+});
+
+/** The pharmacy's licences and pharmacists (see src/lib/business-type.ts pharmacyProfileOf). */
+export const pharmacyProfileSchema = z.object({
+  drugLicenceNo: text(60).optional(),
+  drugLicenceExpiry: ymd.nullable().optional(),
+  tradeLicenceNo: text(60).optional(),
+  binNo: text(40).optional(),
+  dncLicenceNo: text(60).optional(),
+  dncLicenceExpiry: ymd.nullable().optional(),
+  accreditation: z.enum(PHARMACY_ACCREDITATIONS).optional(),
+  pharmacists: z.array(pharmacistSchema).max(50).default([]),
+});
 
 /**
  * The shape some settings must have. Both the device and the server check a value against it (it is
@@ -27,6 +54,7 @@ export const SETTING_SCHEMAS: Record<string, ZodType> = {
     defaultDiscountBp: bp.optional(),
     receiptShowBatch: z.boolean().optional(),
   }),
+  [PHARMACY_PROFILE_SETTING_KEY]: pharmacyProfileSchema,
 };
 
 /** A value that does not fit its key's schema (keys without one take any JSON). */

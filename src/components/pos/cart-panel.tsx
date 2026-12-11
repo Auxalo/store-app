@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useRecord } from "@/data/hooks";
+import type { Batch } from "@/db/local/types";
 import { useBusinessType } from "@/hooks/use-business-type";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { useTaxConfig } from "@/hooks/use-tax";
@@ -32,6 +33,7 @@ import { computeTotals, priceCut as cutOf, lineAmount } from "@/lib/sale-math";
 import { cn } from "@/lib/utils";
 import type { PaymentMethod } from "@/schemas/sale";
 import { type CartLine, lineStockQty, useCart } from "@/stores/cart";
+import { LineBatchInfo } from "./batch-ui";
 import { CustomerPicker } from "./customer-picker";
 import { MoneyField } from "./money-field";
 import { QtyInput } from "./qty-input";
@@ -54,11 +56,20 @@ export function CartPanel({
   onOpenCustomer,
   customerOpen,
   onCustomerOpenChange,
+  batches,
+  today,
+  onChooseBatch,
 }: {
   sale: Sale;
   onOpenCustomer: () => void;
   customerOpen: boolean;
   onCustomerOpenChange: (open: boolean) => void;
+  /** The batches of the products in the cart (pharmacy), for each line's batch tag. */
+  batches?: Map<string, Batch[]>;
+  /** Today in the shop. */
+  today?: string;
+  /** Opens the batch picker for a line. */
+  onChooseBatch?: (key: string) => void;
 }) {
   const t = useTranslations();
   const methods = usePaymentMethods();
@@ -274,6 +285,15 @@ export function CartPanel({
                     </span>
                   </div>
                 </div>
+                {line.trackBatch && today ? (
+                  <LineBatchInfo
+                    line={line}
+                    batches={batches?.get(line.productId)}
+                    today={today}
+                    disabled={saving}
+                    onChoose={() => onChooseBatch?.(line.key)}
+                  />
+                ) : null}
                 {line.unitPrice !== line.listPrice ? (
                   <p className="mt-1 text-xs text-amber-600">
                     {t("pos.overrideHint", { value: f.money(line.listPrice) })}

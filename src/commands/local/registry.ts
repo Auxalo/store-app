@@ -12,6 +12,13 @@ import { derivedSearchFields } from "@/lib/search-fields";
 import { TAX_SETTING_KEY } from "@/lib/tax";
 import type { CommandInput, CommandPayload, CommandType } from "../definitions";
 import { AlreadyExistsError, ConflictError, NotFoundError } from "../errors";
+import {
+  batchMerge,
+  batchTransfer,
+  batchUpdate,
+  stockAdjust,
+  stockOpening,
+} from "./batches";
 import { drawerSet } from "./drawer";
 import { paymentMethodSave } from "./payment-methods";
 import {
@@ -216,29 +223,11 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     return { ...input, baseVersion: doc.version };
   },
 
-  "stock.adjust": async (db, ctx, input, now) => {
-    const doc = await db.products.get(input.productId);
-    if (!doc || doc.deletedAt) throw new NotFoundError("product");
-    if (await db.stockMovements.get(input.movementId))
-      throw new AlreadyExistsError("movement");
-    await db.products.update(input.productId, {
-      stock: doc.stock + input.qtyDelta,
-      version: doc.version + 1,
-      updatedAt: now,
-    });
-    await db.stockMovements.add({
-      id: input.movementId,
-      storeId: ctx.storeId,
-      productId: input.productId,
-      type: input.type,
-      qtyDelta: input.qtyDelta,
-      note: input.note,
-      createdAt: now,
-      createdBy: ctx.actorUserId,
-      deviceId: ctx.deviceId,
-    });
-    return input;
-  },
+  "stock.adjust": (db, ctx, input, now) => stockAdjust(db, ctx, input, now),
+  "stock.opening": (db, ctx, input, now) => stockOpening(db, ctx, input, now),
+  "batch.update": (db, ctx, input, now) => batchUpdate(db, ctx, input, now),
+  "batch.transfer": (db, ctx, input, now) => batchTransfer(db, ctx, input, now),
+  "batch.merge": (db, ctx, input, now) => batchMerge(db, ctx, input, now),
 
   "customer.create": (db, ctx, input, now) =>
     customerCreate(db, ctx, input, now),

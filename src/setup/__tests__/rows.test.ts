@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  checkOpeningRows,
   checkRows,
   emptyExisting,
   makeUnitLookup,
+  openingRowsFromPaste,
   planCategories,
   rowsFromPaste,
 } from "../rows";
@@ -200,5 +202,57 @@ describe("categories", () => {
     expect(plan.idFor.get("dairy")).toBe("c1");
     expect(plan.idFor.get("দুধ ও পানীয়")).toBe("c2");
     expect(plan.idFor.get("soap")).toBe("new1");
+  });
+});
+
+describe("pasted opening stock (pharmacy)", () => {
+  const parse = (text: string) => {
+    const m = /^(\d{2})\/(\d{2})$/.exec(text);
+    return m ? `20${m[2]}-${m[1]}-28` : null;
+  };
+  const context = { today: "2025-06-01", parseExpiry: parse };
+
+  it("reads a row per batch, MRP per strip", () => {
+    const rows = openingRowsFromPaste(
+      "Name\tStrip size\tBox size\tBatch\tExpiry\tMRP\tQty (tablets)\tCost\nNapa 500\t10\t200\tNP1\t07/27\t12\t450\t9\n",
+    );
+    expect(rows).toHaveLength(1);
+    const [row] = checkOpeningRows(rows, context);
+    expect(row.issues).toEqual({});
+    expect(row.value).toEqual({
+      name: "Napa 500",
+      strip: 10,
+      box: 200,
+      batchNo: "NP1",
+      expiry: "2027-07-28",
+      mrp: 1200,
+      mrpPer: 10,
+      qty: 450_000,
+      cost: 900,
+    });
+  });
+
+  it("says what is wrong with a row", () => {
+    const [row] = checkOpeningRows(
+      [["", "10", "25", "", "05/25", "0", "4.5", ""]],
+      context,
+    );
+    expect(row.value).toBeUndefined();
+    expect(row.issues).toEqual({
+      name: "required",
+      box: "packMultiple",
+      expiry: "expired",
+      mrp: "positive",
+      qty: "invalidNumber",
+    });
+  });
+
+  it("takes 'none' for a medicine without an expiry", () => {
+    const [row] = checkOpeningRows(
+      [["Saline", "", "", "", "none", "90", "12"]],
+      context,
+    );
+    expect(row.value?.expiry).toBe("9999-12-31");
+    expect(row.value?.mrpPer).toBe(1);
   });
 });

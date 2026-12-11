@@ -7,6 +7,7 @@ import {
   type LucideIcon,
   MessageCircle,
   Percent,
+  Pill,
   Ruler,
   Store,
 } from "lucide-react";
@@ -18,6 +19,7 @@ import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
 import { WHATSAPP_DIRECT_KEY } from "@/components/pos/share-receipt-button";
 import { Switch } from "@/components/ui/switch";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useSetting } from "@/hooks/use-setting";
 
 interface Card {
@@ -82,6 +84,21 @@ export function CustomizeScreen() {
   const tn = useTranslations("common");
   const { role } = useProfile();
   const whatsapp = useSetting<boolean>(WHATSAPP_DIRECT_KEY, true);
+  const pharmacy = useBusinessType() === "pharmacy";
+  // A pharmacy's licences and pharmacists (owner only), shown with the other cards.
+  const cards: readonly Card[] =
+    pharmacy && can(role, "settings.manage")
+      ? [
+          ...CARDS,
+          {
+            id: "pharmacy-profile",
+            href: "/pharmacy/profile",
+            icon: Pill,
+            title: "pharmacyProfileCard",
+            body: "pharmacyProfileCardBody",
+          },
+        ]
+      : CARDS;
   const [saving, setSaving] = useState(false);
 
   async function setWhatsapp(on: boolean) {
@@ -111,7 +128,7 @@ export function CustomizeScreen() {
         <p className="text-sm text-muted-foreground">{t("subtitle")}</p>
       </div>
       <ul className="flex flex-col gap-2">
-        {CARDS.map((card) => (
+        {cards.map((card) => (
           <li key={card.id}>
             <Link
               href={card.href}

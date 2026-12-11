@@ -1,15 +1,66 @@
 "use client";
 
 import { useTranslations } from "next-intl";
-import { useCallback } from "react";
+import { useCallback, useRef, useState } from "react";
 import { toast } from "sonner";
+import { can } from "@/auth/permissions";
+import { useProfile } from "@/auth/use-auth";
+import { refusalCode } from "@/components/returns/void-reason";
+import { useRefusalText } from "@/components/shared/refusal-text";
 import { isOffline } from "@/data/errors";
 import { useCommand } from "@/data/hooks";
+import { useDataModeStore } from "@/data/mode-store";
+import { clockProblemNow, shopTodayNow } from "@/hooks/use-batches";
 import { useCashRounding } from "@/hooks/use-business-type";
 import { useTaxConfig } from "@/hooks/use-tax";
+import { type AllocationPart, MAX_LINE_ALLOCATIONS } from "@/lib/batches";
 import { newId } from "@/lib/ids";
+import { divRound } from "@/lib/money";
 import { computeTotals, priceCut } from "@/lib/sale-math";
 import { cartRounding, cartTotals, taxedLines, useCart } from "@/stores/cart";
+import { allocateNow } from "./batch-allocation";
+
+/** Something the cashier must answer before a pharmacy sale can go through. */
+export type CompletePending =
+  /** Part of a line comes from stock not entered yet: a manager must allow it. */
+  | { kind: "manager" }
+  /** Prices went up since the lines were added ("দাম বদলেছে"). */
+  | {
+      kind: "price";
+      lines: Array<{ key: string; name: string; from: number; to: number }>;
+    };
+
+/** Refusals that mean "a manager must allow this" (the device's and the server's word for it). */
+const MANAGER_CODES = new Set(["NEEDS_MANAGER"]);
+
+/**
+ * A line with more batches than one sale line may carry (20), as several lines of at most 20
+ * each, its discount shared out the same way. Null when the parts cannot be whole units of the
+ * line's level (the sale is then refused).
+ */
+function splitByBatches<L extends { qty: number; discount: number }>(
+  line: L,
+  parts: AllocationPart[],
+  factor: number,
+): Array<L & { batches: AllocationPart[] }> | null {
+  const chunks: AllocationPart[][] = [];
+  for (let i = 0; i < parts.length; i += MAX_LINE_ALLOCATIONS)
+    chunks.push(parts.slice(i, i + MAX_LINE_ALLOCATIONS));
+  const sums = chunks.map((c) => c.reduce((n, p) => n + p.qty, 0));
+  // A pack level is sold in whole units only.
+  const step = factor > 1 ? factor * 1000 : 1;
+  if (sums.some((sum) => sum % step !== 0)) return null;
+  let discountLeft = line.discount;
+  return chunks.map((batches, i) => {
+    const qty = sums[i] / factor;
+    const discount =
+      i === chunks.length - 1
+        ? discountLeft
+        : divRound(line.discount * qty, line.qty);
+    discountLeft -= discount;
+    return { ...line, qty, discount, batches };
+  });
+}
 
 /**
  * Turns the cart into a sale. Offline mode saves on the device and returns at once. Online mode
@@ -20,8 +71,17 @@ import { cartRounding, cartTotals, taxedLines, useCart } from "@/stores/cart";
 export function useCompleteSale(onSold: (saleId: string) => void) {
   const t = useTranslations();
   const run = useCommand();
+  const refusal = useRefusalText();
   const cart = useCart();
   const saving = cart.saving;
+  const { role } = useProfile();
+  // Read when Complete is pressed (a manager who just took over counts at once).
+  const roleRef = useRef(role);
+  roleRef.current = role;
+  const [pending, setPending] = useState<CompletePending | null>(null);
+  // Working out batches before the sale is sent (it may ask the server).
+  const [checking, setChecking] = useState(false);
+  const checkingRef = useRef(false);
 
   // How the shop rounds a bill: euro shops to 0 or 5 cents, a pharmacy to the whole taka without
   // going above MRP, a taka grocery not at all. The rounding is saved on the sale.
@@ -32,13 +92,93 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
   const needsCustomer = totals.due > 0 && !cart.customerId;
   // A discount bigger than the goods would be quietly cut down to the total: say so, don't sell.
   const discountTooBig = cart.discount > totals.subtotal;
+  // A line that may not be sold (expired only) stops the sale; it says why under the line.
+  const blocked = cart.lines.some((l) => l.alloc?.blocked);
   const canComplete =
-    cart.lines.length > 0 && !needsCustomer && !discountTooBig && !saving;
+    cart.lines.length > 0 &&
+    !needsCustomer &&
+    !discountTooBig &&
+    !saving &&
+    !blocked &&
+    !checking;
+
+  /**
+   * Batches (pharmacy): the lines of products that keep batches are allocated again now, with
+   * today's date in the shop, from the stock as it is this moment. Returns false (and says why)
+   * when the sale cannot go on as it is.
+   */
+  const checkBatches = useCallback(async (): Promise<boolean> => {
+    const state = useCart.getState();
+    if (!state.lines.some((l) => l.trackBatch)) return true;
+    // A wrong phone clock could sell expired medicine: no batch sales until it is fixed.
+    if (clockProblemNow()) {
+      toast.error(t("pharmacy.pos.clockProblem"));
+      return false;
+    }
+    setChecking(true);
+    try {
+      const { results } = await allocateNow(
+        state.lines,
+        useDataModeStore.getState().mode === "online" ? "online" : "offline",
+        shopTodayNow(),
+        can(roleRef.current, "stock.adjust"),
+      );
+      state.applyAllocations(
+        results.map((r) => ({ key: r.line.key, allocation: r.allocation })),
+      );
+      if (results.some((r) => r.allocation.blocked)) {
+        toast.error(t("pharmacy.pos.blockedSale"));
+        return false;
+      }
+      if (results.some((r) => r.allocation.needsManager)) {
+        setPending({ kind: "manager" });
+        return false;
+      }
+      const up = useCart
+        .getState()
+        .lines.filter(
+          (l) => l.priceUp !== undefined && l.priceUp > l.listPrice,
+        );
+      if (up.length > 0) {
+        setPending({
+          kind: "price",
+          lines: up.map((l) => ({
+            key: l.key,
+            name: l.productName,
+            from: l.listPrice,
+            to: l.priceUp as number,
+          })),
+        });
+        return false;
+      }
+      return true;
+    } catch (error) {
+      toast.error(
+        isOffline(error)
+          ? t("common.noInternetSaving")
+          : t("common.somethingWrong"),
+      );
+      return false;
+    } finally {
+      setChecking(false);
+    }
+  }, [t]);
 
   const complete = useCallback(async () => {
-    const state = useCart.getState();
     // Read from the store, not from this render: a second press in the same moment (a double tap,
     // the shortcut held down) must see that a sale is already on its way.
+    const first = useCart.getState();
+    if (first.lines.length === 0 || first.saving || checkingRef.current) return;
+    // Only a cart with batched lines waits here; a grocery sale goes straight on, as before.
+    if (first.lines.some((l) => l.trackBatch)) {
+      checkingRef.current = true;
+      try {
+        if (!(await checkBatches())) return;
+      } finally {
+        checkingRef.current = false;
+      }
+    }
+    const state = useCart.getState();
     if (state.lines.length === 0 || state.saving) return;
     const credit = state.customerId && state.useCredit ? state.credit : 0;
     const taxed = taxedLines(state.lines, tax);
@@ -63,25 +203,47 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
     // discount (so many items add up to one discount). The total is the same either way; a raised
     // price stays as the price.
     let cut = 0;
-    const lines = taxed.map(
+    const priced = taxed.map(
       ({
         key: _key,
         stock: _stock,
         taxId: _tax,
         categoryId: _cat,
-        // What the cart keeps for itself (levels, the discount share): not part of the sale.
+        // What the cart keeps for itself (levels, the discount share, the batch it was pinned to
+        // and what its allocation said): not part of the sale.
         pack: _pack,
         discountBp: _bp,
         discountSource: _source,
         maxDiscountBp: _max,
+        trackBatch: _track,
+        pinnedBatchId: _pin,
+        alloc: _alloc,
+        priceUp: _up,
+        batches,
         ...line
       }) => {
         const lowered = priceCut(line);
-        if (lowered === 0) return line;
+        const sold = batches?.length ? { ...line, batches } : line;
+        if (lowered === 0) return sold;
         cut += lowered;
-        return { ...line, unitPrice: line.listPrice };
+        return { ...sold, unitPrice: line.listPrice };
       },
     );
+    // A line from more than 20 batches goes as several lines (rare: a big loose quantity).
+    const lines: typeof priced = [];
+    for (const line of priced) {
+      const parts = (line as { batches?: AllocationPart[] }).batches;
+      if (!parts || parts.length <= MAX_LINE_ALLOCATIONS) {
+        lines.push(line);
+        continue;
+      }
+      const split = splitByBatches(line, parts, line.factor ?? 1);
+      if (!split) {
+        toast.error(refusal(new Error("CONFLICT:TOO_MANY_BATCHES")));
+        return;
+      }
+      lines.push(...split);
+    }
 
     const input = {
       customerId: state.customerId,
@@ -120,22 +282,36 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
       state.clear();
       onSold(attempt.saleId);
     } catch (error) {
-      toast.error(
-        isOffline(error)
-          ? t("common.noInternetSaving")
-          : t("common.somethingWrong"),
-      );
+      // Stock not entered yet that only a manager may sell: offer the switch, not an error.
+      if (MANAGER_CODES.has(refusalCode(error)))
+        setPending({ kind: "manager" });
+      else toast.error(refusal(error));
     } finally {
       state.setSaving(false);
     }
-  }, [run, onSold, t, rounding, tax]);
+  }, [run, onSold, rounding, tax, refusal, checkBatches]);
+
+  /** The cashier answered: higher prices accepted (the sale then goes on), or the question closed. */
+  const answer = useCallback(
+    (accept: boolean) => {
+      const current = pending;
+      setPending(null);
+      if (accept && current?.kind === "price") {
+        useCart.getState().acceptPrices(current.lines.map((l) => l.key));
+        void complete();
+      }
+    },
+    [pending, complete],
+  );
 
   return {
     complete,
     canComplete,
-    saving,
+    saving: saving || checking,
     needsCustomer,
     discountTooBig,
     totals,
+    pending,
+    answer,
   };
 }

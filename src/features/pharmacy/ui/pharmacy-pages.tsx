@@ -1,0 +1,71 @@
+"use client";
+
+import dynamic from "next/dynamic";
+import { useTranslations } from "next-intl";
+import type { ReactNode } from "react";
+import { can, type Permission } from "@/auth/permissions";
+import { useProfile } from "@/auth/use-auth";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useKnownBusinessType } from "@/hooks/use-business-type";
+
+/**
+ * The /pharmacy/** pages. The pages themselves are static (like every page under (app)); the
+ * pharmacy screens load only once the device knows this shop is a pharmacy, so a grocery device
+ * never downloads or runs them.
+ */
+
+const loading = () => <Skeleton className="h-40 w-full" />;
+
+const ExpiryScreen = dynamic(
+  () => import("./expiry-screen").then((m) => m.ExpiryScreen),
+  { ssr: false, loading },
+);
+const PharmacyProfileScreen = dynamic(
+  () => import("./profile-screen").then((m) => m.PharmacyProfileScreen),
+  { ssr: false, loading },
+);
+
+function PharmacyOnly({
+  permission,
+  children,
+}: {
+  permission: Permission;
+  children: ReactNode;
+}) {
+  const t = useTranslations();
+  const businessType = useKnownBusinessType();
+  const { role } = useProfile();
+  if (businessType === undefined) return loading();
+  if (businessType !== "pharmacy")
+    return (
+      <p
+        className="py-10 text-center text-sm text-muted-foreground"
+        data-testid="not-pharmacy"
+      >
+        {t("pharmacy.notPharmacy")}
+      </p>
+    );
+  if (!can(role, permission))
+    return (
+      <p className="py-10 text-center text-sm text-muted-foreground">
+        {t("products.noAccess")}
+      </p>
+    );
+  return children;
+}
+
+export function ExpiryPage() {
+  return (
+    <PharmacyOnly permission="stock.adjust">
+      <ExpiryScreen />
+    </PharmacyOnly>
+  );
+}
+
+export function PharmacyProfilePage() {
+  return (
+    <PharmacyOnly permission="settings.manage">
+      <PharmacyProfileScreen />
+    </PharmacyOnly>
+  );
+}

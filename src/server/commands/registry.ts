@@ -3,6 +3,7 @@ import {
   BUSINESS_TYPE_SETTING_KEY,
   isBusinessType,
   PHARMACY_GUARDED_KEYS,
+  PHARMACY_PROFILE_SETTING_KEY,
   pharmacySettingProblem,
 } from "@/lib/business-type";
 import { CURRENCY_SETTING_KEY } from "@/lib/currency";
@@ -13,6 +14,12 @@ import { SETTING_SCHEMAS } from "@/schemas/setting";
 import { writeAudit } from "../audit";
 import { caches } from "../cache";
 import { allocSeq } from "../sync/txn";
+import {
+  batchMerge,
+  batchTransfer,
+  batchUpdate,
+  stockOpening,
+} from "./batches";
 import { drawerSet } from "./drawer";
 import {
   type MasterConfig,
@@ -137,6 +144,10 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
     ),
   "product.delete": (ctx, { id }) => masterDelete(ctx, productConfig, id),
   "stock.adjust": (ctx, payload) => stockAdjust(ctx, payload),
+  "stock.opening": (ctx, payload) => stockOpening(ctx, payload),
+  "batch.update": (ctx, payload) => batchUpdate(ctx, payload),
+  "batch.transfer": (ctx, payload) => batchTransfer(ctx, payload),
+  "batch.merge": (ctx, payload) => batchMerge(ctx, payload),
 
   // balance is maintained by sales and payments ($inc), never set by a person.
   "customer.create": (ctx, { id, ...fields }) =>
@@ -199,7 +210,15 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
       if (problem) return refuse(problem);
     }
 
-    const syncSeq = await allocSeq(ctx.db, ctx.session, ctx.storeId);
+    // A pharmacy's licences and pharmacists are pharmacy data: from then on the shop is only
+    // served to an app that knows pharmacy records (the sticky flag, set in this same write).
+    const syncSeq = await allocSeq(
+      ctx.db,
+      ctx.session,
+      ctx.storeId,
+      1,
+      key === PHARMACY_PROFILE_SETTING_KEY ? ["hasPharmacyData"] : [],
+    );
     const doc: StoredSetting = {
       _id,
       storeId: ctx.storeId,

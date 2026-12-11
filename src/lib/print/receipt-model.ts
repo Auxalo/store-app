@@ -19,6 +19,11 @@ export interface ReceiptModelInput {
   tu: (unit: string) => string;
   tp: (method: string) => string;
   f: ReturnType<typeof createFormat>;
+  /** A pharmacy's lines (licence and pharmacist under the name, a batch line per item); see usePharmacyReceipt. */
+  pharmacy?: {
+    header: (sale: { createdAt: string }) => string[];
+    batchLine: (item: SaleItem) => string | null;
+  };
 }
 
 /**
@@ -55,6 +60,7 @@ export function buildReceiptModel(input: ReceiptModelInput): ReceiptModel {
   const header = [input.profile.name || input.storeName];
   if (input.profile.address) header.push(input.profile.address);
   if (input.profile.phone) header.push(input.profile.phone);
+  if (input.pharmacy) header.push(...input.pharmacy.header(sale));
 
   const meta = [
     `${t("invoice")}: ${sale.invoiceNo}`,
@@ -111,11 +117,15 @@ export function buildReceiptModel(input: ReceiptModelInput): ReceiptModel {
     header,
     cancelled: sale.status === "voided" ? t("cancelled") : undefined,
     meta,
-    items: items.map((item) => ({
-      name: item.productName,
-      detail: receiptLineDetail(item, tu, f),
-      amount: money(item.lineTotal),
-    })),
+    items: items.map((item) => {
+      const batch = input.pharmacy?.batchLine(item);
+      return {
+        name: item.productName,
+        detail: receiptLineDetail(item, tu, f),
+        amount: money(item.lineTotal),
+        ...(batch ? { batch } : {}),
+      };
+    }),
     totals,
     standing,
     ...(saysPricesIncludeVat(sale, items)

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MAX_FACTOR, mrpProblem, packProblem } from "@/lib/packs";
+import { batchIdSchema, newBatchSchema } from "./batch";
 import { idSchema } from "./common";
 import { unitCodeSchema } from "./unit";
 
@@ -50,6 +51,10 @@ const shape = {
   aliases: text(200),
   /** The most discount it may get, in basis points: 0 = never discounted; null = no limit. */
   maxDiscountBp: z.number().int().min(0).max(10_000).nullable(),
+  /** Its stock is kept in batches with an expiry (see src/lib/batches.ts). Absent = no batches. */
+  trackBatch: z.boolean(),
+  /** "uncounted": its stock has not been entered yet (sales may take the pool below zero). */
+  stockStatus: z.enum(["uncounted", "tracked"]),
 };
 
 /** Pack and MRP rules on a product (or on an edit, which may not know the base unit). */
@@ -94,6 +99,8 @@ export const productFieldsSchema = z.object({
   mrpPer: shape.mrpPer.optional(),
   aliases: shape.aliases.optional(),
   maxDiscountBp: shape.maxDiscountBp.optional(),
+  trackBatch: shape.trackBatch.optional(),
+  stockStatus: shape.stockStatus.optional(),
 });
 export type ProductFields = z.infer<typeof productFieldsSchema>;
 
@@ -183,6 +190,8 @@ export const STOCK_MOVEMENT_TYPES = [
   "damage",
   "adjustment",
   "correction",
+  /** Stock (and its cost) moved between two batches of a product, or a batch and the pool. */
+  "transfer",
 ] as const;
 export type StockMovementType = (typeof STOCK_MOVEMENT_TYPES)[number];
 
@@ -193,8 +202,13 @@ export const MANUAL_MOVEMENT_TYPES = [
   "correction",
 ] as const;
 
-export const stockAdjustInput = z.object({
+const stockAdjustBase = z.object({
   productId: idSchema,
+  /**
+   * The operation's own id (newer devices): its movement is `${id}:m0`, and `movementId` must say
+   * so. Older devices sent only `movementId`.
+   */
+  id: idSchema.optional(),
   movementId: idSchema,
   type: z.enum(MANUAL_MOVEMENT_TYPES),
   /** Signed change in milli-units. Never zero. */
@@ -203,5 +217,44 @@ export const stockAdjustInput = z.object({
     .int()
     .refine((n) => n !== 0, { error: "invalidNumber" }),
   note: text(200).default(""),
+  /** The batch it changes; null or absent: the pool (every product without batches). */
+  batchId: batchIdSchema.nullable().optional(),
+  /** Why: a write-off reason code ("expired", "damaged", ...; see WRITE_OFF_REASONS). */
+  reason: text(40).optional(),
+  /** The batch, when stock comes into a batch this adjustment creates (its id is `batchId`). */
+  newBatch: newBatchSchema.optional(),
 });
-export const stockAdjustPayload = stockAdjustInput;
+
+/** A newer adjustment names its movement after itself; a new batch is the batch it changes. */
+const adjustIdsAgree = (
+  a: {
+    id?: string;
+    movementId: string;
+    batchId?: string | null;
+    newBatch?: { batchId: string };
+    qtyDelta: number;
+  },
+  ctx: z.RefinementCtx,
+) => {
+  if (a.id !== undefined && a.movementId !== `${a.id}:m0`)
+    ctx.addIssue({
+      code: "custom",
+      path: ["movementId"],
+      message: "invalidNumber",
+    });
+  if (a.newBatch && (a.newBatch.batchId !== a.batchId || a.qtyDelta < 0))
+    ctx.addIssue({
+      code: "custom",
+      path: ["newBatch", "batchId"],
+      message: "invalidBatch",
+    });
+};
+
+export const stockAdjustInput = stockAdjustBase.superRefine(adjustIdsAgree);
+/**
+ * The device adds the cost change it made to the batch (its own estimate, so an adjustment not yet
+ * synced shows on the batch); the server works out its own.
+ */
+export const stockAdjustPayload = stockAdjustBase
+  .extend({ costDelta: z.number().int().optional() })
+  .superRefine(adjustIdsAgree);

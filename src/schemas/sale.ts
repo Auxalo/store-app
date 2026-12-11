@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { MAX_FACTOR } from "@/lib/packs";
 import { computeTotals } from "@/lib/sale-math";
+import { lineAllocationsInput, lineAllocationsPayload } from "./batch";
 import { idSchema } from "./common";
 import { paymentMethodCodeSchema } from "./payment-method";
 import { unitCodeSchema } from "./unit";
@@ -24,9 +25,10 @@ export const PAYMENT_METHODS = [
 export type PaymentMethod = string;
 
 /**
- * The printed MRP a line was priced from: the product's MRP when it was rung up (1A: never a batch,
- * so `batchId` is null). The server honours it while it is the product's MRP, or was until the
- * owner changed it after the sale; a line priced above it is refused.
+ * The printed MRP a line was priced from: a batch's (`batchId`, the lowest-priced batch on the
+ * shelf or the one the cashier pinned), or the product's own when it has no batches (`batchId`
+ * null). The server honours it while it is that batch's or product's MRP, or was until the owner
+ * changed it after the sale; a line priced above it is refused.
  */
 export const priceRefSchema = z.object({
   batchId: z.string().max(64).nullable(),
@@ -35,7 +37,7 @@ export const priceRefSchema = z.object({
 });
 
 /** One line of a sale as entered at the counter. Product details are copied (a snapshot) so the receipt never changes later. */
-export const saleLineInput = z.object({
+const saleLineShape = {
   productId: idSchema,
   productName: text(120).min(1),
   productNameBn: text(120).default(""),
@@ -66,42 +68,77 @@ export const saleLineInput = z.object({
   /** Tax on this line, hundredths of a percent (2200 = 22%), and its category name; 0 = none. */
   taxRate: z.number().int().min(0).max(10_000).default(0),
   taxName: text(40).default(""),
+};
+/**
+ * The base units a line takes come from these batches (and the pool), first expiry first (see
+ * src/lib/batches.ts allocateCart). On the device they must add up to qty × factor, at most 20.
+ */
+const allocationsAddUp = (
+  l: { qty: number; factor: number; batches?: Array<{ qty: number }> },
+  ctx: z.RefinementCtx,
+) => {
+  if (l.qty * l.factor > 1_000_000_000_000)
+    ctx.addIssue({ code: "custom", path: ["qty"], message: "invalidNumber" });
+  if (
+    l.batches &&
+    l.batches.reduce((sum, b) => sum + b.qty, 0) !== l.qty * l.factor
+  )
+    ctx.addIssue({
+      code: "custom",
+      path: ["batches"],
+      message: "allocationSum",
+    });
+};
+export const saleLineInput = z
+  .object({ ...saleLineShape, batches: lineAllocationsInput.optional() })
+  .superRefine(allocationsAddUp);
+/**
+ * A line as the server reads it from a pushed sale: its allocations stay lenient (any number, any
+ * sum). A payload that fails to parse is refused, which would erase a real sale on the device; the
+ * server puts what does not add up into the pool and flags the sale instead.
+ */
+export const saleLinePayload = z.object({
+  ...saleLineShape,
+  batches: lineAllocationsPayload.optional(),
 });
 export type SaleLineInput = z.infer<typeof saleLineInput>;
 
-const saleBase = z.object({
-  id: idSchema,
-  customerId: idSchema.nullable().default(null),
-  /** Copied from the customer so the receipt keeps the name even if it is edited later. */
-  customerName: text(120).default(""),
-  lines: z.array(saleLineInput).min(1).max(200),
-  /** Cart-level discount in poisha. */
-  discount: money.default(0),
-  /** Money handed over. The sale keeps it, so the receipt can show what was received and the change. */
-  tendered: money.default(0),
-  /** Paid from the customer's store credit (what they had paid ahead). Needs a customer. */
-  creditUsed: money.default(0),
-  /**
-   * Money handed over beyond the bill that is kept on the customer's account instead of given back
-   * as change: it comes off what they owe, or becomes their advance. Saved as an ordinary payment.
-   */
-  toAccount: money.default(0),
-  /**
-   * Cash rounding added to (+) or taken off (−) the total, so it ends on 0 or 5 cents (euro) or on a
-   * whole taka (a pharmacy, which may round down by up to 99 poisha so it never charges above MRP).
-   * Set by the counter from the shop's rounding (see src/lib/business-type.ts); 0 for shops that do
-   * not round.
-   */
-  rounding: z.number().int().min(-99).max(50).default(0),
-  /** Prices include the tax (true) or it is added on top (false). Only matters when a line has tax. */
-  taxInclusive: z.boolean().default(true),
-  paymentMethod: paymentMethodCodeSchema.default("cash"),
-  notes: text(300).default(""),
-});
+const saleBaseOf = <L extends z.ZodType>(line: L) =>
+  z.object({
+    id: idSchema,
+    customerId: idSchema.nullable().default(null),
+    /** Copied from the customer so the receipt keeps the name even if it is edited later. */
+    customerName: text(120).default(""),
+    lines: z.array(line).min(1).max(200),
+    /** Cart-level discount in poisha. */
+    discount: money.default(0),
+    /** Money handed over. The sale keeps it, so the receipt can show what was received and the change. */
+    tendered: money.default(0),
+    /** Paid from the customer's store credit (what they had paid ahead). Needs a customer. */
+    creditUsed: money.default(0),
+    /**
+     * Money handed over beyond the bill that is kept on the customer's account instead of given back
+     * as change: it comes off what they owe, or becomes their advance. Saved as an ordinary payment.
+     */
+    toAccount: money.default(0),
+    /**
+     * Cash rounding added to (+) or taken off (−) the total, so it ends on 0 or 5 cents (euro) or on a
+     * whole taka (a pharmacy, which may round down by up to 99 poisha so it never charges above MRP).
+     * Set by the counter from the shop's rounding (see src/lib/business-type.ts); 0 for shops that do
+     * not round.
+     */
+    rounding: z.number().int().min(-99).max(50).default(0),
+    /** Prices include the tax (true) or it is added on top (false). Only matters when a line has tax. */
+    taxInclusive: z.boolean().default(true),
+    paymentMethod: paymentMethodCodeSchema.default("cash"),
+    notes: text(300).default(""),
+  });
+const saleInputBase = saleBaseOf(saleLineInput);
+const salePayloadBase = saleBaseOf(saleLinePayload);
 
 /** Whatever is not paid becomes the customer's due, so there must be a customer to owe it. */
 const needsCustomerForDue = (
-  sale: z.infer<typeof saleBase>,
+  sale: z.infer<typeof saleInputBase> | z.infer<typeof salePayloadBase>,
   ctx: z.RefinementCtx,
 ) => {
   const { due, creditUsed } = computeTotals(
@@ -120,9 +157,9 @@ const needsCustomerForDue = (
     });
 };
 
-export const saleCreateInput = saleBase.superRefine(needsCustomerForDue);
+export const saleCreateInput = saleInputBase.superRefine(needsCustomerForDue);
 /** The device adds the invoice number inside the same transaction that numbers it. */
-export const saleCreatePayload = saleBase
+export const saleCreatePayload = salePayloadBase
   .extend({
     invoiceNo: z.string().min(1).max(40),
     /** The buyer's phone at the time of sale (copied from the customer by whoever applies the sale). */
@@ -144,9 +181,14 @@ export const saleVoidPayload = saleVoidInput.extend({
   paymentAmount: money.optional(),
   /**
    * What goes back into stock: the goods not already returned (none, if all of it had come back),
-   * in milli BASE units (a strip line of 10 tablets puts back 10 000).
+   * in milli BASE units (a strip line of 10 tablets puts back 10 000). A line sold from batches
+   * gives one entry per allocation, with the batch it goes back to (null: the pool).
    */
   lines: z.array(
-    z.object({ productId: idSchema, qty: z.number().int().min(1) }),
+    z.object({
+      productId: idSchema,
+      qty: z.number().int().min(1),
+      batchId: z.string().max(200).nullable().optional(),
+    }),
   ),
 });

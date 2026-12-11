@@ -360,3 +360,182 @@ export function planCategories(
   }
   return { idFor, toCreate };
 }
+
+// ---------------------------------------------------------------------------------------------
+// Pharmacy opening stock (plan §7.5): a medicine list pasted from Excel, one row per batch.
+
+/**
+ * The columns of a pasted opening-stock list. Quantities are in the base unit (tablets); the MRP
+ * and the cost are for one strip when the row gives a strip size, else one box, else one tablet.
+ */
+export const OPENING_COLUMNS: ColumnDef[] = [
+  {
+    key: "name",
+    required: true,
+    titles: ["name", "medicine", "product", "নাম", "ওষুধ", "ওষুধের নাম"],
+  },
+  {
+    key: "strip",
+    titles: ["strip", "strip size", "per strip", "পাতা", "পাতায়"],
+  },
+  { key: "box", titles: ["box", "box size", "per box", "বক্স", "বক্সে"] },
+  { key: "batch", titles: ["batch", "batch no", "batch no.", "ব্যাচ"] },
+  {
+    key: "expiry",
+    required: true,
+    titles: ["expiry", "exp", "expiry date", "মেয়াদ"],
+  },
+  { key: "mrp", required: true, titles: ["mrp", "এমআরপি"] },
+  {
+    key: "qty",
+    required: true,
+    titles: ["qty", "quantity", "stock", "tablets", "পরিমাণ", "স্টক"],
+  },
+  { key: "cost", titles: ["cost", "tp", "purchase price", "ক্রয়মূল্য"] },
+];
+
+export type OpeningIssue =
+  | "required"
+  | "invalidNumber"
+  | "positive"
+  | "packBase"
+  | "packMultiple"
+  | "expiry"
+  | "expired"
+  | "packMismatch";
+
+export interface OpeningValue {
+  name: string;
+  /** Tablets in a strip / a box (0: none). */
+  strip: number;
+  box: number;
+  batchNo: string;
+  /** "YYYY-MM-DD"; "9999-12-31" for a row that says it has none. */
+  expiry: string;
+  /** Poisha, printed for `mrpPer` tablets (a strip, else a box, else one). */
+  mrp: number;
+  mrpPer: number;
+  /** Milli tablets. */
+  qty: number;
+  /** Poisha for `mrpPer` tablets; 0 when not given. */
+  cost: number;
+}
+
+/** A checked opening-stock row: its problems by column, and its value when it has none. */
+export interface OpeningRow {
+  issues: Record<string, OpeningIssue>;
+  value?: OpeningValue;
+}
+
+/** What a row says when it has no expiry printed. */
+const NO_EXPIRY_WORDS = new Set([
+  "none",
+  "no",
+  "na",
+  "n/a",
+  "-",
+  "নেই",
+  "মেয়াদ নেই",
+]);
+
+/**
+ * Checks pasted opening-stock rows: the expiry is read like the purchase grid reads it (07/27,
+ * JUL-27...), an expired one is refused, the MRP must be above zero, the pack sizes must make sense
+ * (a box a multiple of the strip) and the quantity is whole tablets.
+ */
+export function checkOpeningRows(
+  rows: string[][],
+  context: {
+    today: string;
+    parseExpiry: (text: string) => string | null;
+  },
+): OpeningRow[] {
+  const cols = OPENING_COLUMNS.map((c) => c.key);
+  return rows.map((cells) => {
+    const get = (key: string) => cell(cells, cols.indexOf(key));
+    const issues: Record<string, OpeningIssue> = {};
+    const name = get("name");
+    if (!name) issues.name = "required";
+
+    const size = (key: "strip" | "box") => {
+      const text = get(key);
+      if (!text) return 0;
+      const n = parseQty(text);
+      if (n === null || n % 1000 !== 0) {
+        issues[key] = "invalidNumber";
+        return 0;
+      }
+      if (n < 2000) {
+        issues[key] = "packBase";
+        return 0;
+      }
+      return n / 1000;
+    };
+    const strip = size("strip");
+    const box = size("box");
+    if (strip && box && (box <= strip || box % strip !== 0))
+      issues.box = "packMultiple";
+
+    const expiryText = get("expiry");
+    let expiry = "";
+    if (!expiryText) issues.expiry = "required";
+    else if (NO_EXPIRY_WORDS.has(expiryText.toLowerCase()))
+      expiry = "9999-12-31";
+    else {
+      const parsed = context.parseExpiry(expiryText);
+      if (!parsed) issues.expiry = "expiry";
+      else if (parsed < context.today) issues.expiry = "expired";
+      else expiry = parsed;
+    }
+
+    const money = (key: "mrp" | "cost", required: boolean) => {
+      const text = get(key);
+      if (!text) {
+        if (required) issues[key] = "required";
+        return 0;
+      }
+      const value = parseMoney(text);
+      if (value === null) issues[key] = "invalidNumber";
+      else if (value <= 0) issues[key] = "positive";
+      return value !== null && value > 0 ? value : 0;
+    };
+    const mrp = money("mrp", true);
+    const cost = money("cost", false);
+
+    const qtyText = get("qty");
+    const qty = qtyText ? parseQty(qtyText) : null;
+    if (!qtyText) issues.qty = "required";
+    else if (qty === null || qty % 1000 !== 0) issues.qty = "invalidNumber";
+    else if (qty <= 0) issues.qty = "positive";
+
+    if (Object.keys(issues).length > 0) return { issues };
+    return {
+      issues,
+      value: {
+        name,
+        strip,
+        box,
+        batchNo: get("batch"),
+        expiry,
+        mrp,
+        mrpPer: strip || box || 1,
+        qty: qty as number,
+        cost,
+      },
+    };
+  });
+}
+
+/** Pasted text → opening-stock rows, dropping a copied header row (at most MAX_SETUP_ROWS). */
+export function openingRowsFromPaste(text: string): string[][] {
+  const rows = parsePastedTable(text);
+  if (
+    rows.length > 0 &&
+    isHeaderRow(
+      rows[0],
+      OPENING_COLUMNS.map((c) => c.titles),
+    )
+  )
+    rows.shift();
+  return rows.slice(0, MAX_SETUP_ROWS);
+}

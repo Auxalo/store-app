@@ -33,6 +33,13 @@ export interface ReturnedLine {
   factor?: number | null;
   /** Milli base units coming back; absent on older returns. */
   qtyBase?: number | null;
+  /**
+   * Which of the sale line's batches each part goes back to (milli base units adding up to the
+   * line's base quantity). Absent on lines without batches and on older returns.
+   */
+  batches?: ReadonlyArray<{ batchId: string | null; qty: number }> | null;
+  /** Put back into stock; absent: the return's own `restock` says (older returns). */
+  restock?: boolean | null;
 }
 
 /**
@@ -317,7 +324,8 @@ export interface EarlierReturn {
 
 /**
  * What earlier returns of a sale already did: the quantity of each line put back into stock (milli
- * base units), and the money taken off the customer's due. Cancelling the sale must reverse only
+ * base units; a line says itself whether it went back, else its return does), and the money taken
+ * off the customer's due. Cancelling the sale must reverse only
  * what is left. `items` (the sale's lines) gives the factor of older returns that do not say.
  */
 export function returnedOf(
@@ -327,8 +335,8 @@ export function returnedOf(
   const restocked = new Map<number, number>();
   let credited = 0;
   for (const r of returns) {
-    if (r.restock !== false)
-      for (const l of r.lines)
+    for (const l of r.lines)
+      if ((l.restock ?? r.restock) !== false)
         restocked.set(
           l.itemIndex,
           (restocked.get(l.itemIndex) ?? 0) +
@@ -337,4 +345,128 @@ export function returnedOf(
     credited += returnSplit(r).credited;
   }
   return { restocked, credited };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Batches: which of a sold line's allocations a return takes back
+
+/** One allocation of a sold line (see src/lib/batches.ts): a batch (or the pool) and its qty. */
+export interface SoldAllocation {
+  batchId: string | null;
+  /** Milli base units. */
+  qty: number;
+  expiry?: string;
+}
+
+/** What came back earlier from one sold line: its base qty and, when it said, from which batches. */
+export interface ReturnedPart {
+  /** Milli base units. */
+  base: number;
+  batches?: ReadonlyArray<{ batchId: string | null; qty: number }> | null;
+}
+
+/**
+ * The order a return takes a line's allocations back in when it does not say: the latest expiry
+ * first (that is what the customer most likely still holds), the pool last.
+ */
+function returnOrder(allocations: readonly SoldAllocation[]): number[] {
+  return allocations
+    .map((_, i) => i)
+    .sort((a, b) => {
+      const ea =
+        allocations[a].batchId === null ? "" : (allocations[a].expiry ?? "");
+      const eb =
+        allocations[b].batchId === null ? "" : (allocations[b].expiry ?? "");
+      if (ea !== eb) return ea > eb ? -1 : 1;
+      return a - b;
+    });
+}
+
+/**
+ * How much of each allocation of a sold line is still with the customer after earlier returns
+ * (milli base units, one number per allocation, in the allocation's order). A return that named
+ * its batches takes from those; one that did not, from the latest expiry first.
+ */
+export function allocationsLeft(
+  allocations: readonly SoldAllocation[],
+  returned: readonly ReturnedPart[],
+): number[] {
+  const left = allocations.map((a) => Math.max(0, a.qty));
+  const order = returnOrder(allocations);
+  const takeInOrder = (qty: number) => {
+    let rest = qty;
+    for (const i of order) {
+      if (rest <= 0) break;
+      const n = Math.min(left[i], rest);
+      left[i] -= n;
+      rest -= n;
+    }
+  };
+  for (const r of returned) {
+    if (!r.batches?.length) {
+      takeInOrder(r.base);
+      continue;
+    }
+    for (const part of r.batches) {
+      let rest = part.qty;
+      allocations.forEach((a, i) => {
+        if (rest <= 0 || a.batchId !== part.batchId) return;
+        const n = Math.min(left[i], rest);
+        left[i] -= n;
+        rest -= n;
+      });
+      if (rest > 0) takeInOrder(rest);
+    }
+  }
+  return left;
+}
+
+/**
+ * Which batches `qtyBase` coming back goes to when the person does not choose: what is still with
+ * the customer, the latest expiry first. Parts of the same batch are added together.
+ */
+export function defaultReturnBatches(
+  allocations: readonly SoldAllocation[],
+  returned: readonly ReturnedPart[],
+  qtyBase: number,
+): Array<{ batchId: string | null; qty: number }> {
+  const left = allocationsLeft(allocations, returned);
+  const parts: Array<{ batchId: string | null; qty: number }> = [];
+  let rest = qtyBase;
+  for (const i of returnOrder(allocations)) {
+    if (rest <= 0) break;
+    const n = Math.min(left[i], rest);
+    if (n <= 0) continue;
+    const same = parts.find((p) => p.batchId === allocations[i].batchId);
+    if (same) same.qty += n;
+    else parts.push({ batchId: allocations[i].batchId, qty: n });
+    rest -= n;
+  }
+  return parts;
+}
+
+/**
+ * What is wrong with the batches new return lines of one sold line name, or null: a batch the line
+ * was not sold from, or more of a batch than is still with the customer. Lines that name no batch
+ * are checked by returnLinesProblem (in base units) only.
+ */
+export function returnBatchesProblem(
+  allocations: readonly SoldAllocation[],
+  returned: readonly ReturnedPart[],
+  lines: readonly ReturnedPart[],
+): "INVALID_BATCH" | "RETURN_TOO_MUCH" | null {
+  const left = allocationsLeft(allocations, returned);
+  const available = new Map<string | null, number>();
+  allocations.forEach((a, i) => {
+    available.set(a.batchId, (available.get(a.batchId) ?? 0) + left[i]);
+  });
+  const asked = new Map<string | null, number>();
+  for (const line of lines)
+    for (const part of line.batches ?? []) {
+      if (!available.has(part.batchId)) return "INVALID_BATCH";
+      asked.set(part.batchId, (asked.get(part.batchId) ?? 0) + part.qty);
+    }
+  for (const [batchId, qty] of asked)
+    if (qty > (available.get(batchId) ?? 0)) return "RETURN_TOO_MUCH";
+  return null;
 }

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BATCH_STATUSES } from "@/lib/batches";
 import { DEFAULT_TIME_ZONE } from "@/lib/constants";
 import { normalizeSearch } from "@/lib/search";
 import { derivedSearchFields, queryTokens } from "@/lib/search-fields";
@@ -34,6 +35,7 @@ export const RESOURCES = [
   "payments",
   "returns",
   "stockMovements",
+  "batches",
 ] as const;
 export type Resource = (typeof RESOURCES)[number];
 
@@ -122,6 +124,19 @@ export const listParamsSchemas = {
     from: day,
     to: day,
     sort: z.enum(["newest", "oldest"]).default("newest"),
+    dir,
+  }),
+  // A product's batches (pharmacy), or every batch expiring in a range (the Expiry screen).
+  batches: z.object({
+    productId: id,
+    /** Expiring on or after / on or before this day ("YYYY-MM-DD"). */
+    expiryFrom: day,
+    expiryTo: day,
+    /** "current": every batch that still stands on its own (not merged into another). */
+    status: z.enum(["current", "all", ...BATCH_STATUSES]).default("current"),
+    /** "in": only batches that hold stock (or owe it: below zero). */
+    stock: z.enum(["all", "in"]).default("all"),
+    sort: z.enum(["expiry", "newest"]).default("expiry"),
     dir,
   }),
 } satisfies Record<Resource, z.ZodType>;
@@ -274,6 +289,22 @@ export function matches<R extends Resource>(
         p.to as string,
       );
     }
+    case "batches": {
+      if (p.productId && doc.productId !== p.productId) return false;
+      if (p.status === "current" && doc.status === "merged") return false;
+      if (
+        p.status !== "current" &&
+        p.status !== "all" &&
+        doc.status !== p.status
+      )
+        return false;
+      if (p.stock === "in" && num(doc.qty) === 0) return false;
+      return inDays(
+        str(doc.expiry),
+        p.expiryFrom as string,
+        p.expiryTo as string,
+      );
+    }
   }
 }
 
@@ -298,6 +329,8 @@ function sortValue(
       return num(doc.due);
     case "amount":
       return num(doc.amount);
+    case "expiry":
+      return str(doc.expiry);
     default:
       // newest / oldest: expenses are by their own date, purchases by theirs, the rest by creation.
       if (resource === "expenses" || resource === "purchases")
@@ -316,6 +349,7 @@ const DEFAULT_DIRECTION: Record<string, "asc" | "desc"> = {
   total: "desc",
   due: "desc",
   amount: "desc",
+  expiry: "asc",
 };
 
 /** The direction a list is really sorted in: its natural one, or the opposite when asked. */

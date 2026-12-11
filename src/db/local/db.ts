@@ -1,6 +1,7 @@
 import Dexie, { type EntityTable } from "dexie";
 import { derivedSearchFields } from "@/lib/search-fields";
 import type {
+  Batch,
   CashDrawerEntry,
   Category,
   Customer,
@@ -45,6 +46,7 @@ export class StoreDB extends Dexie {
   expenses!: EntityTable<Expense, "id">;
   cashDrawer!: EntityTable<CashDrawerEntry, "id">;
   returns!: EntityTable<ReturnDoc, "id">;
+  batches!: EntityTable<Batch, "id">;
   localUsers!: EntityTable<LocalUser, "userId">;
   outbox!: EntityTable<OutboxOp, "seq">;
   syncMeta!: EntityTable<MetaRow, "key">;
@@ -146,6 +148,16 @@ export class StoreDB extends Dexie {
     this.version(7).stores({
       cashDrawer: "id, day, createdAt",
       payments: "id, partyId, partyType, createdAt, voidedAt",
+    });
+
+    // v8: batches (lots with an expiry) and the stock movements that name one. A new table, so
+    // nothing already on the device changes; no re-download (an older app cannot pull a shop that
+    // uses batches at all, see MIN_BATCH_APP_VERSION). Batches are read by product and sorted in
+    // memory (first expiry first): there is deliberately no expiry index.
+    this.version(8).stores({
+      batches: "id, productId, status, syncSeq",
+      stockMovements:
+        "id, productId, createdAt, [productId+createdAt], batchId",
     });
   }
 }

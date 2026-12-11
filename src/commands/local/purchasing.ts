@@ -1,21 +1,55 @@
 import type { StoreDB } from "@/db/local/db";
+import {
+  isPackLine,
+  purchasePriceChanges,
+  purchaseStockIn,
+} from "@/db/local/purchase-effects";
+import { batchesByProducts } from "@/db/local/queries/batches";
+import type { Batch, Product } from "@/db/local/types";
+import {
+  costAtPrice,
+  OLD_STOCK_RECEIVED,
+  poolQty,
+  resolveBatchId,
+} from "@/lib/batches";
+import { NO_EXPIRY } from "@/lib/expiry";
 import { divRound } from "@/lib/money";
+import { mrpOf } from "@/lib/packs";
+import {
+  landedCosts,
+  purchaseLineBase,
+  purchaseReturnValue,
+} from "@/lib/purchase-math";
 import { lineTotal } from "@/lib/qty";
 import {
+  defaultReturnBatches,
   type ReturnedLine,
+  type ReturnedPart,
   refundAmounts,
   resolveSplit,
+  returnBatchesProblem,
   returnedQuantities,
   returnLineBase,
   returnLinesProblem,
   returnSplit,
+  type SoldAllocation,
 } from "@/lib/refund";
 import { qtyByProduct, saleIdOfPayment } from "@/lib/sale-math";
 import { derivedSearchFields } from "@/lib/search-fields";
+import type { StockMovementType } from "@/schemas/product";
 import { purchaseTotals } from "@/schemas/purchase";
 import { returnTotal } from "@/schemas/return";
 import type { CommandInput, CommandPayload } from "../definitions";
 import { AlreadyExistsError, ConflictError, NotFoundError } from "../errors";
+import {
+  addMovements,
+  checkBatchId,
+  costMove,
+  ensureBatch,
+  expectedBatchId,
+  type MovementSpec,
+  oldStockBatchId,
+} from "./batches";
 import type { LocalContext } from "./registry";
 import { nextDocNo } from "./sales";
 
@@ -132,25 +166,111 @@ async function liveProductIds(db: StoreDB, productIds: Iterable<string>) {
 export async function purchaseCreate(
   db: StoreDB,
   ctx: LocalContext,
-  input: CommandInput<"purchase.create">,
+  rawInput: CommandInput<"purchase.create">,
   now: string,
 ): Promise<CommandPayload<"purchase.create">> {
-  if (await db.purchases.get(input.id))
+  if (await db.purchases.get(rawInput.id))
     throw new AlreadyExistsError("purchase");
   const purchaseNo = await nextDocNo(db, ctx.deviceId, now, "P");
-  const totals = purchaseTotals(input.lines, input.discount, input.paid);
+  const totals = purchaseTotals(
+    rawInput.lines,
+    rawInput.discount,
+    rawInput.paid,
+  );
+  // What each line really cost after every discount: what it adds to its batch's cost.
+  const landed = landedCosts(rawInput.lines, rawInput.discount);
   // Paid beyond the total can stay on the supplier's account: never more than that extra.
-  const supplierHere = input.supplierId
-    ? await db.suppliers.get(input.supplierId)
+  const supplierHere = rawInput.supplierId
+    ? await db.suppliers.get(rawInput.supplierId)
     : undefined;
   const toAccount =
     supplierHere && !supplierHere.deletedAt
-      ? Math.min(input.toAccount, Math.max(0, input.paid - totals.paid))
+      ? Math.min(rawInput.toAccount, Math.max(0, rawInput.paid - totals.paid))
       : 0;
-  const live = await liveProductIds(
-    db,
-    input.lines.map((l) => l.productId),
-  );
+  const products = new Map<string, Product>();
+  for (const id of new Set(rawInput.lines.map((l) => l.productId))) {
+    const product = await db.products.get(id);
+    if (product && !product.deletedAt) products.set(id, product);
+  }
+  const live = new Set(products.keys());
+
+  // The batch each line comes into: worked out from its batch no. and expiry for a product that
+  // keeps batches; none for any other product (its stock stays in the pool, as always).
+  const input = {
+    ...rawInput,
+    lines: rawInput.lines.map((line) => {
+      const product = products.get(line.productId);
+      const expiry = line.expiry;
+      if (!product?.trackBatch || expiry === null)
+        return line.batchId === null ? line : { ...line, batchId: null };
+      const identity = { batchNo: line.batchNo, expiry };
+      const batchId =
+        line.batchId ?? expectedBatchId(ctx.storeId, product.id, identity);
+      checkBatchId(ctx.storeId, product.id, { ...identity, batchId });
+      return { ...line, batchId };
+    }),
+  };
+
+  const pools = await poolConversions(db, ctx, input, products);
+  const specs: MovementSpec[] = [];
+  for (const pool of pools) {
+    const product = products.get(pool.productId) as Product;
+    const at = input.lines.findIndex((l) => l.productId === pool.productId);
+    await ensureBatch(
+      db,
+      ctx,
+      product.id,
+      {
+        batchId: pool.batchId,
+        batchNo: "",
+        expiry: NO_EXPIRY,
+        mrp: pool.mrp,
+        mrpPer: pool.mrpPer,
+        receivedAt: OLD_STOCK_RECEIVED,
+      },
+      now,
+    );
+    const common = {
+      productId: product.id,
+      type: "transfer" as const,
+      note: purchaseNo,
+      refType: "purchase",
+      refId: input.id,
+    };
+    specs.push(
+      { ...common, id: `${input.id}:m${at}.0`, qtyDelta: -pool.qty },
+      {
+        ...common,
+        id: `${input.id}:m${at}.1`,
+        qtyDelta: pool.qty,
+        batchId: pool.batchId,
+        // At the product's purchase price, as the server does (none when it has none).
+        costDelta: costAtPrice(product.purchasePrice, pool.qty),
+      },
+    );
+  }
+
+  for (const line of input.lines) {
+    if (line.batchId === null || line.expiry === null) continue;
+    await ensureBatch(
+      db,
+      ctx,
+      line.productId,
+      {
+        batchId: line.batchId,
+        batchNo: line.batchNo,
+        expiry: line.expiry,
+        mfgDate: line.mfgDate,
+        mrp: line.mrp,
+        mrpPer: line.mrpPer,
+        boxBase: line.boxBase,
+        supplierId: input.supplierId,
+        firstPurchaseId: input.id,
+        receivedAt: input.date,
+      },
+      now,
+    );
+  }
 
   await db.purchaseItems.bulkAdd(
     input.lines.map((line, index) => ({
@@ -167,43 +287,63 @@ export async function purchaseCreate(
         0,
         lineTotal(line.unitCost, line.qty) - line.discount,
       ),
+      ...(isPackLine(line)
+        ? {
+            ...(line.factor !== 1 ? { factor: line.factor } : {}),
+            ...(line.freeQty > 0 ? { freeQty: line.freeQty } : {}),
+            ...(line.batchId !== null
+              ? {
+                  batchId: line.batchId,
+                  batchNo: line.batchNo,
+                  expiry: line.expiry,
+                  mfgDate: line.mfgDate,
+                }
+              : {}),
+            ...(line.mrp ? { mrp: line.mrp, mrpPer: line.mrpPer ?? 1 } : {}),
+            ...(line.boxBase ? { boxBase: line.boxBase } : {}),
+            landed: landed[index],
+          }
+        : {}),
       createdAt: now,
     })),
   );
-  await db.stockMovements.bulkAdd(
-    input.lines.flatMap((line, index) =>
+  specs.push(
+    ...input.lines.flatMap((line, index): MovementSpec[] =>
       live.has(line.productId)
         ? [
             {
               id: `${input.id}:m${index}`,
-              storeId: ctx.storeId,
               productId: line.productId,
-              type: "purchase" as const,
-              qtyDelta: line.qty,
+              type: "purchase",
+              // Paid and free, in base units (a box of 30 tablets brings 30).
+              qtyDelta: purchaseLineBase(line),
               note: purchaseNo,
               refType: "purchase",
               refId: input.id,
-              createdAt: now,
-              createdBy: ctx.actorUserId,
-              deviceId: ctx.deviceId,
+              batchId: line.batchId,
+              costDelta: line.batchId !== null ? landed[index] : undefined,
             },
           ]
         : [],
     ),
   );
-  const lastCost = new Map(
-    input.lines
-      .filter((l) => l.unitCost > 0)
-      .map((l) => [l.productId, l.unitCost]),
-  );
-  for (const [productId, qty] of qtyByProduct(input.lines)) {
+  await addMovements(db, ctx, specs, now);
+
+  // The product's purchase price (and printed MRP) become what this purchase says, from its last
+  // line of the product that was paid for.
+  const costs = purchasePriceChanges(input.lines, input.discount);
+  const stockIn = purchaseStockIn(input.lines);
+  for (const [productId, qty] of stockIn) {
     if (!live.has(productId)) continue;
     const product = await db.products.get(productId);
     if (!product) continue;
+    const changes = input.updateCosts ? (costs.get(productId) ?? {}) : {};
     await db.products.update(productId, {
       stock: product.stock + qty,
-      ...(input.updateCosts
-        ? { purchasePrice: lastCost.get(productId) ?? product.purchasePrice }
+      ...changes,
+      // Its stock has been counted now (a quick-added medicine's first purchase).
+      ...(product.stockStatus === "uncounted"
+        ? { stockStatus: "tracked" as const }
         : {}),
       version: product.version + 1,
       updatedAt: now,
@@ -242,6 +382,16 @@ export async function purchaseCreate(
     paymentMethod: input.paymentMethod,
     notes: input.notes,
     itemCount: input.lines.length,
+    ...(pools.length > 0
+      ? {
+          poolToBatch: pools.map(({ productId, batchId, mrp, mrpPer }) => ({
+            productId,
+            batchId,
+            mrp,
+            mrpPer,
+          })),
+        }
+      : {}),
     createdAt: now,
     updatedAt: now,
     createdBy: ctx.actorUserId,
@@ -264,7 +414,80 @@ export async function purchaseCreate(
       },
       now,
     );
-  return { ...input, toAccount, purchaseNo };
+  return {
+    ...input,
+    ...(pools.length > 0
+      ? {
+          poolToBatch: pools.map(({ productId, batchId, mrp, mrpPer }) => ({
+            productId,
+            batchId,
+            mrp,
+            mrpPer,
+          })),
+        }
+      : {}),
+    toAccount,
+    purchaseNo,
+  };
+}
+
+/**
+ * Plan N12: when a purchase raises a product's printed MRP while it still has stock outside any
+ * batch (its pool, bought at the old MRP), that stock becomes a "পুরনো স্টক" (old stock) batch at
+ * the old MRP, so it keeps selling at the price printed on it, first. The purchase says so
+ * (`poolToBatch`); when it does not, it is worked out here. Movements `${id}:m${i}.0` (out of the
+ * pool) and `${id}:m${i}.1` (into the batch), `i` the product's first line.
+ */
+async function poolConversions(
+  db: StoreDB,
+  ctx: LocalContext,
+  input: CommandInput<"purchase.create">,
+  products: Map<string, Product>,
+): Promise<
+  Array<{
+    productId: string;
+    batchId: string;
+    mrp: number;
+    mrpPer: number;
+    qty: number;
+  }>
+> {
+  const asked =
+    input.poolToBatch ??
+    [...products.values()].flatMap((product) => {
+      const old = mrpOf(product);
+      if (!product.trackBatch || !old) return [];
+      const raised = input.lines.some(
+        (l) =>
+          l.productId === product.id &&
+          !!l.mrp &&
+          l.mrp / (l.mrpPer ?? 1) > old.mrp / old.mrpPer,
+      );
+      return raised
+        ? [
+            {
+              productId: product.id,
+              batchId: oldStockBatchId(ctx.storeId, product.id, input.id),
+              mrp: old.mrp,
+              mrpPer: old.mrpPer,
+            },
+          ]
+        : [];
+    });
+  const out = [];
+  for (const entry of asked) {
+    const product = products.get(entry.productId);
+    if (!product?.trackBatch) continue;
+    if (entry.batchId !== oldStockBatchId(ctx.storeId, product.id, input.id))
+      throw new ConflictError("invalidBatch");
+    const own = await db.batches
+      .where("productId")
+      .equals(product.id)
+      .toArray();
+    const qty = poolQty(product, own);
+    if (qty > 0) out.push({ ...entry, qty });
+  }
+  return out;
 }
 
 /** Collecting a due from a customer, or paying a supplier: a payment record plus a ledger entry. */
@@ -484,6 +707,56 @@ const saleReturnBase = (line: {
   qtyBase?: number;
 }) => line.qtyBase ?? line.qty * (line.factor ?? 1);
 
+/**
+ * Which batches each returned line goes back to. A line of a sale taken from batches names them:
+ * as the person chose (checked: batches it was sold from, no more than is still with the customer),
+ * or else what is still with the customer, the latest expiry first. Lines of other sales are left
+ * as they are.
+ */
+async function withReturnBatches<
+  L extends {
+    itemIndex: number;
+    qty: number;
+    factor?: number;
+    qtyBase?: number;
+    batches?: Array<{ batchId: string | null; qty: number }>;
+  },
+>(
+  db: StoreDB,
+  saleId: string,
+  items: ArrayLike<{ factor?: number; batches?: SoldAllocation[] }>,
+  lines: L[],
+): Promise<L[]> {
+  if (!lines.some((l) => items[l.itemIndex]?.batches?.length)) return lines;
+  const earlier = (await db.returns.where("refId").equals(saleId).toArray())
+    .filter((r) => r.kind === "sale" && r.status !== "voided")
+    .flatMap((r) => r.lines);
+  // What came back from each line before (and, as this return's lines are taken, with them).
+  const returned = new Map<number, ReturnedPart[]>();
+  for (const l of earlier) {
+    const factor = items[l.itemIndex]?.factor ?? 1;
+    const list = returned.get(l.itemIndex) ?? [];
+    list.push({ base: returnLineBase(l, factor), batches: l.batches });
+    returned.set(l.itemIndex, list);
+  }
+  return lines.map((line) => {
+    const allocations = items[line.itemIndex]?.batches;
+    if (!allocations?.length) return line;
+    const before = returned.get(line.itemIndex) ?? [];
+    const base = saleReturnBase(line);
+    let batches = line.batches;
+    if (batches) {
+      const problem = returnBatchesProblem(allocations, before, [
+        { base, batches },
+      ]);
+      if (problem === "INVALID_BATCH") throw new ConflictError("invalidBatch");
+      if (problem) throw new Error(problem);
+    } else batches = defaultReturnBatches(allocations, before, base);
+    returned.set(line.itemIndex, [...before, { base, batches }]);
+    return { ...line, batches };
+  });
+}
+
 export async function saleReturnCreate(
   db: StoreDB,
   ctx: LocalContext,
@@ -517,14 +790,15 @@ export async function saleReturnCreate(
     sale.taxInclusive === false,
     sale.rounding ?? 0,
   );
+  const lines = rawInput.lines.map((l, i) => ({
+    ...inBaseUnits(l, items[l.itemIndex]?.factor),
+    amount: amounts[i],
+    // Per one of the unit it came back in (per tablet, when tablets of a strip come back).
+    unitPrice: divRound(amounts[i] * 1000, l.qty),
+  }));
   const input = {
     ...rawInput,
-    lines: rawInput.lines.map((l, i) => ({
-      ...inBaseUnits(l, items[l.itemIndex]?.factor),
-      amount: amounts[i],
-      // Per one of the unit it came back in (per tablet, when tablets of a strip come back).
-      unitPrice: divRound(amounts[i] * 1000, l.qty),
-    })),
+    lines: await withReturnBatches(db, sale.id, items, lines),
   };
 
   const returnNo = await nextDocNo(db, ctx.deviceId, now, "R");
@@ -532,34 +806,59 @@ export async function saleReturnCreate(
   // Part comes off what the customer owes (or stays as their credit), the rest is handed back.
   const split = resolveSplit(total, rawInput, !!sale.customerId);
 
-  if (input.restock) {
+  // Each line goes back on the shelf unless it says not to (a blister opened, damaged): to the
+  // batches it was sold from. A line that is not put back writes no movement.
+  const restocked = input.lines.filter((l) => l.restock ?? input.restock);
+  if (restocked.length > 0) {
     const live = await liveProductIds(
       db,
-      input.lines.map((l) => l.productId),
+      restocked.map((l) => l.productId),
     );
-    await db.stockMovements.bulkAdd(
-      input.lines.flatMap((line, index) =>
-        live.has(line.productId)
-          ? [
-              {
-                id: `${input.id}:m${index}`,
-                storeId: ctx.storeId,
-                productId: line.productId,
-                type: "sale_return" as const,
-                qtyDelta: saleReturnBase(line),
-                note: returnNo,
-                refType: "sale_return",
-                refId: input.id,
-                createdAt: now,
-                createdBy: ctx.actorUserId,
-                deviceId: ctx.deviceId,
-              },
-            ]
-          : [],
-      ),
+    const byId = new Map<string, Batch>();
+    for (const list of (
+      await batchesByProducts(
+        db,
+        restocked.filter((l) => l.batches?.length).map((l) => l.productId),
+      )
+    ).values())
+      for (const b of list) byId.set(b.id, b);
+    await addMovements(
+      db,
+      ctx,
+      input.lines.flatMap((line, index): MovementSpec[] => {
+        if (!(line.restock ?? input.restock) || !live.has(line.productId))
+          return [];
+        const common = {
+          productId: line.productId,
+          type: "sale_return" as const,
+          note: returnNo,
+          refType: "sale_return",
+          refId: input.id,
+        };
+        if (line.batches?.length)
+          return line.batches.map((part, k, all) => ({
+            ...common,
+            id:
+              all.length > 1
+                ? `${input.id}:m${index}.${k}`
+                : `${input.id}:m${index}`,
+            qtyDelta: part.qty,
+            // (A batch merged since: the one that holds its stock now.)
+            batchId:
+              part.batchId === null ? null : resolveBatchId(part.batchId, byId),
+          }));
+        return [
+          {
+            ...common,
+            id: `${input.id}:m${index}`,
+            qtyDelta: saleReturnBase(line),
+          },
+        ];
+      }),
+      now,
     );
     const back = qtyByProduct(
-      input.lines.map((l) => ({
+      restocked.map((l) => ({
         productId: l.productId,
         qty: saleReturnBase(l),
       })),
@@ -612,6 +911,9 @@ export async function saleReturnCreate(
       ...(l.qtyBase !== undefined ? { qtyBase: l.qtyBase } : {}),
       unitAmount: l.unitPrice,
       amount: l.amount,
+      ...(l.batches ? { batches: l.batches } : {}),
+      ...(l.restock !== undefined ? { restock: l.restock } : {}),
+      ...(l.discardReason ? { discardReason: l.discardReason } : {}),
     })),
     total,
     cashBack: split.cashBack,
@@ -637,16 +939,16 @@ export async function saleReturnCreate(
 export async function purchaseReturnCreate(
   db: StoreDB,
   ctx: LocalContext,
-  input: CommandInput<"purchaseReturn.create">,
+  rawInput: CommandInput<"purchaseReturn.create">,
   now: string,
 ): Promise<CommandPayload<"purchaseReturn.create">> {
-  if (await db.returns.get(input.id)) throw new AlreadyExistsError("return");
-  const purchase = await db.purchases.get(input.purchaseId);
+  if (await db.returns.get(rawInput.id)) throw new AlreadyExistsError("return");
+  const purchase = await db.purchases.get(rawInput.purchaseId);
   if (!purchase || purchase.status === "voided")
     throw new NotFoundError("purchase");
   if (
-    input.cashBack === undefined &&
-    input.settlement === "credit" &&
+    rawInput.cashBack === undefined &&
+    rawInput.settlement === "credit" &&
     !purchase.supplierId
   )
     throw new Error("NO_SUPPLIER");
@@ -654,11 +956,63 @@ export async function purchaseReturnCreate(
   const items = (
     await db.purchaseItems.where("purchaseId").equals(purchase.id).toArray()
   ).sort((a, b) => Number(a.id.split(":i")[1]) - Number(b.id.split(":i")[1]));
-  checkReturnLines(
-    items,
-    await alreadyReturned(db, "purchase", purchase.id),
-    input.lines,
+  // Counted in base units, free goods included: a box of the "10 + 1" can go back.
+  const bought = items.map((i) => ({
+    productId: i.productId,
+    qty: i.qty + (i.freeQty ?? 0),
+    factor: i.factor,
+  }));
+  const returnedBefore = await alreadyReturned(
+    db,
+    "purchase",
+    purchase.id,
+    bought,
   );
+  checkReturnLines(bought, returnedBefore, rawInput.lines);
+
+  // A line of a pack, free goods or a batch: it leaves its batch in base units, worth its share of
+  // what the line really cost (see purchaseReturnValue). A plain line is kept as it always was.
+  const takenNow = new Map<number, number>();
+  const input = {
+    ...rawInput,
+    lines: rawInput.lines.map((line) => {
+      const item = items[line.itemIndex];
+      const factor = line.factor ?? item.factor;
+      if (
+        factor === undefined &&
+        line.qtyBase === undefined &&
+        item.landed === undefined &&
+        !item.batchId
+      )
+        return line;
+      const qtyBase = line.qtyBase ?? line.qty * (factor ?? 1);
+      const before =
+        (returnedBefore.get(line.itemIndex) ?? 0) +
+        (takenNow.get(line.itemIndex) ?? 0);
+      takenNow.set(
+        line.itemIndex,
+        (takenNow.get(line.itemIndex) ?? 0) + qtyBase,
+      );
+      const amount =
+        item.landed !== undefined
+          ? purchaseReturnValue(
+              item.landed,
+              purchaseLineBase(item),
+              before,
+              qtyBase,
+            )
+          : undefined;
+      return {
+        ...line,
+        factor: factor ?? 1,
+        qtyBase,
+        batchId: item.batchId ?? null,
+        ...(amount !== undefined
+          ? { amount, unitCost: divRound(amount * 1000, line.qty) }
+          : {}),
+      };
+    }),
+  };
 
   const returnNo = await nextDocNo(db, ctx.deviceId, now, "PR");
   const total = returnTotal(input.lines);
@@ -667,28 +1021,49 @@ export async function purchaseReturnCreate(
     db,
     input.lines.map((l) => l.productId),
   );
+  const products = new Map<string, Product>();
+  for (const id of live) {
+    const product = await db.products.get(id);
+    if (product) products.set(id, product);
+  }
 
-  await db.stockMovements.bulkAdd(
-    input.lines.flatMap((line, index) =>
-      live.has(line.productId)
-        ? [
-            {
-              id: `${input.id}:m${index}`,
-              storeId: ctx.storeId,
-              productId: line.productId,
-              type: "purchase_return" as const,
-              qtyDelta: -line.qty,
-              note: returnNo,
-              refType: "purchase_return",
-              refId: input.id,
-              createdAt: now,
-              createdBy: ctx.actorUserId,
-              deviceId: ctx.deviceId,
-            },
-          ]
-        : [],
-    ),
-  );
+  // Out of its batch (a batch merged since: the one that holds it now), taking the value it goes
+  // back at (its share of the line's landed cost) out of the batch's cost.
+  const byId = new Map<string, Batch>();
+  for (const list of (
+    await batchesByProducts(
+      db,
+      input.lines.filter((l) => l.batchId).map((l) => l.productId),
+    )
+  ).values())
+    for (const b of list) byId.set(b.id, b);
+  const specs: MovementSpec[] = [];
+  for (const [index, line] of input.lines.entries()) {
+    const product = products.get(line.productId);
+    if (!product) continue;
+    const qtyBase = line.qtyBase ?? line.qty;
+    const batch = line.batchId
+      ? byId.get(resolveBatchId(line.batchId, byId))
+      : undefined;
+    specs.push({
+      id: `${input.id}:m${index}`,
+      productId: line.productId,
+      type: "purchase_return",
+      qtyDelta: -qtyBase,
+      note: returnNo,
+      refType: "purchase_return",
+      refId: input.id,
+      batchId: batch?.id ?? null,
+      // (Its value leaves the batch with it, like on the server; a line without one: the
+      // batch's average.)
+      costDelta: batch
+        ? "amount" in line && typeof line.amount === "number"
+          ? -line.amount
+          : costMove(batch, product.purchasePrice, -qtyBase)
+        : undefined,
+    });
+  }
+  await addMovements(db, ctx, specs, now);
   for (const [productId, qty] of qtyByProduct(input.lines)) {
     if (!live.has(productId)) continue;
     const product = await db.products.get(productId);
@@ -732,6 +1107,10 @@ export async function purchaseReturnCreate(
       productNameBn: l.productNameBn,
       unit: l.unit,
       qty: l.qty,
+      ...(l.factor !== undefined ? { factor: l.factor } : {}),
+      ...(l.qtyBase !== undefined ? { qtyBase: l.qtyBase } : {}),
+      ...(l.batchId ? { batchId: l.batchId } : {}),
+      ...(l.amount !== undefined ? { amount: l.amount } : {}),
       unitAmount: l.unitCost,
     })),
     total,
@@ -772,7 +1151,12 @@ async function liveIds(db: StoreDB, ids: string[]) {
   return live;
 }
 
-/** Reverses movements (each `<id>:m<n>` gets a `<id>:vm<n>`) and moves stock back. */
+/**
+ * Reverses movements (each `<id>:m<n>` gets a `<id>:vm<n>`) and moves stock back: into the same
+ * batch (a batch merged since: the one that holds its stock now), with the cost it had moved.
+ * Returns what was reversed per product (and per batch, for movements that named one): the stock
+ * each had moved (signed) and its cost, which a cancellation's payload carries.
+ */
 async function reverseMovements(
   db: StoreDB,
   ctx: LocalContext,
@@ -782,6 +1166,8 @@ async function reverseMovements(
     productId: string;
     type: string;
     qtyDelta: number;
+    batchId?: string | null;
+    costDelta?: number;
   }>,
   refType: string,
   note: string,
@@ -792,21 +1178,26 @@ async function reverseMovements(
     made.map((m) => m.productId),
   );
   const undo = made.filter((m) => live.has(m.productId));
-  await db.stockMovements.bulkAdd(
-    undo.map((m) => ({
-      id: `${id}:v${m.id.slice(id.length + 1)}`,
-      storeId: ctx.storeId,
-      productId: m.productId,
-      type: m.type as never,
-      qtyDelta: -m.qtyDelta,
-      note,
-      refType,
-      refId: id,
-      createdAt: now,
-      createdBy: ctx.actorUserId,
-      deviceId: ctx.deviceId,
-    })),
-  );
+  const byId = new Map<string, Batch>();
+  for (const list of (
+    await batchesByProducts(
+      db,
+      undo.filter((m) => m.batchId).map((m) => m.productId),
+    )
+  ).values())
+    for (const b of list) byId.set(b.id, b);
+  const specs: MovementSpec[] = undo.map((m) => ({
+    id: `${id}:v${m.id.slice(id.length + 1)}`,
+    productId: m.productId,
+    type: m.type as StockMovementType,
+    qtyDelta: -m.qtyDelta,
+    note,
+    refType,
+    refId: id,
+    batchId: m.batchId ? resolveBatchId(m.batchId, byId) : null,
+    costDelta: m.costDelta !== undefined ? -m.costDelta : undefined,
+  }));
+  await addMovements(db, ctx, specs, now);
   const deltas = new Map<string, number>();
   for (const m of undo)
     deltas.set(m.productId, (deltas.get(m.productId) ?? 0) - m.qtyDelta);
@@ -819,10 +1210,24 @@ async function reverseMovements(
         updatedAt: now,
       });
   }
-  return [...deltas].map(([productId, delta]) => ({
-    productId,
-    qty: -delta,
-  }));
+  // Per product, and per batch where a movement named one (a grocery return: one per product).
+  const entries = new Map<
+    string,
+    { productId: string; qty: number; batchId?: string; costDelta?: number }
+  >();
+  for (const m of undo) {
+    const key = `${m.productId}|${m.batchId ?? ""}`;
+    const entry = entries.get(key) ?? {
+      productId: m.productId,
+      qty: 0,
+      ...(m.batchId ? { batchId: m.batchId } : {}),
+    };
+    entry.qty += m.qtyDelta;
+    if (m.batchId && m.costDelta !== undefined)
+      entry.costDelta = (entry.costDelta ?? 0) + m.costDelta;
+    entries.set(key, entry);
+  }
+  return [...entries.values()];
 }
 
 /**
@@ -903,11 +1308,12 @@ export async function purchaseVoid(
     .toArray();
   if (returns.length > 0) throw new ConflictError("HAS_RETURNS");
 
+  // (Its pool turned into an old-stock batch stays so: that stock was on the shelf before.)
   const stock = await reverseMovements(
     db,
     ctx,
     purchase.id,
-    await ownMovements(db, purchase.id),
+    (await ownMovements(db, purchase.id)).filter((m) => m.type !== "transfer"),
     "purchase_void",
     purchase.purchaseNo,
     now,
@@ -947,6 +1353,6 @@ export async function purchaseVoid(
     supplierId: purchase.supplierId,
     due: purchase.due,
     paymentAmount,
-    lines: stock.map((s) => ({ productId: s.productId, qty: s.qty })),
+    lines: stock.filter((s) => s.qty > 0),
   };
 }

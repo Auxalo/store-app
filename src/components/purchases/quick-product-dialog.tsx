@@ -36,12 +36,15 @@ export function QuickProductDialog({
   onOpenChange,
   initial,
   onCreated,
+  medicine = false,
 }: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   /** What was typed in the search box, to start the name (or barcode) from. */
   initial: string;
   onCreated: (product: Product) => void;
+  /** A pharmacy's new medicine: counted in tablets and kept in batches with an expiry. */
+  medicine?: boolean;
 }) {
   const t = useTranslations("purchases");
   const tc = useTranslations("common");
@@ -71,12 +74,12 @@ export function QuickProductDialog({
     const typed = initial.trim();
     setName(looksLikeCode(typed) ? "" : typed);
     setBarcode(looksLikeCode(typed) ? typed : "");
-    setUnit("pcs");
+    setUnit(medicine ? "tab" : "pcs");
     setCost(null);
     setPrice(null);
     setTried(false);
     setCodeTaken(false);
-  }, [open, initial]);
+  }, [open, initial, medicine]);
 
   const nameMissing = name.trim() === "";
   const pricesMissing = !(
@@ -104,6 +107,7 @@ export function QuickProductDialog({
       lowStockThreshold: 0,
       description: "",
       isActive: true,
+      ...(medicine ? { trackBatch: true } : {}),
     };
     try {
       await run("product.create", {

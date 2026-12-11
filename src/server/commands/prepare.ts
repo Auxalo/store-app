@@ -1,11 +1,21 @@
+import { can } from "@/auth/permissions";
 import type { CommandInput, CommandType } from "@/commands/definitions";
+import {
+  allocateCart,
+  type BatchProduct,
+  type BatchRow,
+  type LineAllocation,
+} from "@/lib/batches";
 import { onlineNumber, onlineSku, yearMonth } from "@/lib/doc-number";
+import { todayYmd } from "@/lib/expiry";
 import { stockQty } from "@/lib/packs";
 import { methodSettingKey } from "@/lib/payment-methods";
+import { purchaseLineBase } from "@/lib/purchase-math";
 import { saleRecordIds } from "@/lib/sale-math";
 import { unitSettingKey } from "@/lib/units";
 import { storeTimeZone } from "../data/service";
 import { PrepareRejection } from "../sync/push";
+import { batchesOfProducts } from "./batches";
 import { serverLinePrices } from "./sales";
 import type { ServerCtx } from "./types";
 
@@ -74,6 +84,12 @@ type Lines = Array<{
   /** A sale return may name the level it comes back in (4 tablets of a strip line). */
   unit?: string;
   factor?: number;
+  /** A purchase return may say its base quantity (a box line sending back a strip). */
+  qtyBase?: number;
+  /** A sale return: the batches it comes back to, and whether it goes back on the shelf. */
+  batches?: Array<{ batchId: string | null; qty: number }>;
+  restock?: boolean;
+  discardReason?: string;
 }>;
 interface StoredItem {
   productId: string;
@@ -84,6 +100,8 @@ interface StoredItem {
   unitCost?: number;
   qty: number;
   factor?: number;
+  /** A sale line taken from batches. */
+  batches?: Array<{ batchId: string | null; qty: number }>;
 }
 
 /** Rebuilds a return's lines from the original document, so the refund is what was really paid. */
@@ -105,8 +123,14 @@ function rebuildLines(
       qty: line.qty,
       [amountField]: item[amountField] ?? 0,
     };
+    // A purchase line goes back in its own level (its base quantity worked out by the handler).
+    if (amountField !== "unitPrice")
+      return {
+        ...base,
+        ...(line.factor !== undefined ? { factor: line.factor } : {}),
+        ...(line.qtyBase !== undefined ? { qtyBase: line.qtyBase } : {}),
+      };
     // A sale line can come back in any level of the product; without one it is the sold line's.
-    if (amountField !== "unitPrice") return base;
     const named = line.factor !== undefined && !!line.unit;
     const factor = named ? (line.factor as number) : (item.factor ?? 1);
     return {
@@ -114,6 +138,11 @@ function rebuildLines(
       unit: named ? (line.unit as string) : item.unit,
       factor,
       qtyBase: line.qty * factor,
+      // Which batches it comes back to (checked by the handler against the sale) and whether it
+      // goes back on the shelf.
+      ...(line.batches?.length ? { batches: line.batches } : {}),
+      ...(line.restock !== undefined ? { restock: line.restock } : {}),
+      ...(line.discardReason ? { discardReason: line.discardReason } : {}),
     };
   });
 }
@@ -145,6 +174,101 @@ async function ensureUniqueCodes(
         field === "sku" ? "DUPLICATE_SKU" : "DUPLICATE_BARCODE",
       );
   }
+}
+
+/** Why the counter may not sell a line (nothing has left the shop yet: online is refused). */
+const BLOCKED: Record<NonNullable<LineAllocation["blocked"]>, string> = {
+  onlyExpired: "EXPIRED_ONLY",
+  pinnedExpired: "BATCH_EXPIRED",
+  pinnedUnavailable: "BATCH_UNAVAILABLE",
+};
+
+/**
+ * Online sales of products kept in batches (plan §6.6.6): the batches are read inside the
+ * transaction (and kept for the handler), and every line is allocated with the same function the
+ * device uses. An expired-only line, an expired or unavailable pinned batch, and stock not entered
+ * yet without a manager are refused. A line priced lower than the browser showed is simply
+ * cheaper; one that would cost more is refused (PRICE_CHANGED) so the person sees the new price
+ * first. A line pins a batch by sending it as its only allocation and its price reference.
+ */
+async function allocateOnline(
+  ctx: ServerCtx,
+  input: CommandInput<"sale.create">["lines"],
+  priced: Array<
+    Record<string, unknown> & { listPrice: number; unitPrice: number }
+  >,
+  products: Doc[],
+) {
+  const tracked = products.filter(
+    (p) => p.trackBatch === true && p.deletedAt == null,
+  );
+  if (tracked.length === 0) return priced;
+  const stored = await batchesOfProducts(
+    ctx,
+    tracked.map((p) => p._id),
+  );
+  ctx.scratch?.set("batches", new Map(stored.map((b) => [b._id, b])));
+  const batchesByProduct = new Map<string, BatchRow[]>();
+  for (const b of stored)
+    batchesByProduct.set(b.productId, [
+      ...(batchesByProduct.get(b.productId) ?? []),
+      { ...b, id: b._id } as unknown as BatchRow,
+    ]);
+  const productsById = new Map<string, BatchProduct>(
+    tracked.map((p) => [
+      p._id,
+      {
+        id: p._id,
+        stock: Number(p.stock ?? 0),
+        unit: String(p.unit ?? "pcs") as BatchProduct["unit"],
+        packs: (p.packs as BatchProduct["packs"]) ?? null,
+        sellingPrice: Number(p.sellingPrice ?? 0),
+        mrp: p.mrp as number | null | undefined,
+        mrpPer: p.mrpPer as number | null | undefined,
+        trackBatch: true,
+        stockStatus: p.stockStatus as BatchProduct["stockStatus"],
+      },
+    ]),
+  );
+  const pinOf = (line: (typeof input)[number]) => {
+    const only = line.batches?.length === 1 ? line.batches[0].batchId : null;
+    return only && only === line.priceRef?.batchId ? only : null;
+  };
+  const allocations = allocateCart(
+    input.map((l) => ({
+      productId: l.productId,
+      qty: l.qty,
+      factor: l.factor,
+      pinnedBatchId: pinOf(l),
+    })),
+    {
+      productsById,
+      batchesByProduct,
+      today: todayYmd(
+        await storeTimeZone(ctx.db, ctx.storeId),
+        Date.parse(ctx.opCreatedAt),
+      ),
+      roleCanOverdraw: can(ctx.role, "stock.adjust"),
+    },
+  );
+  return priced.map((line, i) => {
+    const a = allocations[i];
+    if (!a) return line;
+    if (a.blocked) throw new PrepareRejection(BLOCKED[a.blocked]);
+    if (a.needsManager) throw new PrepareRejection("NEEDS_MANAGER");
+    const sent = input[i];
+    const overridden = sent.unitPrice !== sent.listPrice;
+    // The price never goes up without the person seeing it.
+    if (!overridden && a.unitPrice > sent.unitPrice)
+      throw new PrepareRejection("PRICE_CHANGED");
+    return {
+      ...line,
+      batches: a.batches,
+      ...(a.priceRef ? { priceRef: a.priceRef } : {}),
+      listPrice: a.unitPrice,
+      unitPrice: overridden ? sent.unitPrice : a.unitPrice,
+    };
+  });
 }
 
 export const preparePayload: {
@@ -179,6 +303,10 @@ export const preparePayload: {
   },
   "product.delete": withBase,
   "stock.adjust": passthrough,
+  "stock.opening": passthrough,
+  "batch.update": withBase,
+  "batch.transfer": passthrough,
+  "batch.merge": passthrough,
 
   "customer.create": passthrough,
   "customer.update": withBase,
@@ -204,12 +332,14 @@ export const preparePayload: {
     );
     // What an item costs and is listed at comes from the shop's records, not from the browser
     // (per line unit, by the same rule as saleCreate).
-    const lines = input.lines.map((line) => {
+    const priced = input.lines.map((line) => {
       const product = products.get(line.productId);
       return product
         ? { ...line, ...serverLinePrices(product, line, ctx.opCreatedAt) }
         : line;
     });
+    // Medicines kept in batches are taken from them here, first expiry first, as the device would.
+    const lines = await allocateOnline(ctx, input.lines, priced, found);
     const customer = input.customerId
       ? await find(ctx, "customers", input.customerId)
       : null;
@@ -240,8 +370,17 @@ export const preparePayload: {
       due: Number(sale.due ?? 0) + Number(sale.creditUsed ?? 0),
       paymentAmount:
         linked && linked.status !== "voided" ? Number(linked.amount ?? 0) : 0,
-      // In base units (a strip line puts its tablets back).
-      lines: items.map((i) => ({ productId: i.productId, qty: stockQty(i) })),
+      // In base units (a strip line puts its tablets back); a line taken from batches goes back to
+      // each of them.
+      lines: items.flatMap((i) =>
+        i.batches?.length
+          ? i.batches.map((b) => ({
+              productId: i.productId,
+              qty: b.qty,
+              batchId: b.batchId,
+            }))
+          : [{ productId: i.productId, qty: stockQty(i) }],
+      ),
     };
   },
 
@@ -264,13 +403,16 @@ export const preparePayload: {
     const ret = await find(ctx, "returns", input.id);
     if (!ret) throw new PrepareRejection("NOT_FOUND");
     const kind = ret.kind as "sale" | "purchase";
-    const lines = (
+    const stored =
       (ret.lines as Array<{
         productId: string;
         qty: number;
         qtyBase?: number;
-      }>) ?? []
-    ).map((l) => ({ productId: l.productId, qty: l.qtyBase ?? l.qty }));
+        batches?: Array<{ batchId: string | null; qty: number }>;
+        batchId?: string | null;
+        amount?: number;
+        restock?: boolean;
+      }>) ?? [];
     const credited =
       typeof ret.credited === "number"
         ? ret.credited
@@ -282,13 +424,33 @@ export const preparePayload: {
       kind,
       partyId: (ret.partyId as string | null) ?? null,
       credited,
-      // What the return did to stock, which the cancellation undoes.
+      // What the return did to stock (per batch, with the cost a purchase return took out of it),
+      // which the cancellation undoes.
       stock:
         kind === "purchase"
-          ? lines.map((l) => ({ productId: l.productId, qty: -l.qty }))
-          : ret.restock === false
-            ? []
-            : lines.map((l) => ({ productId: l.productId, qty: l.qty })),
+          ? stored.map((l) => ({
+              productId: l.productId,
+              qty: -(l.qtyBase ?? l.qty),
+              ...(l.batchId
+                ? {
+                    batchId: l.batchId,
+                    ...(typeof l.amount === "number"
+                      ? { costDelta: -l.amount }
+                      : {}),
+                  }
+                : {}),
+            }))
+          : stored
+              .filter((l) => (l.restock ?? ret.restock) !== false)
+              .flatMap((l) =>
+                l.batches?.length
+                  ? l.batches.map((b) => ({
+                      productId: l.productId,
+                      qty: b.qty,
+                      batchId: b.batchId,
+                    }))
+                  : [{ productId: l.productId, qty: l.qtyBase ?? l.qty }],
+              ),
     };
   },
   "purchase.void": async (ctx, input) => {
@@ -296,14 +458,32 @@ export const preparePayload: {
     if (!purchase) throw new PrepareRejection("NOT_FOUND");
     const linked = await find(ctx, "payments", `${input.purchaseId}:p`);
     const items =
-      (purchase.items as Array<{ productId: string; qty: number }>) ?? [];
+      (purchase.items as Array<{
+        productId: string;
+        qty: number;
+        factor?: number;
+        freeQty?: number;
+        batchId?: string | null;
+        landed?: number;
+      }>) ?? [];
     return {
       ...input,
       supplierId: (purchase.supplierId as string | null) ?? null,
       due: Number(purchase.due ?? 0),
       paymentAmount:
         linked && linked.status !== "voided" ? Number(linked.amount ?? 0) : 0,
-      lines: items.map((i) => ({ productId: i.productId, qty: i.qty })),
+      // What leaves stock: paid and free units in base units, from the line's batch with the cost
+      // it brought in.
+      lines: items.map((i) => ({
+        productId: i.productId,
+        qty: purchaseLineBase(i),
+        ...(i.batchId
+          ? {
+              batchId: i.batchId,
+              ...(typeof i.landed === "number" ? { costDelta: i.landed } : {}),
+            }
+          : {}),
+      })),
     };
   },
 

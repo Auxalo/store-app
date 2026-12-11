@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { APP_VERSION } from "@/lib/app-version";
 import { createFetchTransport, type TransportError } from "../transport";
 
 const answer = (status: number, body: unknown = {}) =>
@@ -82,6 +83,9 @@ describe("how the device understands the server's answers", () => {
     await transport.pull(42, 100);
     expect(seen[0]).toMatchObject({ url: "/api/sync/push", method: "POST" });
     expect(JSON.parse(String(seen[0].body)).deviceId).toBe("d");
-    expect(seen[1].url).toBe("/api/sync/pull?cursor=42&limit=100");
+    // The app's version goes along, so a shop that keeps batches can turn away an older app.
+    expect(seen[1].url).toBe(
+      `/api/sync/pull?cursor=42&limit=100&v=${encodeURIComponent(APP_VERSION)}`,
+    );
   });
 });

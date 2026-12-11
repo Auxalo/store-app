@@ -16,6 +16,7 @@ import {
 import { Textarea } from "@/components/ui/textarea";
 import type { Sale, SaleItem } from "@/db/local/types";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
+import { usePharmacyReceipt } from "@/hooks/use-pharmacy";
 import { useSetting } from "@/hooks/use-setting";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
@@ -71,12 +72,15 @@ export function ShareReceiptButton({
   const footer = useSetting<string>("receipt.footer", "").value;
   const direct = useSetting<boolean>(WHATSAPP_DIRECT_KEY, true).value !== false;
   const [open, setOpen] = useState(false);
+  // A pharmacy's licence and pharmacist, and the batch of each line (a message has room for it).
+  const pharmacy = usePharmacyReceipt("80mm");
 
   const text = () => {
     const lines: string[] = [];
     lines.push(profile.name || storeName);
     if (profile.address) lines.push(profile.address);
     if (profile.phone) lines.push(profile.phone);
+    lines.push(...pharmacy.header(sale));
     lines.push(
       "",
       `${t("invoice")}: ${sale.invoiceNo}`,
@@ -85,10 +89,13 @@ export function ShareReceiptButton({
     if (sale.customerName) lines.push(`${t("customer")}: ${sale.customerName}`);
     lines.push(`${t("itemCount")}: ${f.integer(itemCount(items))}`);
     lines.push("--------------------");
-    for (const item of items)
+    for (const item of items) {
       lines.push(
         `${item.productName}  ${receiptLineDetail(item, tu, f)} = ${f.money(item.lineTotal, "always")}`,
       );
+      const batch = pharmacy.batchLine(item);
+      if (batch) lines.push(`  ${batch}`);
+    }
     lines.push("--------------------");
     if (sale.discount > 0)
       lines.push(`${t("discount")}: − ${f.money(sale.discount, "always")}`);

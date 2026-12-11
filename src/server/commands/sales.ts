@@ -1,13 +1,26 @@
 import { can } from "@/auth/permissions";
 import type { CommandPayload } from "@/commands/definitions";
 import {
+  type AllocationPart,
+  allocationsUnitCost,
+  allocCost,
+  avgCost,
+  batchIdentity,
+  batchIdFor,
+  levelBase,
+  resolveBatchId,
+} from "@/lib/batches";
+import { isExpired } from "@/lib/expiry";
+import {
   aboveMrp,
   costFor,
   levelOfFactor,
+  levelPrice,
   listPriceFor,
   mrpOf,
   type PackLevel,
   type PriceRef,
+  priceCeiling,
   saleListPrice,
   stockQty,
 } from "@/lib/packs";
@@ -22,6 +35,14 @@ import { derivedSearchFields } from "@/lib/search-fields";
 import type { WireChange } from "@/schemas/sync";
 import { writeAudit } from "../audit";
 import { allocSeq } from "../sync/txn";
+import {
+  BatchWriter,
+  comparePerBase,
+  loadBatches,
+  purchasePriceOf,
+  type StoredBatch,
+  storeDay,
+} from "./batches";
 import type { StoredDoc } from "./master-data";
 import { toWire } from "./master-data";
 import type { StoredMovement } from "./products";
@@ -40,6 +61,8 @@ interface StoredSaleItem {
   factor?: number;
   /** The MRP the line was priced from (pharmacy). */
   priceRef?: PriceRef;
+  /** The batches (and pool) its base units came from (pharmacy); absent on every grocery line. */
+  batches?: AllocationPart[];
   /** Prices and cost per 1 of `unit`. */
   listPrice: number;
   unitPrice: number;
@@ -85,6 +108,8 @@ interface StoredSale {
   voidedAt?: string | null;
   voidReason?: string;
   voidedBy?: string | null;
+  /** What the server noticed when it arrived (expiredBatch, staleMrp, ...): never a refusal. */
+  flags?: string[];
   syncSeq: number;
 }
 
@@ -260,6 +285,225 @@ async function liveCustomer(ctx: ServerCtx, id: string | null) {
     );
 }
 
+const YMD = /^\d{4}-\d{2}-\d{2}$/;
+
+/** What a sold line's batch parts say about each batch, for the receipt and for returns. */
+function describedPart(
+  part: { batchId: string | null; qty: number },
+  batch: StoredBatch | undefined,
+): AllocationPart {
+  if (!part.batchId || !batch) return { batchId: null, qty: part.qty };
+  return {
+    batchId: part.batchId,
+    qty: part.qty,
+    batchNo: batch.batchNo,
+    expiry: batch.expiry,
+    ...(typeof batch.mrp === "number" && batch.mrp > 0
+      ? { mrp: batch.mrp, mrpPer: batch.mrpPer ?? 1 }
+      : {}),
+  };
+}
+
+/** The batch side of a pushed sale: where each line's base units come from, as the server takes it. */
+interface SaleBatches {
+  writer: BatchWriter;
+  /** Per line index: its parts (adding up to exactly qty × factor). */
+  parts: Map<number, AllocationPart[]>;
+  /** Lines charged above their batch's list price, flagged instead of refused (N10). */
+  flaggedAbove: Set<number>;
+  /** Lines priced from a batch (their list price is that batch's level price). */
+  batchPriced: Set<number>;
+  flags: Set<string>;
+  audits: Array<Parameters<typeof writeAudit>[1]>;
+}
+
+/**
+ * Takes a pushed sale's batch allocations as the device made them (the goods have left: nothing
+ * here refuses). One read for every batch named. A batch the server has not heard of yet becomes a
+ * stub when its id is this shop's for what the allocation says; any other unknown id, or a batch of
+ * another product, goes to the pool (audited). Allocations that do not add up to the line are put
+ * right through the pool and the sale is flagged. Lines are then priced from their batch (N5/N10)
+ * and costed at each batch's average.
+ */
+async function takeSaleBatches(
+  ctx: ServerCtx,
+  sale: { id: string },
+  lines: Array<{
+    productId: string;
+    qty: number;
+    factor?: number;
+    unitPrice: number;
+    listPrice: number;
+    unitCost: number;
+    priceRef?: PriceRef | null;
+    batches?: Array<{
+      batchId: string | null;
+      qty: number;
+      batchNo?: string;
+      expiry?: string;
+      mrp?: number;
+      mrpPer?: number;
+    }>;
+  }>,
+  products: Map<string, StoredDoc>,
+): Promise<SaleBatches | null> {
+  const batched = lines
+    .map((l, i) => ({ l, i }))
+    .filter(({ l }) => !!l.batches?.length && products.has(l.productId));
+  if (batched.length === 0) return null;
+
+  const named = new Set<string>();
+  for (const { l } of batched) {
+    for (const a of l.batches ?? []) if (a.batchId) named.add(a.batchId);
+    if (l.priceRef?.batchId) named.add(l.priceRef.batchId);
+  }
+  const known = await loadBatches(ctx, named);
+  // A batch merged into one this sale did not name (rare): read those too.
+  const targets = [...known.values()]
+    .map((b) => b.mergedInto)
+    .filter((id): id is string => !!id && !known.has(id));
+  if (targets.length > 0)
+    for (const [id, b] of await loadBatches(ctx, targets)) known.set(id, b);
+
+  const writer = new BatchWriter(ctx, known);
+  const result: SaleBatches = {
+    writer,
+    parts: new Map(),
+    flaggedAbove: new Set(),
+    batchPriced: new Set(),
+    flags: new Set(),
+    audits: [],
+  };
+  const saleDay = await storeDay(ctx);
+  if (ctx.clockSkew) result.flags.add("clockSkew");
+  const toPool = (
+    productId: string,
+    batchId: string,
+    why: "otherProduct" | "unknown",
+  ) =>
+    result.audits.push({
+      action: "sale.batchToPool",
+      entity: "sale",
+      entityId: sale.id,
+      newValue: { productId, batchId, why },
+    });
+
+  for (const { l, i } of batched) {
+    const product = products.get(l.productId) as StoredDoc;
+    const need = stockQty(l);
+    const parts: Array<{ batchId: string | null; qty: number }> = [];
+    for (const a of l.batches ?? []) {
+      if (!(a.qty > 0)) continue;
+      let id: string | null = a.batchId
+        ? resolveBatchId(a.batchId, known)
+        : null;
+      if (id) {
+        const batch = writer.get(id);
+        if (batch && batch.productId !== l.productId) {
+          toPool(l.productId, id, "otherProduct");
+          id = null;
+        } else if (!batch) {
+          const expiry = a.expiry && YMD.test(a.expiry) ? a.expiry : null;
+          const key = expiry
+            ? batchIdentity({ batchNo: a.batchNo ?? "", expiry })
+            : null;
+          if (key && batchIdFor(ctx.storeId, l.productId, key) === id)
+            writer.upsert({
+              productId: l.productId,
+              key,
+              batchNo: a.batchNo ?? "",
+              expiry: expiry as string,
+              mrp: a.mrp,
+              mrpPer: a.mrpPer,
+              receivedAt: saleDay,
+              stub: true,
+            });
+          else {
+            toPool(l.productId, id, "unknown");
+            id = null;
+          }
+        }
+        const now = id ? writer.get(id) : undefined;
+        if (now && isExpired(now.expiry, saleDay))
+          result.flags.add("expiredBatch");
+      }
+      parts.push({ batchId: id, qty: a.qty });
+    }
+    // The parts must be exactly the line: the rest from the pool, or the excess taken off the end.
+    let sum = parts.reduce((n, p) => n + p.qty, 0);
+    if (sum !== need) {
+      result.flags.add("allocMismatch");
+      if (sum < need) parts.push({ batchId: null, qty: need - sum });
+      while (sum > need && parts.length > 0) {
+        const last = parts[parts.length - 1];
+        const cut = Math.min(last.qty, sum - need);
+        last.qty -= cut;
+        sum -= cut;
+        if (last.qty === 0) parts.pop();
+      }
+    }
+    for (const p of parts) if (p.batchId) writer.move(p.batchId, -p.qty);
+    result.parts.set(
+      i,
+      parts.map((p) =>
+        describedPart(p, p.batchId ? writer.get(p.batchId) : undefined),
+      ),
+    );
+
+    // Cost: each part at its batch's average (before this sale), the pool at the purchase price.
+    const fallback = purchasePriceOf(product);
+    l.unitCost = allocationsUnitCost(parts, l.qty, (batchId, qty) => {
+      const batch = batchId ? known.get(batchId) : undefined;
+      return allocCost(batch ? avgCost(batch, fallback) : fallback, qty);
+    });
+
+    // Price: from the batch the line says it was priced from (N5). Its MRP now, or the one it had
+    // before the last change, is honoured; anything else is flagged, never refused (N10).
+    const ref = l.priceRef;
+    const refBatch = ref?.batchId
+      ? writer.get(resolveBatchId(ref.batchId, known))
+      : undefined;
+    if (!ref || !refBatch || refBatch.productId !== l.productId) continue;
+    const factor = l.factor ?? 1;
+    const base = levelBase(
+      { packs: product.packs as PackLevel[] | undefined },
+      refBatch,
+      factor,
+    );
+    const current = mrpOf(refBatch);
+    const isCurrent =
+      !!current && ref.mrp === current.mrp && ref.mrpPer === current.mrpPer;
+    const isPrevious =
+      ref.mrp === refBatch.previousMrp &&
+      ref.mrpPer === (refBatch.previousMrpPer ?? 1);
+    result.batchPriced.add(i);
+    if (
+      typeof refBatch.mrpMax === "number" &&
+      comparePerBase(ref, {
+        mrp: refBatch.mrpMax,
+        mrpPer: current?.mrpPer ?? 1,
+      }) > 0
+    )
+      result.flags.add("aboveMrp");
+    const refPrice = levelPrice(ref.mrp, ref.mrpPer, base);
+    if (isCurrent || isPrevious || refBatch.stub) {
+      l.listPrice = refPrice;
+      if (!isCurrent && !refBatch.stub) result.flags.add("staleMrp");
+    } else {
+      // An MRP the batch has had before the last two changes (or never): the line was priced from
+      // what the phone knew. Its own price is honoured when the batch is dearer now (it was not a
+      // discount); a line dearer than the batch now is flagged above (N10). Never refused.
+      const now = current
+        ? levelPrice(current.mrp, current.mrpPer, base)
+        : refPrice;
+      l.listPrice = Math.min(refPrice, now);
+      if (!result.flags.has("aboveMrp")) result.flags.add("staleMrp");
+    }
+    if (l.unitPrice > l.listPrice) result.flaggedAbove.add(i);
+  }
+  return result;
+}
+
 /**
  * Applies a sale in one transaction: the sale, one stock movement per line, each product's stock,
  * and (when something is owed) the customer's balance plus its ledger entry. Totals are recomputed
@@ -305,6 +549,10 @@ export async function saleCreate(
       : l;
   });
 
+  // Pharmacy: where each line's base units come from (its batches), its cost from them, and its
+  // list price from the batch it was priced from. Nothing for a grocery sale (no line has batches).
+  const batches = await takeSaleBatches(ctx, p, lines, products);
+
   // A line in a level the product does not have (its packs were edited after the sale was rung
   // up) is still a sale that happened: it is kept, priced by its level size, and flagged below.
   const unknownLevel = lines.filter((l) => {
@@ -334,7 +582,12 @@ export async function saleCreate(
     const product = products.get(l.productId);
     if (!product) return;
     const factor = l.factor ?? 1;
-    if (l.priceRef && l.listPrice !== currentListPrice(product, factor))
+    // (A line priced from a batch is checked against that batch, in takeSaleBatches.)
+    if (
+      l.priceRef &&
+      !batches?.batchPriced.has(index) &&
+      l.listPrice !== currentListPrice(product, factor)
+    )
       stale.add(index);
     if (
       l.unitPrice !== l.listPrice &&
@@ -348,8 +601,36 @@ export async function saleCreate(
     }
   });
 
+  // A phone's sale charged exactly the level price of the MRP it names (never above it: ABOVE_MRP
+  // above) was priced from what the phone knew; the MRP has moved since (a purchase, another
+  // phone), perhaps more than once. The goods have left: kept at that price, flagged for the owner,
+  // never refused (N10). Online (prepared) sales are priced on the server and get no such grace.
+  const staleRef = new Set<number>();
+  if (!ctx.prepared)
+    lines.forEach((l, index) => {
+      if (
+        !products.has(l.productId) ||
+        !l.priceRef ||
+        batches?.batchPriced.has(index) ||
+        l.unitPrice === l.listPrice ||
+        l.unitPrice !== priceCeiling(l)
+      )
+        return;
+      staleRef.add(index);
+      stale.add(index);
+      // Dearer now: the line's own price is its list price (it was not a discount). Cheaper now:
+      // the list price stays, and the line shows among those charged above the MRP below.
+      if (l.unitPrice < l.listPrice) lines[index].listPrice = l.unitPrice;
+    });
+
   // Selling at a price other than the listed one needs its own permission.
-  const overridden = lines.filter((l) => l.unitPrice !== l.listPrice);
+  // (A line charged above its batch's price is flagged for the owner instead: N10.)
+  const overridden = lines.filter(
+    (l, index) =>
+      l.unitPrice !== l.listPrice &&
+      !batches?.flaggedAbove.has(index) &&
+      !staleRef.has(index),
+  );
   // Charged above the MRP the server honours for the line (a line that names no MRP, or one that
   // is neither the product's MRP nor its earlier one). Not refused: an honest offline sale can
   // land here when the MRP changed twice before it synced, and the goods have left. It is kept
@@ -392,10 +673,28 @@ export async function saleCreate(
     .map((l, index) => ({ l, index }))
     .filter(({ l }) => products.has(l.productId));
 
-  // One sequence number per record written, reserved up front.
-  const count = 1 + stockLines.length + perProduct.size + (customer ? 2 : 0);
-  let seq = await allocSeq(ctx.db, ctx.session, ctx.storeId, count);
+  // One sequence number per record written, reserved up front (a line taken from several batches
+  // writes one movement per batch).
+  const movementCount = stockLines.reduce(
+    (n, { index }) => n + (batches?.parts.get(index)?.length ?? 1),
+    0,
+  );
+  const count =
+    1 +
+    movementCount +
+    (batches?.writer.size ?? 0) +
+    perProduct.size +
+    (customer ? 2 : 0);
+  let seq = await allocSeq(
+    ctx.db,
+    ctx.session,
+    ctx.storeId,
+    count,
+    batches?.writer.flags,
+  );
   const docs: WireChange[] = [];
+  const flags = batches ? [...batches.flags] : [];
+  if (staleRef.size > 0 && !flags.includes("staleMrp")) flags.push("staleMrp");
 
   const sale: StoredSale = {
     _id: p.id,
@@ -441,6 +740,9 @@ export async function saleCreate(
       // Kept only when they say something, so a grocery sale is stored exactly as before.
       ...((l.factor ?? 1) !== 1 ? { factor: l.factor } : {}),
       ...(l.priceRef ? { priceRef: l.priceRef } : {}),
+      ...(batches?.parts.has(index)
+        ? { batches: batches.parts.get(index) }
+        : {}),
       listPrice: l.listPrice,
       unitPrice: l.unitPrice,
       unitCost: l.unitCost,
@@ -454,35 +756,65 @@ export async function saleCreate(
     deviceId: ctx.deviceId,
     version: 1,
     deletedAt: null,
+    ...(flags.length > 0 ? { flags } : {}),
     syncSeq: seq++,
   };
   await sales.insertOne(sale, { session: ctx.session });
   docs.push(wire("sales", sale));
 
   if (stockLines.length > 0) {
-    const movements: StoredMovement[] = stockLines.map(({ l, index }) => ({
-      _id: saleRecordIds.movement(p.id, index),
+    const movement = (
+      id: string,
+      productId: string,
+      qtyDelta: number,
+      batchId: string | null,
+    ): StoredMovement => ({
+      _id: id,
       storeId: ctx.storeId,
-      productId: l.productId,
+      productId,
       type: "sale",
-      // Stock is counted in base units: 2 strips of 10 take 20 tablets off the shelf.
-      qtyDelta: -stockQty(l),
+      qtyDelta,
       note: "",
       refType: "sale",
       refId: p.id,
+      ...(batchId ? { batchId } : {}),
       createdAt: ctx.opCreatedAt,
       updatedAt: ctx.opCreatedAt,
       createdBy: ctx.actorUserId,
       deviceId: ctx.deviceId,
       version: 1,
       syncSeq: seq++,
-    }));
+    });
+    const movements: StoredMovement[] = stockLines.flatMap(({ l, index }) => {
+      const parts = batches?.parts.get(index);
+      // Stock is counted in base units: 2 strips of 10 take 20 tablets off the shelf.
+      if (!parts)
+        return [
+          movement(
+            saleRecordIds.movement(p.id, index),
+            l.productId,
+            -stockQty(l),
+            null,
+          ),
+        ];
+      // One movement per batch the line was taken from (`:m${i}.${k}` when there are several).
+      return parts.map((part, k) =>
+        movement(
+          saleRecordIds.allocMovement(p.id, index, k, parts.length),
+          l.productId,
+          -part.qty,
+          part.batchId,
+        ),
+      );
+    });
     await ctx.db
       .collection<StoredMovement>("stockMovements")
       .insertMany(movements, { session: ctx.session });
     for (const m of movements) docs.push(wire("stockMovements", m));
   }
 
+  // Batches before the products: they take the lower sequence numbers.
+  if (batches) docs.push(...(await batches.writer.write(() => seq++)));
   docs.push(...(await moveStock(ctx, products, perProduct, -1, () => seq++)));
 
   if (customer) {
@@ -524,6 +856,14 @@ export async function saleCreate(
     docs.push(wire("ledgerEntries", entry));
   }
 
+  if (flags.length > 0)
+    await writeAudit(ctx, {
+      action: "sale.flags",
+      entity: "sale",
+      entityId: p.id,
+      newValue: { flags },
+    });
+  for (const entry of batches?.audits ?? []) await writeAudit(ctx, entry);
   if (stale.size > 0) {
     await writeAudit(ctx, {
       action: "sale.stalePrice",
@@ -642,10 +982,44 @@ export async function saleVoid(
   const perProduct = qtyByProduct(
     stockItems.map(({ item, qty }) => ({ productId: item.productId, qty })),
   );
+  // A line taken from batches goes back to each of them (a batch merged since: to the one it was
+  // merged into). Nothing for a grocery sale.
+  const batched = stockItems.filter(({ item }) => !!item.batches?.length);
+  let writer: BatchWriter | null = null;
+  if (batched.length > 0) {
+    const named = batched.flatMap(({ item }) =>
+      (item.batches ?? []).flatMap((b) => (b.batchId ? [b.batchId] : [])),
+    );
+    const known = await loadBatches(ctx, named);
+    const targets = [...known.values()]
+      .map((b) => b.mergedInto)
+      .filter((id): id is string => !!id && !known.has(id));
+    if (targets.length > 0)
+      for (const [id, b] of await loadBatches(ctx, targets)) known.set(id, b);
+    writer = new BatchWriter(ctx, known);
+  }
+  const partsOf = (item: StoredSaleItem) =>
+    (item.batches ?? []).map((b) => {
+      const id =
+        b.batchId && writer ? resolveBatchId(b.batchId, writer.known) : null;
+      return { batchId: id && writer?.known.has(id) ? id : null, qty: b.qty };
+    });
+  for (const { item } of batched)
+    for (const part of partsOf(item))
+      if (part.batchId) writer?.move(part.batchId, part.qty);
+  const movementCount = stockItems.reduce(
+    (n, { item }) => n + (item.batches?.length || 1),
+    0,
+  );
   const customer =
     dueLeft > 0 ? await liveCustomer(ctx, sale.customerId) : null;
 
-  const count = 1 + stockItems.length + perProduct.size + (customer ? 2 : 0);
+  const count =
+    1 +
+    movementCount +
+    (writer?.size ?? 0) +
+    perProduct.size +
+    (customer ? 2 : 0);
   let seq = await allocSeq(ctx.db, ctx.session, ctx.storeId, count);
   const docs: WireChange[] = [];
 
@@ -667,23 +1041,50 @@ export async function saleVoid(
   docs.push(wire("sales", voided ?? sale));
 
   if (stockItems.length > 0) {
-    const movements: StoredMovement[] = stockItems.map(
-      ({ item, index, qty }) => ({
-        _id: saleRecordIds.voidMovement(sale._id, index),
-        storeId: ctx.storeId,
-        productId: item.productId,
-        type: "sale_return",
-        qtyDelta: qty,
-        note: sale.invoiceNo,
-        refType: "sale_void",
-        refId: sale._id,
-        createdAt: ctx.opCreatedAt,
-        updatedAt: ctx.opCreatedAt,
-        createdBy: ctx.actorUserId,
-        deviceId: ctx.deviceId,
-        version: 1,
-        syncSeq: seq++,
-      }),
+    const movement = (
+      id: string,
+      productId: string,
+      qty: number,
+      batchId: string | null,
+    ): StoredMovement => ({
+      _id: id,
+      storeId: ctx.storeId,
+      productId,
+      type: "sale_return",
+      qtyDelta: qty,
+      note: sale.invoiceNo,
+      refType: "sale_void",
+      refId: sale._id,
+      ...(batchId ? { batchId } : {}),
+      createdAt: ctx.opCreatedAt,
+      updatedAt: ctx.opCreatedAt,
+      createdBy: ctx.actorUserId,
+      deviceId: ctx.deviceId,
+      version: 1,
+      syncSeq: seq++,
+    });
+    const movements: StoredMovement[] = stockItems.flatMap(
+      ({ item, index, qty }) => {
+        if (!item.batches?.length)
+          return [
+            movement(
+              saleRecordIds.voidMovement(sale._id, index),
+              item.productId,
+              qty,
+              null,
+            ),
+          ];
+        // Per stored allocation: `:vm${i}.${k}` (or `:vm${i}` for one).
+        const parts = partsOf(item);
+        return parts.map((part, k) =>
+          movement(
+            saleRecordIds.voidAllocMovement(sale._id, index, k, parts.length),
+            item.productId,
+            part.qty,
+            part.batchId,
+          ),
+        );
+      },
     );
     await ctx.db
       .collection<StoredMovement>("stockMovements")
@@ -691,6 +1092,7 @@ export async function saleVoid(
     for (const m of movements) docs.push(wire("stockMovements", m));
   }
 
+  if (writer) docs.push(...(await writer.write(() => seq++)));
   docs.push(...(await moveStock(ctx, products, perProduct, 1, () => seq++)));
 
   if (customer) {

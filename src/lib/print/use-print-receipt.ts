@@ -6,6 +6,7 @@ import { useProfile } from "@/auth/use-auth";
 import type { StoreProfile } from "@/components/settings/settings-screen";
 import type { Sale, SaleItem } from "@/db/local/types";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
+import { usePharmacyReceipt } from "@/hooks/use-pharmacy";
 import { useSetting } from "@/hooks/use-setting";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
@@ -38,6 +39,8 @@ export function usePrintReceipt() {
   const footer = useSetting<string>("receipt.footer", "").value;
   const paper = usePreferences((s) => s.receiptPaper);
   const printer = usePreferences((s) => s.printer);
+  // A pharmacy's licence, pharmacist and batch lines (nothing for a grocery shop).
+  const pharmacy = usePharmacyReceipt();
 
   /**
    * Prints through the system's print window (see print-window.ts): on receipt paper as a sharp
@@ -109,8 +112,9 @@ export function usePrintReceipt() {
         tu: (unit) => tu(unit as never),
         tp: (method) => tp(method as never),
         f,
+        pharmacy,
       }),
-    [storeName, profile, footer, t, tu, tp, f],
+    [storeName, profile, footer, t, tu, tp, f, pharmacy],
   );
   const run = useCallback(
     (sale: Sale, items: SaleItem[]): Promise<PrintResult> =>

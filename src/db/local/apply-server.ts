@@ -6,8 +6,15 @@ import { derivedSearchFields } from "@/lib/search-fields";
 import { purchaseTotals } from "@/schemas/purchase";
 import { returnTotal } from "@/schemas/return";
 import type { WireDoc } from "@/schemas/sync";
+import { batchUpdateFields } from "./batch-effects";
 import type { StoreDB } from "./db";
-import type { OutboxOp, OutboxStatus } from "./types";
+import { opOwns } from "./op-records";
+import {
+  type PurchaseLineEffect,
+  purchasePriceChanges,
+  purchaseStockIn,
+} from "./purchase-effects";
+import type { Batch, OutboxOp, OutboxStatus, StockMovement } from "./types";
 
 /** Operations whose effect the device still shows but the server has not confirmed. */
 const UNCONFIRMED: readonly OutboxStatus[] = ["pending", "syncing", "conflict"];
@@ -50,6 +57,22 @@ function overlay(doc: Doc, op: OutboxOp): Doc {
         stock: (doc.stock as number) + (payload.qtyDelta as number),
         ...bump,
       };
+    case "stock.opening": {
+      // Opening stock: counted now, into the product (its batches are overlaid on their own).
+      const lines = payload.lines as Array<{
+        productId: string;
+        qty: number;
+        factor?: number;
+      }>;
+      const qty = qtyByProduct(lines).get(doc.id);
+      if (qty === undefined) return doc;
+      return {
+        ...doc,
+        stock: (doc.stock as number) + qty,
+        ...(doc.stockStatus === "uncounted" ? { stockStatus: "tracked" } : {}),
+        ...bump,
+      };
+    }
     case "customer.update":
       return { ...doc, ...(payload.changes as object), ...bump };
     case "customer.delete":
@@ -172,29 +195,31 @@ function overlaySale(doc: Doc, op: OutboxOp, sign: 1 | -1): Doc {
   return doc;
 }
 
-/** A purchase brings stock in (and may reprice the product), and may add to what we owe the supplier. */
+/**
+ * A purchase brings stock in, paid and free, in base units (and may reprice the product: per base
+ * unit from its landed cost, and its printed MRP), and may add to what we owe the supplier. The same
+ * rules as the device handler (src/db/local/purchase-effects.ts).
+ */
 function overlayPurchase(doc: Doc, op: OutboxOp): Doc {
   const p = op.payload as {
     supplierId: string | null;
-    lines: Array<{
-      productId: string;
-      qty: number;
-      unitCost: number;
-      discount: number;
-    }>;
+    lines: PurchaseLineEffect[];
     discount: number;
     paid: number;
     toAccount?: number;
     updateCosts: boolean;
   };
   const bump = { version: doc.version + 1, updatedAt: op.createdAt };
-  const qty = qtyByProduct(p.lines).get(doc.id);
+  const qty = purchaseStockIn(p.lines).get(doc.id);
   if (qty !== undefined) {
-    const last = [...p.lines].reverse().find((l) => l.productId === doc.id);
+    const changes = p.updateCosts
+      ? (purchasePriceChanges(p.lines, p.discount).get(doc.id) ?? {})
+      : {};
     return {
       ...doc,
       stock: (doc.stock as number) + qty,
-      ...(p.updateCosts && last ? { purchasePrice: last.unitCost } : {}),
+      ...changes,
+      ...(doc.stockStatus === "uncounted" ? { stockStatus: "tracked" } : {}),
       ...bump,
     };
   }
@@ -222,6 +247,9 @@ function overlayReturn(doc: Doc, op: OutboxOp, kind: "sale" | "purchase"): Doc {
       qtyBase?: number;
       unitPrice?: number;
       unitCost?: number;
+      amount?: number;
+      /** A sale return line put back on the shelf (absent: the return's own `restock`). */
+      restock?: boolean;
     }>;
     /** How much is handed back in cash; the rest comes off the balance. */
     cashBack?: number;
@@ -230,18 +258,26 @@ function overlayReturn(doc: Doc, op: OutboxOp, kind: "sale" | "purchase"): Doc {
   };
   const bump = { version: doc.version + 1, updatedAt: op.createdAt };
   // Stock moves in base units (4 tablets back from a strip line are 4 tablets, not 4 strips).
-  const qty = qtyByProduct(
-    p.lines.map((l) => ({
-      productId: l.productId,
-      qty: l.qtyBase ?? stockQty(l),
-    })),
-  ).get(doc.id);
-  if (qty !== undefined) {
-    if (kind === "sale")
-      return p.restock
+  const base = (lines: typeof p.lines) =>
+    qtyByProduct(
+      lines.map((l) => ({
+        productId: l.productId,
+        qty: l.qtyBase ?? stockQty(l),
+      })),
+    ).get(doc.id);
+  if (p.lines.some((l) => l.productId === doc.id)) {
+    if (kind === "sale") {
+      // Only the lines put back on the shelf.
+      const qty = base(p.lines.filter((l) => l.restock ?? p.restock));
+      return qty !== undefined
         ? { ...doc, stock: (doc.stock as number) + qty, ...bump }
         : doc;
-    return { ...doc, stock: (doc.stock as number) - qty, ...bump };
+    }
+    return {
+      ...doc,
+      stock: (doc.stock as number) - (base(p.lines) ?? 0),
+      ...bump,
+    };
   }
   const partyId = kind === "sale" ? p.customerId : p.supplierId;
   if (partyId === doc.id) {
@@ -323,6 +359,59 @@ function overlayPurchaseVoid(doc: Doc, op: OutboxOp): Doc {
   return doc;
 }
 
+/**
+ * A batch, with an unconfirmed operation replayed on top: the stock and cost this device's own
+ * movements for it moved (`moves`: the movements the operation wrote that name this batch, the same
+ * records undo would take back), and what the operation changed on the batch itself (an edit, a
+ * merge). So a pull never makes an unsynced sale, purchase or transfer vanish from a batch.
+ */
+export function overlayBatch(
+  doc: Doc,
+  op: OutboxOp,
+  moves: readonly Pick<StockMovement, "qtyDelta" | "costDelta">[],
+): Doc {
+  const payload = op.payload as Record<string, unknown>;
+  let next = doc;
+  let changed = false;
+  if (moves.length > 0) {
+    let qty = 0;
+    let cost = 0;
+    let costQty = 0;
+    for (const m of moves) {
+      qty += m.qtyDelta;
+      if (m.costDelta !== undefined) {
+        cost += m.costDelta;
+        costQty += m.qtyDelta;
+      }
+    }
+    next = {
+      ...next,
+      qty: Number(next.qty ?? 0) + qty,
+      costTotal: Number(next.costTotal ?? 0) + cost,
+      costQty: Number(next.costQty ?? 0) + costQty,
+    };
+    changed = true;
+  }
+  if (op.type === "batch.update" && payload.batchId === doc.id) {
+    next = {
+      ...next,
+      ...batchUpdateFields(
+        next as unknown as Batch,
+        payload.changes as never,
+        op.createdAt,
+      ),
+    };
+    changed = true;
+  }
+  if (op.type === "batch.merge" && payload.fromBatchId === doc.id) {
+    next = { ...next, status: "merged", mergedInto: payload.toBatchId };
+    changed = true;
+  }
+  return changed
+    ? { ...next, version: doc.version + 1, updatedAt: op.createdAt }
+    : doc;
+}
+
 /** Fields that exist only on this device (never synced), derived from the synced ones. */
 export function withLocalFields(collection: SyncCollection, doc: Doc): Doc {
   switch (collection) {
@@ -366,10 +455,26 @@ export async function applyServerDocs(
       .filter((op) => UNCONFIRMED.includes(op.status))
       .sortBy("seq");
 
-    const merged = unconfirmed.reduce<Doc>(
-      (doc, op) => overlay(doc, op),
-      incoming as Doc,
-    );
+    let merged: Doc;
+    if (collection === "batches") {
+      // A batch's stock and cost: the server's, plus this device's movements not confirmed yet.
+      const local = unconfirmed.length
+        ? await db.stockMovements.where("batchId").equals(incoming.id).toArray()
+        : [];
+      merged = unconfirmed.reduce<Doc>(
+        (doc, op) =>
+          overlayBatch(
+            doc,
+            op,
+            local.filter((m) => opOwns(op, m.id)),
+          ),
+        incoming as Doc,
+      );
+    } else
+      merged = unconfirmed.reduce<Doc>(
+        (doc, op) => overlay(doc, op),
+        incoming as Doc,
+      );
     const record = withLocalFields(collection, merged);
     if (collection === "sales") {
       // The server keeps a sale's lines inside the sale; on the device they are their own table.

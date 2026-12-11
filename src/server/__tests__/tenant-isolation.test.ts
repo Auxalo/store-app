@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { parseListParams, RESOURCES } from "@/data/spec";
+import { batchIdentity, batchIdFor } from "@/lib/batches";
 import { startMongo, type TestMongo } from "../../../tests/helpers/mongo";
+import { serverBatchReports } from "../batch-reports";
 import { shopBillingView, submitPayment } from "../billing";
 import { clearStoreCaches } from "../cache";
 import {
@@ -53,6 +55,7 @@ const TENANT = new Set([
   "payments",
   "returns",
   "stockMovements",
+  "batches",
   "ledgerEntries",
   "categories",
   "settings",
@@ -190,6 +193,8 @@ interface ShopData {
   purchase: string;
   expense: string;
   barcode: string;
+  medicine: string;
+  batch: string;
 }
 
 /** A shop with one of everything. */
@@ -271,7 +276,90 @@ async function stock(
       description: `${tag} rent`,
     }),
   );
-  return { product, customer, supplier, sale, purchase, expense, barcode };
+  // A medicine kept in batches: a purchase into one, and a sale out of it.
+  const medicine = randomUUID();
+  ok(
+    await run(who, "product.create", {
+      id: medicine,
+      name: `${tag} Seclo`,
+      unit: "tab",
+      purchasePrice: 1000,
+      sellingPrice: 1500,
+      packs: [{ unit: "strip", base: 10 }],
+      mrp: 15_000,
+      mrpPer: 10,
+      trackBatch: true,
+      openingStock: 0,
+      openingMovementId: randomUUID(),
+      sku: `${tag}-MED`,
+    }),
+  );
+  const batchNo = `${tag}-B1`;
+  const batch = batchIdFor(
+    who.storeId,
+    medicine,
+    batchIdentity({ batchNo, expiry: "2028-01-31" }),
+  );
+  ok(
+    await run(who, "purchase.create", {
+      id: randomUUID(),
+      supplierId: supplier,
+      supplierName: `${tag} Supplier`,
+      date: "2026-10-02",
+      lines: [
+        {
+          productId: medicine,
+          productName: `${tag} Seclo`,
+          productNameBn: "",
+          unit: "strip",
+          factor: 10,
+          qty: 5000,
+          unitCost: 10_000,
+          discount: 0,
+          batchNo,
+          expiry: "2028-01-31",
+          mrp: 15_000,
+          mrpPer: 10,
+          batchId: batch,
+        },
+      ],
+      discount: 0,
+      paid: 50_000,
+      paymentMethod: "cash",
+    }),
+  );
+  ok(
+    await run(who, "sale.create", {
+      id: randomUUID(),
+      lines: [
+        {
+          productId: medicine,
+          productName: `${tag} Seclo`,
+          productNameBn: "",
+          unit: "strip",
+          factor: 10,
+          qty: 1000,
+          listPrice: 15_000,
+          unitPrice: 15_000,
+          unitCost: 0,
+          discount: 0,
+        },
+      ],
+      tendered: 15_000,
+      paymentMethod: "cash",
+    }),
+  );
+  return {
+    product,
+    customer,
+    supplier,
+    sale,
+    purchase,
+    expense,
+    barcode,
+    medicine,
+    batch,
+  };
 }
 
 let a: ShopData;
@@ -340,6 +428,7 @@ describe("two shops in one database", () => {
       }),
     );
     responses.push(await handlePull(mongo.db, shopA, 0));
+    responses.push(await serverBatchReports(mongo.db, viewer));
 
     // Saves of every kind.
     const sold = randomUUID();
@@ -408,6 +497,44 @@ describe("two shops in one database", () => {
         type: "adjustment",
         qtyDelta: 1000,
         note: "",
+      }),
+    );
+    // Batches: a write-off from one, a move to the pool, its MRP lowered, and shop B's batch id
+    // named from shop A (it is shop B's id: shop A's sale takes that line from its own pool).
+    const adjust = randomUUID();
+    responses.push(
+      await run(asA(), "stock.adjust", {
+        id: adjust,
+        productId: a.medicine,
+        movementId: `${adjust}:m0`,
+        type: "damage",
+        qtyDelta: -1000,
+        note: "",
+        batchId: a.batch,
+        reason: "damaged",
+      }),
+    );
+    responses.push(
+      await run(asA(), "batch.transfer", {
+        id: randomUUID(),
+        productId: a.medicine,
+        fromBatchId: a.batch,
+        toBatchId: null,
+        qty: 1000,
+      }),
+    );
+    responses.push(
+      await run(asA(), "batch.update", {
+        batchId: a.batch,
+        productId: a.medicine,
+        changes: { mrp: 14_000, mrpPer: 10 },
+      }),
+    );
+    responses.push(
+      await run(asA(), "batch.update", {
+        batchId: b.batch,
+        productId: b.medicine,
+        changes: { note: "not yours" },
       }),
     );
     responses.push(

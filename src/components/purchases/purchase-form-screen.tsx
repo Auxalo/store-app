@@ -12,9 +12,10 @@ import {
   Trash2,
   User,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
-import { useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useDebounceValue } from "usehooks-ts";
 import { can } from "@/auth/permissions";
@@ -23,6 +24,17 @@ import { PartyPicker } from "@/components/parties/party-picker";
 import { MoneyField } from "@/components/pos/money-field";
 import { BackLink } from "@/components/shared/back-link";
 import { QtyField } from "@/components/shared/qty-field";
+import { useRefusalText } from "@/components/shared/refusal-text";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -35,6 +47,8 @@ import {
 } from "@/components/ui/select";
 import { useCommand, useList, useProductLookup, useRecord } from "@/data/hooks";
 import type { Product } from "@/db/local/types";
+import type { GridDraft } from "@/features/pharmacy/ui/purchase-grid";
+import { useKnownBusinessType } from "@/hooks/use-business-type";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
@@ -45,6 +59,13 @@ import { purchaseTotals } from "@/schemas/purchase";
 import type { PaymentMethod } from "@/schemas/sale";
 import { usePreferences } from "@/stores/preferences";
 import { QuickProductDialog } from "./quick-product-dialog";
+
+// A pharmacy's purchase grid (batches, expiry, MRP) and opening stock: never loaded for a grocery shop.
+const PurchaseGrid = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/purchase-grid").then((m) => m.PurchaseGrid),
+  { ssr: false },
+);
 
 interface Line {
   key: string;
@@ -92,6 +113,26 @@ export function PurchaseFormScreen() {
   const [quickOpen, setQuickOpen] = useState(false);
   const [quickText, setQuickText] = useState("");
   const canCreateProduct = can(role, "product.create");
+  const refusal = useRefusalText();
+  // A pharmacy enters medicines in its own grid; "শুরুর স্টক" (opening stock) is the same grid
+  // without a supplier or payment (/purchases/new?mode=opening).
+  const pharmacy = useKnownBusinessType() === "pharmacy";
+  const [opening, setOpening] = useState(false);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("mode") === "opening")
+      setOpening(true);
+  }, []);
+  const [draft, setDraft] = useState<GridDraft | null>(null);
+  const onDraft = useCallback((d: GridDraft) => setDraft(d), []);
+  const openingMode = pharmacy && opening;
+  // Purchase and opening stock are different grids: switching with rows typed asks first.
+  const [switchTo, setSwitchTo] = useState<boolean | null>(null);
+  const chooseMode = (o: boolean) => {
+    if (o === opening) return;
+    if ((draft?.rows ?? 0) > 0) setSwitchTo(o);
+    else setOpening(o);
+  };
+  const lineCount = pharmacy ? (draft?.rows ?? 0) : lines.length;
 
   const found = useList(
     "products",
@@ -109,13 +150,19 @@ export function PurchaseFormScreen() {
   const totals = useMemo(
     () =>
       purchaseTotals(
-        lines.map((l) => ({ qty: l.qty, unitCost: l.unitCost, discount: 0 })),
+        pharmacy
+          ? (draft?.purchaseLines ?? [])
+          : lines.map((l) => ({
+              qty: l.qty,
+              unitCost: l.unitCost,
+              discount: 0,
+            })),
         discount ?? 0,
         paid ?? Number.MAX_SAFE_INTEGER,
       ),
-    [lines, discount, paid],
+    [pharmacy, draft, lines, discount, paid],
   );
-  const needsSupplier = totals.due > 0 && !supplier.id;
+  const needsSupplier = !openingMode && totals.due > 0 && !supplier.id;
   // Paid beyond the total: with a supplier chosen, the extra can stay on their account (it comes
   // off what we owe first, and the rest is an advance with them). Ticked by default.
   const [keepExtra, setKeepExtra] = useState(true);
@@ -128,11 +175,13 @@ export function PurchaseFormScreen() {
   const keepOffDue = Math.min(extra, owedToSupplier);
   const keepAdvance = extra - keepOffDue;
   // Every item needs a cost above zero: a zero would also wipe the product's purchase price.
-  const costMissing = lines.some((l) => !(l.unitCost >= 1));
+  const costMissing = pharmacy
+    ? (draft?.blocking ?? 0) > 0
+    : lines.some((l) => !(l.unitCost >= 1));
   // A discount bigger than the goods would be quietly cut down to the total: say so, don't save.
-  const discountTooBig = (discount ?? 0) > totals.subtotal;
+  const discountTooBig = !openingMode && (discount ?? 0) > totals.subtotal;
   const canSave =
-    lines.length > 0 &&
+    lineCount > 0 &&
     !needsSupplier &&
     !costMissing &&
     !discountTooBig &&
@@ -169,6 +218,36 @@ export function PurchaseFormScreen() {
     setSaving(true);
     try {
       const id = newId();
+      if (openingMode && draft) {
+        await run("stock.opening", {
+          id,
+          lines: draft.openingLines,
+          note: notes,
+        });
+        toast.success(t("pharmacy.purchase.openingSaved"));
+        router.push("/pharmacy/expiry");
+        return;
+      }
+      if (pharmacy && draft) {
+        const pools = draft.poolToBatch(id);
+        await run("purchase.create", {
+          id,
+          supplierId: supplier.id,
+          supplierName: supplier.name,
+          invoiceRef,
+          date,
+          lines: draft.purchaseLines,
+          discount: discount ?? 0,
+          paid: paid ?? totals.total,
+          toAccount: supplier.id && keepExtra ? extra : 0,
+          paymentMethod: method,
+          notes,
+          updateCosts,
+          ...(pools.length > 0 ? { poolToBatch: pools } : {}),
+        });
+        router.push(`/purchases/view?id=${id}`);
+        return;
+      }
       await run("purchase.create", {
         id,
         supplierId: supplier.id,
@@ -192,8 +271,8 @@ export function PurchaseFormScreen() {
         updateCosts,
       });
       router.push(`/purchases/view?id=${id}`);
-    } catch {
-      toast.error(t("common.somethingWrong"));
+    } catch (error) {
+      toast.error(pharmacy ? refusal(error) : t("common.somethingWrong"));
       setSaving(false);
     }
   }
@@ -207,296 +286,382 @@ export function PurchaseFormScreen() {
   return (
     <div className="mx-auto flex w-full max-w-2xl flex-col gap-4">
       <BackLink href="/purchases" label={t("nav.purchases")} />
-      <h2 className="text-lg font-semibold">{t("purchases.add")}</h2>
-
-      <section
-        className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:p-4"
-        aria-labelledby="purchase-details"
-      >
-        <h3
-          id="purchase-details"
-          className="flex items-center gap-2 text-sm font-semibold"
+      <h2 className="text-lg font-semibold">
+        {openingMode ? t("pharmacy.purchase.openingTitle") : t("purchases.add")}
+      </h2>
+      {pharmacy && canCreateProduct ? (
+        <fieldset
+          className="m-0 inline-flex min-w-0 self-start rounded-lg border p-0.5 text-sm"
+          data-testid="purchase-mode"
         >
-          <ReceiptText className="size-4 text-primary" aria-hidden />
-          {t("purchases.detailsTitle")}
-        </h3>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <div className="flex flex-col gap-1.5">
-            <span className="text-xs font-medium text-muted-foreground">
-              {t("purchases.supplier")}
-            </span>
-            <Button
-              variant="outline"
-              className="justify-start"
-              onClick={() => setSupplierOpen(true)}
-              data-testid="supplier-button"
+          {[false, true].map((o) => (
+            <button
+              key={String(o)}
+              type="button"
+              aria-pressed={opening === o}
+              onClick={() => chooseMode(o)}
+              className={cn(
+                "rounded-md px-3 py-1",
+                opening === o
+                  ? "bg-primary text-primary-foreground"
+                  : "hover:bg-muted",
+              )}
+              data-testid={o ? "mode-opening" : "mode-purchase"}
             >
-              <User aria-hidden />
-              <span className="truncate">
-                {supplier.id ? supplier.name : t("purchases.noSupplier")}
-              </span>
-            </Button>
-          </div>
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="purchase-date"
-              className="flex items-center gap-1 text-xs font-medium text-muted-foreground"
-            >
-              <CalendarDays className="size-3.5" aria-hidden />
-              {t("purchases.date")}
-            </label>
-            <Input
-              id="purchase-date"
-              type="date"
-              value={date}
-              onChange={(e) => setDate(e.target.value)}
-              data-testid="purchase-date"
-            />
-          </div>
-          <div className="flex flex-col gap-1.5 sm:col-span-2">
-            <label
-              htmlFor="purchase-invoice"
-              className="text-xs font-medium text-muted-foreground"
-            >
-              {t("purchases.invoiceRef")}{" "}
-              <span className="font-normal">({t("purchases.optional")})</span>
-            </label>
-            <Input
-              id="purchase-invoice"
-              value={invoiceRef}
-              onChange={(e) => setInvoiceRef(e.target.value)}
-              placeholder={t("purchases.invoicePlaceholder")}
-              maxLength={60}
-              data-testid="purchase-invoice"
-            />
-          </div>
-        </div>
-      </section>
-
-      <section
-        className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:p-4"
-        aria-labelledby="purchase-items"
+              {o
+                ? t("pharmacy.purchase.openingMode")
+                : t("pharmacy.purchase.purchaseMode")}
+            </button>
+          ))}
+        </fieldset>
+      ) : null}
+      <AlertDialog
+        open={switchTo !== null}
+        onOpenChange={(o) => !o && setSwitchTo(null)}
       >
-        <div className="flex items-center justify-between gap-2">
+        <AlertDialogContent data-testid="mode-switch-dialog">
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {t("pharmacy.purchase.switchTitle")}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {t("pharmacy.purchase.switchBody", {
+                n: f.integer(draft?.rows ?? 0),
+              })}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>{t("common.cancel")}</AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                if (switchTo !== null) setOpening(switchTo);
+                setSwitchTo(null);
+              }}
+              data-testid="mode-switch-confirm"
+            >
+              {t("pharmacy.purchase.switchConfirm")}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {openingMode ? null : (
+        <section
+          className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:p-4"
+          aria-labelledby="purchase-details"
+        >
           <h3
-            id="purchase-items"
+            id="purchase-details"
             className="flex items-center gap-2 text-sm font-semibold"
           >
-            <PackageSearch className="size-4 text-primary" aria-hidden />
-            {t("purchases.itemsTitle")}
-            {lines.length > 0 ? (
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
-                {f.integer(lines.length)}
-              </span>
-            ) : null}
+            <ReceiptText className="size-4 text-primary" aria-hidden />
+            {t("purchases.detailsTitle")}
           </h3>
-          {canCreateProduct ? (
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              onClick={() => openQuick("")}
-              data-testid="new-product"
-            >
-              <Plus aria-hidden />
-              {t("purchases.newProduct")}
-            </Button>
-          ) : null}
-        </div>
-        <p className="flex items-start gap-2 rounded-lg bg-muted/60 p-2.5 text-xs text-muted-foreground">
-          <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
-          <span>
-            {canCreateProduct
-              ? t("purchases.itemsHint")
-              : t("purchases.itemsHintNoCreate")}
-          </span>
-        </p>
-
-        <div className="flex flex-col gap-2">
-          <div className="relative">
-            <Search
-              className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
-              aria-hidden
-            />
-            <Input
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void onEnter();
-                }
-              }}
-              placeholder={t("purchases.searchProduct")}
-              aria-label={t("purchases.searchProduct")}
-              className="h-11 ps-9 pe-10"
-              inputMode="search"
-              autoComplete="off"
-              data-testid="purchase-search"
-            />
-            <ScanBarcode
-              className="pointer-events-none absolute end-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground/70"
-              aria-hidden
-            />
-          </div>
-          {results && results.length > 0 ? (
-            <ul
-              className="divide-y overflow-hidden rounded-lg border bg-background shadow-sm"
-              data-testid="product-results"
-            >
-              {results.map((p) => {
-                const added = lines.find((l) => l.product.id === p.id);
-                return (
-                  <li key={p.id}>
-                    <button
-                      type="button"
-                      onClick={() => addProduct(p)}
-                      className="flex w-full items-center gap-3 px-3 py-2.5 text-start hover:bg-muted"
-                    >
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">
-                          {name(p)}
-                        </span>
-                        <span className="block truncate text-xs text-muted-foreground">
-                          {[
-                            p.sku,
-                            p.barcode,
-                            t("purchases.inStock", {
-                              qty: `${f.qty(p.stock)} ${unitName(p.unit)}`,
-                            }),
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </span>
-                      </span>
-                      <span className="shrink-0 text-end">
-                        <span className="block text-sm font-medium">
-                          {f.money(p.purchasePrice)}
-                        </span>
-                        <span className="block text-xs text-primary">
-                          {added
-                            ? t("purchases.addOneMore")
-                            : t("purchases.tapToAdd")}
-                        </span>
-                      </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : nothingFound ? (
-            <div
-              className="flex flex-col items-start gap-2 rounded-lg border border-dashed p-3 text-sm sm:flex-row sm:items-center sm:justify-between"
-              data-testid="product-not-found"
-            >
-              <span className="text-muted-foreground">
-                {t("purchases.noResults", { q: query.trim() })}
+          <div className="grid gap-3 sm:grid-cols-2">
+            <div className="flex flex-col gap-1.5">
+              <span className="text-xs font-medium text-muted-foreground">
+                {t("purchases.supplier")}
               </span>
-              {canCreateProduct ? (
-                <Button
-                  type="button"
-                  size="sm"
-                  onClick={() => openQuick(query)}
-                  data-testid="add-as-new"
-                >
-                  <PackagePlus aria-hidden />
-                  {t("purchases.addAsNew")}
-                </Button>
+              <Button
+                variant="outline"
+                className="justify-start"
+                onClick={() => setSupplierOpen(true)}
+                data-testid="supplier-button"
+              >
+                <User aria-hidden />
+                <span className="truncate">
+                  {supplier.id ? supplier.name : t("purchases.noSupplier")}
+                </span>
+              </Button>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label
+                htmlFor="purchase-date"
+                className="flex items-center gap-1 text-xs font-medium text-muted-foreground"
+              >
+                <CalendarDays className="size-3.5" aria-hidden />
+                {t("purchases.date")}
+              </label>
+              <Input
+                id="purchase-date"
+                type="date"
+                value={date}
+                onChange={(e) => setDate(e.target.value)}
+                data-testid="purchase-date"
+              />
+            </div>
+            <div className="flex flex-col gap-1.5 sm:col-span-2">
+              <label
+                htmlFor="purchase-invoice"
+                className="text-xs font-medium text-muted-foreground"
+              >
+                {t("purchases.invoiceRef")}{" "}
+                <span className="font-normal">({t("purchases.optional")})</span>
+              </label>
+              <Input
+                id="purchase-invoice"
+                value={invoiceRef}
+                onChange={(e) => setInvoiceRef(e.target.value)}
+                placeholder={t("purchases.invoicePlaceholder")}
+                maxLength={60}
+                data-testid="purchase-invoice"
+              />
+            </div>
+          </div>
+        </section>
+      )}
+
+      {pharmacy ? (
+        <PurchaseGrid
+          key={openingMode ? "opening" : "purchase"}
+          mode={openingMode ? "opening" : "purchase"}
+          onDraft={onDraft}
+        />
+      ) : (
+        <section
+          className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:p-4"
+          aria-labelledby="purchase-items"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <h3
+              id="purchase-items"
+              className="flex items-center gap-2 text-sm font-semibold"
+            >
+              <PackageSearch className="size-4 text-primary" aria-hidden />
+              {t("purchases.itemsTitle")}
+              {lines.length > 0 ? (
+                <span className="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
+                  {f.integer(lines.length)}
+                </span>
               ) : null}
+            </h3>
+            {canCreateProduct ? (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => openQuick("")}
+                data-testid="new-product"
+              >
+                <Plus aria-hidden />
+                {t("purchases.newProduct")}
+              </Button>
+            ) : null}
+          </div>
+          <p className="flex items-start gap-2 rounded-lg bg-muted/60 p-2.5 text-xs text-muted-foreground">
+            <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
+            <span>
+              {canCreateProduct
+                ? t("purchases.itemsHint")
+                : t("purchases.itemsHintNoCreate")}
+            </span>
+          </p>
+
+          <div className="flex flex-col gap-2">
+            <div className="relative">
+              <Search
+                className="pointer-events-none absolute start-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+                aria-hidden
+              />
+              <Input
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    void onEnter();
+                  }
+                }}
+                placeholder={t("purchases.searchProduct")}
+                aria-label={t("purchases.searchProduct")}
+                className="h-11 ps-9 pe-10"
+                inputMode="search"
+                autoComplete="off"
+                data-testid="purchase-search"
+              />
+              <ScanBarcode
+                className="pointer-events-none absolute end-3 top-1/2 size-5 -translate-y-1/2 text-muted-foreground/70"
+                aria-hidden
+              />
+            </div>
+            {results && results.length > 0 ? (
+              <ul
+                className="divide-y overflow-hidden rounded-lg border bg-background shadow-sm"
+                data-testid="product-results"
+              >
+                {results.map((p) => {
+                  const added = lines.find((l) => l.product.id === p.id);
+                  return (
+                    <li key={p.id}>
+                      <button
+                        type="button"
+                        onClick={() => addProduct(p)}
+                        className="flex w-full items-center gap-3 px-3 py-2.5 text-start hover:bg-muted"
+                      >
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate font-medium">
+                            {name(p)}
+                          </span>
+                          <span className="block truncate text-xs text-muted-foreground">
+                            {[
+                              p.sku,
+                              p.barcode,
+                              t("purchases.inStock", {
+                                qty: `${f.qty(p.stock)} ${unitName(p.unit)}`,
+                              }),
+                            ]
+                              .filter(Boolean)
+                              .join(" · ")}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-end">
+                          <span className="block text-sm font-medium">
+                            {f.money(p.purchasePrice)}
+                          </span>
+                          <span className="block text-xs text-primary">
+                            {added
+                              ? t("purchases.addOneMore")
+                              : t("purchases.tapToAdd")}
+                          </span>
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : nothingFound ? (
+              <div
+                className="flex flex-col items-start gap-2 rounded-lg border border-dashed p-3 text-sm sm:flex-row sm:items-center sm:justify-between"
+                data-testid="product-not-found"
+              >
+                <span className="text-muted-foreground">
+                  {t("purchases.noResults", { q: query.trim() })}
+                </span>
+                {canCreateProduct ? (
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => openQuick(query)}
+                    data-testid="add-as-new"
+                  >
+                    <PackagePlus aria-hidden />
+                    {t("purchases.addAsNew")}
+                  </Button>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          <ul className="flex flex-col gap-2" data-testid="purchase-lines">
+            {lines.map((l) => (
+              <li
+                key={l.key}
+                className="rounded-xl border bg-card p-2.5"
+                data-testid="purchase-line"
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <p className="min-w-0 flex-1 truncate text-sm font-medium">
+                    {name(l.product)}
+                  </p>
+                  <button
+                    type="button"
+                    className="text-muted-foreground hover:text-destructive"
+                    aria-label={t("pos.remove")}
+                    onClick={() =>
+                      setLines((ls) => ls.filter((x) => x.key !== l.key))
+                    }
+                  >
+                    <Trash2 className="size-4" aria-hidden />
+                  </button>
+                </div>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <QtyField
+                      aria-label={t("purchases.qty")}
+                      className="h-9 w-20 text-center"
+                      value={l.qty}
+                      unit={l.product.unit}
+                      onValue={(q) =>
+                        setLines((ls) =>
+                          ls.map((x) =>
+                            x.key === l.key ? { ...x, qty: q } : x,
+                          ),
+                        )
+                      }
+                    />
+                    <span className="text-xs text-muted-foreground">
+                      {unitName(l.product.unit)}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-xs text-muted-foreground">
+                      {t("purchases.unitCost")}
+                    </span>
+                    <MoneyField
+                      aria-label={t("purchases.unitCost")}
+                      className="h-9 w-24 text-end"
+                      value={l.unitCost}
+                      onValue={(v) =>
+                        v !== null &&
+                        setLines((ls) =>
+                          ls.map((x) =>
+                            x.key === l.key ? { ...x, unitCost: v } : x,
+                          ),
+                        )
+                      }
+                    />
+                  </div>
+                  <span className="ms-auto font-semibold">
+                    {f.money(
+                      lineAmount({
+                        qty: l.qty,
+                        unitPrice: l.unitCost,
+                        discount: 0,
+                      }),
+                    )}
+                  </span>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {lines.length === 0 ? (
+            <div
+              className="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-6 text-center"
+              data-testid="purchase-empty"
+            >
+              <PackageSearch
+                className="size-8 text-muted-foreground/60"
+                aria-hidden
+              />
+              <p className="text-sm font-medium">{t("purchases.emptyTitle")}</p>
+              <p className="text-xs text-muted-foreground">
+                {canCreateProduct
+                  ? t("purchases.emptyBody")
+                  : t("purchases.emptyBodyNoCreate")}
+              </p>
             </div>
           ) : null}
-        </div>
+        </section>
+      )}
 
-        <ul className="flex flex-col gap-2" data-testid="purchase-lines">
-          {lines.map((l) => (
-            <li
-              key={l.key}
-              className="rounded-xl border bg-card p-2.5"
-              data-testid="purchase-line"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <p className="min-w-0 flex-1 truncate text-sm font-medium">
-                  {name(l.product)}
-                </p>
-                <button
-                  type="button"
-                  className="text-muted-foreground hover:text-destructive"
-                  aria-label={t("pos.remove")}
-                  onClick={() =>
-                    setLines((ls) => ls.filter((x) => x.key !== l.key))
-                  }
-                >
-                  <Trash2 className="size-4" aria-hidden />
-                </button>
-              </div>
-              <div className="mt-2 flex flex-wrap items-center gap-2">
-                <div className="flex items-center gap-1.5">
-                  <QtyField
-                    aria-label={t("purchases.qty")}
-                    className="h-9 w-20 text-center"
-                    value={l.qty}
-                    unit={l.product.unit}
-                    onValue={(q) =>
-                      setLines((ls) =>
-                        ls.map((x) => (x.key === l.key ? { ...x, qty: q } : x)),
-                      )
-                    }
-                  />
-                  <span className="text-xs text-muted-foreground">
-                    {unitName(l.product.unit)}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs text-muted-foreground">
-                    {t("purchases.unitCost")}
-                  </span>
-                  <MoneyField
-                    aria-label={t("purchases.unitCost")}
-                    className="h-9 w-24 text-end"
-                    value={l.unitCost}
-                    onValue={(v) =>
-                      v !== null &&
-                      setLines((ls) =>
-                        ls.map((x) =>
-                          x.key === l.key ? { ...x, unitCost: v } : x,
-                        ),
-                      )
-                    }
-                  />
-                </div>
-                <span className="ms-auto font-semibold">
-                  {f.money(
-                    lineAmount({
-                      qty: l.qty,
-                      unitPrice: l.unitCost,
-                      discount: 0,
-                    }),
-                  )}
-                </span>
-              </div>
-            </li>
-          ))}
-        </ul>
-        {lines.length === 0 ? (
-          <div
-            className="flex flex-col items-center gap-1 rounded-lg border border-dashed px-4 py-6 text-center"
-            data-testid="purchase-empty"
-          >
-            <PackageSearch
-              className="size-8 text-muted-foreground/60"
-              aria-hidden
-            />
-            <p className="text-sm font-medium">{t("purchases.emptyTitle")}</p>
-            <p className="text-xs text-muted-foreground">
-              {canCreateProduct
-                ? t("purchases.emptyBody")
-                : t("purchases.emptyBodyNoCreate")}
+      {openingMode && lineCount > 0 ? (
+        <div className="flex flex-col gap-2 rounded-xl border bg-card p-3 sm:p-4">
+          <Input
+            value={notes}
+            onChange={(e) => setNotes(e.target.value)}
+            placeholder={t("purchases.notes")}
+            aria-label={t("purchases.notes")}
+            maxLength={200}
+          />
+          {costMissing ? (
+            <p className="text-xs text-destructive" role="alert">
+              {t("pharmacy.purchase.fixRows")}
             </p>
-          </div>
-        ) : null}
-      </section>
+          ) : null}
+        </div>
+      ) : null}
 
-      {lines.length > 0 ? (
+      {lineCount > 0 && !openingMode ? (
         <div className="flex flex-col gap-3 rounded-xl border bg-card p-3 sm:p-4">
           <h3 className="text-sm font-semibold">
             {t("purchases.paymentTitle")}
@@ -635,7 +800,9 @@ export function PurchaseFormScreen() {
               role="alert"
               data-testid="cost-missing"
             >
-              {t("purchases.costRequired")}
+              {pharmacy
+                ? t("pharmacy.purchase.fixRows")
+                : t("purchases.costRequired")}
             </p>
           ) : null}
         </div>
@@ -650,7 +817,9 @@ export function PurchaseFormScreen() {
           onClick={() => void save()}
           data-testid="save-purchase"
         >
-          {t("purchases.save")}
+          {openingMode
+            ? t("pharmacy.purchase.saveOpening")
+            : t("purchases.save")}
         </Button>
       </div>
 

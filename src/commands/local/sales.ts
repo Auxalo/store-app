@@ -1,7 +1,20 @@
+import { can } from "@/auth/permissions";
 import type { StoreDB } from "@/db/local/db";
 import { getMeta, setMeta } from "@/db/local/meta";
-import type { Product } from "@/db/local/types";
+import { batchesByProducts, shopToday } from "@/db/local/queries/batches";
+import type { Batch, Product } from "@/db/local/types";
+import {
+  type AllocationPart,
+  allocateCart,
+  allocationsUnitCost,
+  allocCost,
+  avgCost,
+  type BatchRow,
+  MAX_LINE_ALLOCATIONS,
+  resolveBatchId,
+} from "@/lib/batches";
 import { yearMonth } from "@/lib/doc-number";
+import { isExpired } from "@/lib/expiry";
 import { aboveMrp, costFor, mrpOf, stockQty } from "@/lib/packs";
 import {
   computeTotals,
@@ -12,6 +25,7 @@ import {
 import { derivedSearchFields } from "@/lib/search-fields";
 import type { CommandInput, CommandPayload } from "../definitions";
 import { AlreadyExistsError, ConflictError, NotFoundError } from "../errors";
+import { addMovements, type MovementSpec } from "./batches";
 import { paymentCreate, paymentVoid } from "./purchasing";
 import type { LocalContext } from "./registry";
 
@@ -157,7 +171,12 @@ export async function saleCreate(
     if (product && !product.deletedAt) products.set(productId, product);
   }
   const live = new Set(products.keys());
-  const lines = input.lines.map((line) => pricedLine(line, products));
+  // A product that keeps batches: each line says which batches its units come from, first expiry
+  // first (the counter works it out; worked out here when it did not). Grocery lines are untouched.
+  const allocated = await withAllocations(db, ctx, input.lines, products);
+  const lines = allocated.lines.map((line) =>
+    batchCost(pricedLine(line, products), products, allocated.batches),
+  );
   // Never above the printed MRP: the server refuses such a sale, so it is refused here first.
   if (lines.some(aboveMrp)) throw new ConflictError("ABOVE_MRP");
   await db.saleItems.bulkAdd(
@@ -172,6 +191,7 @@ export async function saleCreate(
       // Only a line sold in a pack level keeps its factor: every other line reads as factor 1.
       ...(line.factor !== 1 ? { factor: line.factor } : {}),
       ...(line.priceRef ? { priceRef: line.priceRef } : {}),
+      ...(line.batches ? { batches: line.batches } : {}),
       listPrice: line.listPrice,
       unitPrice: line.unitPrice,
       unitCost: line.unitCost,
@@ -181,27 +201,36 @@ export async function saleCreate(
       createdAt: now,
     })),
   );
-  await db.stockMovements.bulkAdd(
-    lines.flatMap((line, index) =>
-      live.has(line.productId)
-        ? [
-            {
-              id: saleRecordIds.movement(input.id, index),
-              storeId: ctx.storeId,
-              productId: line.productId,
-              type: "sale" as const,
-              // Base units (10 tablets for a strip), whatever level the line was sold in.
-              qtyDelta: -stockQty(line),
-              note: "",
-              refType: "sale",
-              refId: input.id,
-              createdAt: now,
-              createdBy: ctx.actorUserId,
-              deviceId: ctx.deviceId,
-            },
-          ]
-        : [],
-    ),
+  await addMovements(
+    db,
+    ctx,
+    lines.flatMap((line, index): MovementSpec[] => {
+      if (!live.has(line.productId)) return [];
+      const common = {
+        productId: line.productId,
+        type: "sale" as const,
+        note: "",
+        refType: "sale",
+        refId: input.id,
+      };
+      // One movement per batch the line was taken from (`:m${i}.${k}` when there are several).
+      if (line.batches?.length)
+        return line.batches.map((part, k, all) => ({
+          ...common,
+          id: saleRecordIds.allocMovement(input.id, index, k, all.length),
+          qtyDelta: -part.qty,
+          batchId: part.batchId,
+        }));
+      return [
+        {
+          ...common,
+          id: saleRecordIds.movement(input.id, index),
+          // Base units (10 tablets for a strip), whatever level the line was sold in.
+          qtyDelta: -stockQty(line),
+        },
+      ];
+    }),
+    now,
   );
   for (const [productId, qty] of qtyByProduct(lines)) {
     if (live.has(productId)) await moveStock(db, productId, -qty, now);
@@ -335,6 +364,150 @@ function pricedLine(line: SaleLine, products: Map<string, Product>): SaleLine {
   };
 }
 
+/**
+ * The batches each line of a product that keeps batches comes from. A line that says (the counter
+ * worked it out with allocateCart) is checked: its batches are this product's, can be sold today
+ * and hold enough, and stock not entered yet is taken only by a manager or for a product still
+ * uncounted. A line that does not say is allocated here the same way, after the lines that did.
+ * Lines of other products (every grocery line) are left exactly as they are, and nothing is read
+ * for them.
+ */
+async function withAllocations(
+  db: StoreDB,
+  ctx: LocalContext,
+  input: SaleLine[],
+  products: Map<string, Product>,
+): Promise<{ lines: SaleLine[]; batches: Map<string, Batch[]> }> {
+  const tracked = new Set(
+    [...products.values()].filter((p) => p.trackBatch).map((p) => p.id),
+  );
+  const batches = new Map<string, Batch[]>();
+  if (!input.some((l) => tracked.has(l.productId)))
+    return { lines: input, batches };
+  for (const [id, list] of await batchesByProducts(db, tracked))
+    batches.set(id, list);
+  const today = await shopToday(db);
+  const canOverdraw = can(ctx.role, "stock.adjust");
+
+  // What is left to take: each batch's stock, and each product's (positive) pool.
+  const remaining = new Map<string, number>();
+  const poolLeft = new Map<string, number>();
+  for (const productId of tracked) {
+    const own = batches.get(productId) ?? [];
+    for (const b of own) remaining.set(b.id, b.qty);
+    const product = products.get(productId) as Product;
+    const inBatches = own.reduce((sum, b) => sum + b.qty, 0);
+    poolLeft.set(productId, Math.max(0, product.stock - inBatches));
+  }
+
+  const lines = [...input];
+  for (const [index, line] of input.entries()) {
+    if (!tracked.has(line.productId) || !line.batches) continue;
+    const product = products.get(line.productId) as Product;
+    const own = batches.get(product.id) ?? [];
+    const byId = new Map(own.map((b) => [b.id, b]));
+    const parts: AllocationPart[] = [];
+    for (const part of line.batches) {
+      if (part.batchId === null) {
+        const left = (poolLeft.get(product.id) ?? 0) - part.qty;
+        poolLeft.set(product.id, Math.max(0, left));
+        if (left < 0 && product.stockStatus !== "uncounted" && !canOverdraw)
+          throw new ConflictError("NEEDS_MANAGER");
+        parts.push(part);
+        continue;
+      }
+      const batch = byId.get(resolveBatchId(part.batchId, byId));
+      if (batch?.status !== "active") throw new ConflictError("invalidBatch");
+      // Expired medicine is never sold, by anyone.
+      if (isExpired(batch.expiry, today))
+        throw new ConflictError("EXPIRED_BATCH");
+      const left = (remaining.get(batch.id) ?? 0) - part.qty;
+      if (left < 0) throw new ConflictError("BATCH_SHORT");
+      remaining.set(batch.id, left);
+      parts.push({ ...part, batchId: batch.id });
+    }
+    lines[index] = { ...line, batches: parts };
+  }
+
+  const open = input.flatMap((l, i) =>
+    tracked.has(l.productId) && !l.batches ? [i] : [],
+  );
+  if (open.length > 0) {
+    // Allocate against what the lines above left.
+    const productsById = new Map<string, Product>();
+    const left = new Map<string, BatchRow[]>();
+    for (const productId of tracked) {
+      const own = (batches.get(productId) ?? []).map((b) => ({
+        ...b,
+        qty: remaining.get(b.id) ?? b.qty,
+      }));
+      left.set(productId, own);
+      const product = products.get(productId) as Product;
+      productsById.set(productId, {
+        ...product,
+        stock:
+          (poolLeft.get(productId) ?? 0) +
+          own.reduce((sum, b) => sum + b.qty, 0),
+      });
+    }
+    const results = allocateCart(
+      open.map((i) => input[i]),
+      {
+        productsById,
+        batchesByProduct: left,
+        today,
+        roleCanOverdraw: canOverdraw,
+      },
+    );
+    open.forEach((lineIndex, k) => {
+      const result = results[k];
+      if (!result) return;
+      if (result.blocked)
+        throw new ConflictError(
+          result.blocked === "pinnedUnavailable"
+            ? "invalidBatch"
+            : "EXPIRED_BATCH",
+        );
+      if (result.needsManager) throw new ConflictError("NEEDS_MANAGER");
+      if (result.batches.length > MAX_LINE_ALLOCATIONS)
+        throw new ConflictError("TOO_MANY_BATCHES");
+      const line = input[lineIndex];
+      lines[lineIndex] = {
+        ...line,
+        batches: result.batches,
+        ...(!line.priceRef && result.priceRef
+          ? { priceRef: result.priceRef }
+          : {}),
+      };
+    });
+  }
+  return { lines, batches };
+}
+
+/**
+ * A line taken from batches costs what those batches cost (each at its own average; the pool at the
+ * purchase price), per one of the line's unit: the same rule the server applies.
+ */
+function batchCost(
+  line: SaleLine,
+  products: Map<string, Product>,
+  batches: Map<string, Batch[]>,
+): SaleLine {
+  const product = products.get(line.productId);
+  if (!product || !line.batches?.length) return line;
+  const byId = new Map(
+    (batches.get(product.id) ?? []).map((b) => [b.id, b] as const),
+  );
+  const unitCost = allocationsUnitCost(line.batches, line.qty, (batchId, q) => {
+    const batch = batchId ? byId.get(batchId) : undefined;
+    return allocCost(
+      batch ? avgCost(batch, product.purchasePrice) : product.purchasePrice,
+      q,
+    );
+  });
+  return { ...line, unitCost };
+}
+
 /** Cancelling a sale never edits it: it adds reversing movements and ledger entries and flags the sale. */
 export async function saleVoid(
   db: StoreDB,
@@ -361,11 +534,30 @@ export async function saleVoid(
     .filter((r) => r.kind === "sale" && r.status !== "voided")
     .toArray();
   if (earlierReturns.length > 0) throw new ConflictError("HAS_RETURNS");
-  // In base units: a strip line of 10 tablets puts 10 tablets back.
-  const left = ordered.map((item) => ({
-    productId: item.productId,
-    qty: stockQty(item),
-  }));
+  // In base units: a strip line of 10 tablets puts 10 tablets back. A line taken from batches goes
+  // back to each of them (a batch merged since: to the one that holds its stock now).
+  const byId = new Map<string, Batch>();
+  const withBatches = ordered.filter((i) => i.batches?.length);
+  if (withBatches.length > 0)
+    for (const list of (
+      await batchesByProducts(
+        db,
+        withBatches.map((i) => i.productId),
+      )
+    ).values())
+      for (const b of list) byId.set(b.id, b);
+  const back = (batchId: string | null) =>
+    batchId === null ? null : resolveBatchId(batchId, byId);
+  // What a cancellation of each line puts back: one entry per batch (or one for the line).
+  const left = ordered.map((item) =>
+    item.batches?.length
+      ? item.batches.map((part) => ({
+          productId: item.productId,
+          qty: part.qty,
+          batchId: back(part.batchId),
+        }))
+      : [{ productId: item.productId, qty: stockQty(item) }],
+  );
   // What the sale put on the customer's balance: its due, and the store credit it used up.
   const dueLeft = sale.due + (sale.creditUsed ?? 0);
 
@@ -374,28 +566,36 @@ export async function saleVoid(
     const product = await db.products.get(productId);
     if (product && !product.deletedAt) live.add(productId);
   }
-  await db.stockMovements.bulkAdd(
-    ordered.flatMap((item, index) =>
-      live.has(item.productId) && left[index].qty > 0
-        ? [
-            {
-              id: saleRecordIds.voidMovement(sale.id, index),
-              storeId: ctx.storeId,
+  await addMovements(
+    db,
+    ctx,
+    ordered.flatMap((item, index): MovementSpec[] =>
+      live.has(item.productId)
+        ? left[index]
+            .map((part, k) => ({
+              id: item.batches?.length
+                ? saleRecordIds.voidAllocMovement(
+                    sale.id,
+                    index,
+                    k,
+                    item.batches.length,
+                  )
+                : saleRecordIds.voidMovement(sale.id, index),
               productId: item.productId,
               type: "sale_return" as const,
-              qtyDelta: left[index].qty,
+              qtyDelta: part.qty,
               note: sale.invoiceNo,
               refType: "sale_void",
               refId: sale.id,
-              createdAt: now,
-              createdBy: ctx.actorUserId,
-              deviceId: ctx.deviceId,
-            },
-          ]
+              batchId: "batchId" in part ? part.batchId : undefined,
+            }))
+            .filter((m) => m.qtyDelta > 0)
         : [],
     ),
+    now,
   );
-  for (const [productId, qty] of qtyByProduct(left.filter((l) => l.qty > 0))) {
+  const lines = left.flat().filter((l) => l.qty > 0);
+  for (const [productId, qty] of qtyByProduct(lines)) {
     if (live.has(productId)) await moveStock(db, productId, qty, now);
   }
 
@@ -450,6 +650,6 @@ export async function saleVoid(
     customerId: sale.customerId,
     due: dueLeft,
     paymentAmount,
-    lines: left.filter((l) => l.qty > 0),
+    lines,
   };
 }

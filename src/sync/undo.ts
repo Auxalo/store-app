@@ -1,4 +1,5 @@
 import type { StoreDB } from "@/db/local/db";
+import { opOwns } from "@/db/local/op-records";
 import type { OutboxOp } from "@/db/local/types";
 
 /**
@@ -6,7 +7,8 @@ import type { OutboxOp } from "@/db/local/types";
  * what it showed before that operation: not only the record the operation created, but also what
  * it did to other records on the same device:
  *   - the stock movements and ledger entries it wrote,
- *   - the product stock and the customer or supplier balance those moved,
+ *   - the product stock, the batches (stock, cost and costed stock) and the customer or supplier
+ *     balance those moved; a batch it made that nothing else uses is removed,
  *   - the lines of a sale or purchase, and a payment record,
  *   - a sale's "voided" mark.
  *
@@ -17,6 +19,10 @@ import type { OutboxOp } from "@/db/local/types";
  * Must run inside a transaction that includes every table.
  */
 const HAS_EFFECTS = new Set([
+  "stock.adjust",
+  "stock.opening",
+  "batch.transfer",
+  "batch.merge",
   "sale.create",
   "sale.void",
   "saleReturn.create",
@@ -30,26 +36,49 @@ const HAS_EFFECTS = new Set([
   "purchase.void",
 ]);
 
+/**
+ * Operations whose every effect undo takes back (stock moved by hand or between batches): a
+ * discarded one needs no fresh download to put the screen right.
+ */
+const UNDONE_IN_FULL: ReadonlySet<string> = new Set([
+  "stock.adjust",
+  "stock.opening",
+  "batch.transfer",
+]);
+
+export function undoneInFull(op: Pick<OutboxOp, "type" | "payload">) {
+  // An older app's adjustment is found only by its movement's name; should that have gone, a fresh
+  // download still puts the product right, as it always did.
+  return UNDONE_IN_FULL.has(op.type) && legacyAdjustMovementId(op) === null;
+}
+
+/** The movement of a stock adjustment from an app before 0.3.0, which sent no `id`. */
+function legacyAdjustMovementId(
+  op: Pick<OutboxOp, "type" | "payload">,
+): string | null {
+  if (op.type !== "stock.adjust") return null;
+  const p = op.payload as { id?: string; movementId?: string };
+  return p.id === undefined && p.movementId ? p.movementId : null;
+}
+
 export async function undoLocalEffects(
   db: StoreDB,
   op: OutboxOp,
 ): Promise<void> {
   if (!HAS_EFFECTS.has(op.type)) return;
   const root = op.entityId;
-  const isVoid =
-    op.type === "sale.void" ||
-    op.type === "payment.void" ||
-    op.type === "return.void" ||
-    op.type === "purchase.void";
-  const mine = (id: string) =>
-    isVoid
-      ? id.startsWith(`${root}:v`)
-      : id.startsWith(`${root}:`) && !id.startsWith(`${root}:v`);
+  const mine = (id: string) => opOwns(op, id);
 
   // The records this operation wrote.
   const movements = (
     await db.stockMovements.where("id").startsWith(`${root}:`).toArray()
   ).filter((m) => mine(m.id));
+  // An adjustment queued by an older app (no `id`) named its movement freely: find it by that name.
+  const legacy = legacyAdjustMovementId(op);
+  if (legacy) {
+    const m = await db.stockMovements.get(legacy);
+    if (m && m.productId === root) movements.push(m);
+  }
   const ledger = (
     await db.ledgerEntries.where("id").startsWith(`${root}:`).toArray()
   ).filter((l) => mine(l.id));
@@ -89,8 +118,53 @@ export async function undoLocalEffects(
     if (party)
       await table.update(partyId, { balance: (party.balance ?? 0) - delta });
   }
+  // The batches they moved: their stock, their cost, and the costed stock their average is over.
+  const batches = new Map<
+    string,
+    { qty: number; cost: number; costQty: number }
+  >();
+  for (const m of movements) {
+    if (!m.batchId) continue;
+    const sum = batches.get(m.batchId) ?? { qty: 0, cost: 0, costQty: 0 };
+    sum.qty += m.qtyDelta;
+    if (m.costDelta !== undefined) {
+      sum.cost += m.costDelta;
+      sum.costQty += m.qtyDelta;
+    }
+    batches.set(m.batchId, sum);
+  }
+  for (const [batchId, sum] of batches) {
+    const batch = await db.batches.get(batchId);
+    if (batch)
+      await db.batches.update(batchId, {
+        qty: batch.qty - sum.qty,
+        costTotal: batch.costTotal - sum.cost,
+        costQty: batch.costQty - sum.costQty,
+      });
+  }
   await db.stockMovements.bulkDelete(movements.map((m) => m.id));
   await db.ledgerEntries.bulkDelete(ledger.map((l) => l.id));
+  // A batch this operation made on this device, that the server never had and nothing else uses,
+  // goes too (a refused purchase must not leave an empty batch behind).
+  for (const batchId of batches.keys()) {
+    const batch = await db.batches.get(batchId);
+    if (
+      batch &&
+      batch.syncSeq === undefined &&
+      batch.qty === 0 &&
+      batch.costTotal === 0 &&
+      batch.costQty === 0 &&
+      (await db.stockMovements.where("batchId").equals(batchId).count()) === 0
+    )
+      await db.batches.delete(batchId);
+  }
+  // A merge that did not happen: the batch it emptied is itself again.
+  if (op.type === "batch.merge") {
+    const p = op.payload as { fromBatchId: string; toBatchId: string };
+    const from = await db.batches.get(p.fromBatchId);
+    if (from?.status === "merged" && from.mergedInto === p.toBatchId)
+      await db.batches.update(from.id, { status: "active", mergedInto: null });
+  }
 
   // The lines and records that belong to the operation's own document.
   if (op.type === "sale.create") {

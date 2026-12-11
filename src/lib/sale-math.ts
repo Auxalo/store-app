@@ -286,4 +286,17 @@ export const saleRecordIds = {
   payment: (saleId: string) => `${saleId}:p`,
   voidMovement: (saleId: string, index: number) => `${saleId}:vm${index}`,
   voidLedger: (saleId: string) => `${saleId}:vl`,
+  /**
+   * The movement of allocation `k` of line `index` (a line taken from several batches). A line with
+   * one allocation (or none: every grocery line) keeps the plain `:m${index}`.
+   */
+  allocMovement: (saleId: string, index: number, k: number, count: number) =>
+    count > 1 ? `${saleId}:m${index}.${k}` : `${saleId}:m${index}`,
+  /** The cancellation of allocation `k` of line `index`, named the same way. */
+  voidAllocMovement: (
+    saleId: string,
+    index: number,
+    k: number,
+    count: number,
+  ) => (count > 1 ? `${saleId}:vm${index}.${k}` : `${saleId}:vm${index}`),
 };

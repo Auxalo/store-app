@@ -168,6 +168,19 @@ export function buildFilter(
         createdAtRange(p.from as string, p.to as string, context.timeZone),
       );
       break;
+    case "batches": {
+      if (p.productId) clauses.push({ productId: p.productId });
+      if (p.status === "current") clauses.push({ status: { $ne: "merged" } });
+      else if (p.status !== "all") clauses.push({ status: p.status });
+      if (p.stock === "in") clauses.push({ qty: { $ne: 0 } });
+      if (p.expiryFrom || p.expiryTo) {
+        const range: Document = {};
+        if (p.expiryFrom) range.$gte = p.expiryFrom;
+        if (p.expiryTo) range.$lte = p.expiryTo;
+        clauses.push({ expiry: range });
+      }
+      break;
+    }
   }
   const real = clauses.filter((c): c is Document => c !== null);
   return real.length ? { ...base, $and: real } : base;
@@ -181,6 +194,7 @@ const SORT_FIELD: Record<string, string> = {
   total: "total",
   due: "due",
   amount: "amount",
+  expiry: "expiry",
 };
 
 /** The order of one list as Mongo sort keys. The id breaks ties, in the direction of the sort. */

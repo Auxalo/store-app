@@ -12,9 +12,21 @@ describe("the menu of a pharmacy", () => {
     expect(navLabel("sales", "pharmacy")).toBe("sales");
   });
 
-  it("has the same entries as a grocery (no pharmacy-only screens yet)", () => {
+  it("gives a cashier the same entries as a grocery (the expiry screen needs stock.adjust)", () => {
     const keys = (businessType: "retail" | "pharmacy") =>
       navItemsFor("cashier", businessType).map((i) => i.key);
     expect(keys("pharmacy")).toEqual(keys("retail"));
+  });
+
+  it("shows মেয়াদ (expiry) to a pharmacy's manager and owner, never to a grocery", () => {
+    const has = (
+      role: "owner" | "manager" | "cashier",
+      businessType?: "retail" | "pharmacy",
+    ) => navItemsFor(role, businessType).some((i) => i.key === "expiry");
+    expect(has("owner", "pharmacy")).toBe(true);
+    expect(has("manager", "pharmacy")).toBe(true);
+    expect(has("cashier", "pharmacy")).toBe(false);
+    expect(has("owner", "retail")).toBe(false);
+    expect(has("owner")).toBe(false);
   });
 });

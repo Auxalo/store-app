@@ -1,5 +1,12 @@
 import type { CommandPayload } from "@/commands/definitions";
 import {
+  batchIdentity,
+  costAtPrice,
+  costFromBatch,
+  quarantineKey,
+  resolveBatchId,
+} from "@/lib/batches";
+import {
   derivedSellingPrice,
   mrpOf,
   mrpProblem,
@@ -17,6 +24,15 @@ import { PRODUCT_CRITICAL_FIELDS } from "@/schemas/product";
 import type { WireChange } from "@/schemas/sync";
 import { writeAudit } from "../audit";
 import { allocSeq } from "../sync/txn";
+import {
+  BatchWriter,
+  loadBatchesWithTargets,
+  movementDoc,
+  productMrp,
+  purchasePriceOf,
+  type StoredBatch,
+  storeDay,
+} from "./batches";
 import { type MasterConfig, type StoredDoc, toWire } from "./master-data";
 import type { ApplyResult, ServerCtx } from "./types";
 
@@ -152,6 +168,12 @@ export interface StoredMovement {
   note: string;
   refType: string | null;
   refId: string | null;
+  /** The batch it moved (absent: the pool; every grocery movement). */
+  batchId?: string | null;
+  /** Poisha of cost it moved into (+) or out of (−) its batch. Sales carry none. */
+  costDelta?: number;
+  /** Why (a write-off reason code). */
+  reason?: string;
   createdAt: string;
   updatedAt: string;
   createdBy: string;
@@ -268,6 +290,11 @@ export async function productCreate(
  * Adds a movement to the ledger and moves the product's stock by the same delta, atomically.
  * Stock is only ever changed with $inc, never overwritten, so two devices adjusting the same
  * product offline add up instead of one erasing the other.
+ *
+ * On a batch (pharmacy): the batch moves too, with its cost: stock coming in is worth the product's
+ * purchase price, stock going out (a write-off) leaves at the batch's average cost, so the average
+ * of what stays does not move. A new batch named by the adjustment is created (its id worked out
+ * again here). A grocery adjustment is stored exactly as before.
  */
 export async function stockAdjust(
   ctx: ServerCtx,
@@ -301,24 +328,92 @@ export async function stockAdjust(
       docs: [productChange(product), movementChange(already)],
     };
 
-  const first = await allocSeq(ctx.db, ctx.session, ctx.storeId, 2);
-  const movement = newMovement(ctx, {
+  // The batch it changes (and its cost), when it names one.
+  let writer: BatchWriter | null = null;
+  let batchId: string | null = null;
+  let costDelta: number | undefined;
+  if (payload.batchId) {
+    const nb = payload.newBatch;
+    // A batch merged since (a stale device): the stock is in the batch it was merged into now.
+    writer = new BatchWriter(
+      ctx,
+      await loadBatchesWithTargets(ctx, [payload.batchId]),
+    );
+    const existing = writer.get(resolveBatchId(payload.batchId, writer.known));
+    if (existing) {
+      if (existing.productId !== payload.productId)
+        return { status: "rejected", error: "INVALID_BATCH" };
+      batchId = existing._id;
+    } else if (nb) {
+      const anchor =
+        mrpOf({ mrp: nb.mrp, mrpPer: nb.mrpPer }) ?? productMrp(product);
+      const result = writer.upsert({
+        productId: payload.productId,
+        key: nb.quarantineOf
+          ? quarantineKey(nb.quarantineOf)
+          : batchIdentity({ batchNo: nb.batchNo, expiry: nb.expiry }),
+        batchNo: nb.batchNo,
+        expiry: nb.expiry,
+        mfgDate: nb.mfgDate,
+        mrp: anchor?.mrp,
+        mrpPer: anchor?.mrpPer,
+        boxBase: nb.boxBase,
+        receivedAt: await storeDay(ctx),
+        status: nb.quarantineOf ? "quarantined" : (nb.status ?? "active"),
+        quarantineOf: nb.quarantineOf ?? null,
+      });
+      if (result.id !== payload.batchId)
+        return { status: "rejected", error: "INVALID_BATCH" };
+      batchId = result.id;
+    } else return { status: "rejected", error: "INVALID_BATCH" };
+    const fallback = purchasePriceOf(product);
+    const batch = writer.get(batchId) as StoredBatch;
+    // (In at the purchase price, out at the batch's average: the device's rule too.)
+    const moved =
+      payload.qtyDelta > 0
+        ? costAtPrice(fallback, payload.qtyDelta)
+        : costFromBatch(batch, fallback, -payload.qtyDelta);
+    costDelta =
+      moved === undefined ? undefined : payload.qtyDelta > 0 ? moved : -moved;
+    writer.move(batchId, payload.qtyDelta, costDelta);
+  }
+
+  const tracked =
+    payload.qtyDelta > 0 && product.stockStatus === "uncounted"
+      ? { stockStatus: "tracked" }
+      : null;
+  let seq = await allocSeq(
+    ctx.db,
+    ctx.session,
+    ctx.storeId,
+    2 + (writer?.size ?? 0),
+    writer?.flags,
+  );
+  const next = () => seq++;
+  const movement = movementDoc(ctx, {
     id: payload.movementId,
     productId: payload.productId,
     type: payload.type,
     qtyDelta: payload.qtyDelta,
     note: payload.note,
-    syncSeq: first + 1,
+    batchId,
+    costDelta,
+    reason: payload.reason,
+    syncSeq: next(),
   });
   await movements.insertOne(movement, { session: ctx.session });
+  const batchDocs = writer ? await writer.write(next) : [];
 
   const updated = await products.findOneAndUpdate(
     { _id: payload.productId, storeId: ctx.storeId },
     {
       $inc: { stock: payload.qtyDelta, version: 1 },
       $set: {
-        syncSeq: first,
+        syncSeq: next(),
         "fieldVersions.stock": product.version + 1,
+        ...(tracked
+          ? { ...tracked, "fieldVersions.stockStatus": product.version + 1 }
+          : {}),
         updatedAt:
           ctx.opCreatedAt > product.updatedAt
             ? ctx.opCreatedAt
@@ -337,10 +432,16 @@ export async function stockAdjust(
       stock: product.stock + payload.qtyDelta,
       type: payload.type,
       note: payload.note,
+      ...(batchId ? { batchId, costDelta } : {}),
+      ...(payload.reason ? { reason: payload.reason } : {}),
     },
   });
   return {
     status: "applied",
-    docs: [productChange(updated ?? product), movementChange(movement)],
+    docs: [
+      productChange(updated ?? product),
+      movementChange(movement),
+      ...batchDocs,
+    ],
   };
 }

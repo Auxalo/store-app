@@ -13,10 +13,13 @@ import {
   DrawerHeader,
   DrawerTitle,
 } from "@/components/ui/drawer";
+import { useClockProblem, useShopToday } from "@/hooks/use-batches";
 import { useBusinessType } from "@/hooks/use-business-type";
 import { useFormat } from "@/i18n/use-format";
 import { refocusOnComputer } from "@/lib/focus";
 import { useCart } from "@/stores/cart";
+import { useCartAllocation } from "./batch-allocation";
+import { BatchPickerDialog, ClockBanner, CompleteQuestion } from "./batch-ui";
 import { CartPanel } from "./cart-panel";
 import { ProductPicker } from "./product-picker";
 import { ReceiptDialog } from "./receipt-dialog";
@@ -46,6 +49,21 @@ function cycleLevel() {
   setLevel(line.key, levels[(at + 1) % levels.length].base);
 }
 
+/** The line whose batch Alt+B chooses: the one being edited, else the newest with batches. */
+function batchLineKey(): string | null {
+  const { lines } = useCart.getState();
+  const focused =
+    document.activeElement instanceof HTMLElement
+      ? document.activeElement
+          .closest<HTMLElement>("[data-line-key]")
+          ?.getAttribute("data-line-key")
+      : null;
+  const line =
+    lines.find((l) => l.key === focused && l.trackBatch) ??
+    [...lines].reverse().find((l) => l.trackBatch);
+  return line?.key ?? null;
+}
+
 export function PosScreen() {
   const t = useTranslations();
   const f = useFormat();
@@ -69,6 +87,14 @@ export function PosScreen() {
     setReceiptId(saleId);
   }, []);
   const sale = useCompleteSale(onSold);
+  // Batches (pharmacy): each batched line is allocated as the cart changes; none for a grocery cart.
+  const batches = useCartAllocation();
+  const [pickerKey, setPickerKey] = useState<string | null>(null);
+  const pickerLine = lines.find((l) => l.key === pickerKey) ?? null;
+  const hasBatched = lines.some((l) => l.trackBatch);
+  // Ticks (at midnight) only while there is a batched line to look at.
+  const today = useShopToday(pharmacy && hasBatched);
+  const clock = useClockProblem(pharmacy && hasBatched);
 
   const closeReceipt = () => {
     setReceiptId(null);
@@ -86,6 +112,10 @@ export function PosScreen() {
   });
   // Only a pharmacy sells in levels. Elsewhere the keys stay free (Option+U types an umlaut on a Mac).
   useHotkeys("alt+u", () => cycleLevel(), { ...opts, enabled: pharmacy });
+  useHotkeys("alt+b", () => setPickerKey(batchLineKey()), {
+    ...opts,
+    enabled: pharmacy,
+  });
 
   const cartPanel = (
     <CartPanel
@@ -93,6 +123,9 @@ export function PosScreen() {
       onOpenCustomer={() => setCustomerOpen(true)}
       customerOpen={customerOpen}
       onCustomerOpenChange={setCustomerOpen}
+      batches={batches}
+      today={today}
+      onChooseBatch={setPickerKey}
     />
   );
 
@@ -102,6 +135,7 @@ export function PosScreen() {
       data-testid="pos"
     >
       <section className="flex h-[calc(100dvh-13.5rem)] min-h-0 min-w-0 flex-1 flex-col lg:h-[calc(100dvh-8.5rem)]">
+        {clock ? <ClockBanner /> : null}
         <ProductPicker searchRef={searchRef} />
         <p className="mt-2 hidden text-xs text-muted-foreground lg:block">
           {t(pharmacy ? "pos.shortcutsPharmacy" : "pos.shortcuts")}
@@ -159,6 +193,19 @@ export function PosScreen() {
       )}
 
       <ReceiptDialog saleId={receiptId} onClose={closeReceipt} />
+      {pharmacy ? (
+        <>
+          <BatchPickerDialog
+            line={pickerLine}
+            batches={
+              pickerLine ? batches?.get(pickerLine.productId) : undefined
+            }
+            today={today}
+            onClose={() => setPickerKey(null)}
+          />
+          <CompleteQuestion pending={sale.pending} onAnswer={sale.answer} />
+        </>
+      ) : null}
     </div>
   );
 }

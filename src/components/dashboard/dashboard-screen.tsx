@@ -10,6 +10,7 @@ import {
   TrendingUp,
   type Users,
 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -24,6 +25,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useOnlineDashboard } from "@/data/dashboard";
 import { useList, useTotals } from "@/data/hooks";
 import { useDataMode } from "@/data/mode-store";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useSetting } from "@/hooks/use-setting";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
@@ -37,6 +39,15 @@ import { usePreferences } from "@/stores/preferences";
 import { CashDrawerCard } from "./cash-drawer-card";
 import { StoreWorth } from "./store-worth";
 
+// A pharmacy's expiry and stock cards: never loaded for a grocery shop.
+const PharmacyDashboardCards = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/dashboard-cards").then(
+      (m) => m.PharmacyDashboardCards,
+    ),
+  { ssr: false },
+);
+
 /** The owner's morning view: today in numbers, what is running low, and the last few sales. */
 export function DashboardScreen() {
   const t = useTranslations("dashboard");
@@ -46,6 +57,8 @@ export function DashboardScreen() {
   const { role } = useProfile();
   const timeZone = usePreferences((s) => s.timeZone);
   const [days, setDays] = useState<"days7" | "days30">("days7");
+  const pharmacyCards =
+    useBusinessType() === "pharmacy" && can(role, "stock.adjust");
 
   const showProfit = can(role, "profit.view");
   // The worth figures are made of cost prices, so they go only to people who may see those.
@@ -216,6 +229,8 @@ export function DashboardScreen() {
       </Button>
 
       <CashDrawerCard />
+
+      {pharmacyCards ? <PharmacyDashboardCards /> : null}
 
       <div
         className={cn(

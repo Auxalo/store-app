@@ -2,15 +2,17 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getSyncDeps } from "@/server/deps";
 import { requireDevice } from "@/server/device-request";
-import { errorResponse } from "@/server/http";
+import { errorResponse, HttpError } from "@/server/http";
 import { billingStamp } from "@/server/shop-status";
-import { handlePull } from "@/server/sync/pull";
+import { handlePull, UpgradeRequiredError } from "@/server/sync/pull";
 
 export const dynamic = "force-dynamic";
 
 const querySchema = z.object({
   cursor: z.coerce.number().int().min(0).default(0),
   limit: z.coerce.number().int().min(1).max(1000).optional(),
+  /** The app's version. A shop that uses batches is only sent to an app that reads them. */
+  v: z.string().max(40).optional(),
 });
 
 /** Returns changes made by any device after `cursor`, and the shop's billing. */
@@ -23,11 +25,22 @@ export async function GET(request: Request) {
       Object.fromEntries(new URL(request.url).searchParams),
     );
     const [page, billing] = await Promise.all([
-      handlePull(db, device.storeId, query.cursor, query.limit),
+      // An app that does not say its version is an old one (from before batches).
+      handlePull(
+        db,
+        device.storeId,
+        query.cursor,
+        query.limit,
+        query.v ?? "0.0.0",
+      ),
       billingStamp(db, device.storeId),
     ]);
     return NextResponse.json({ ...page, billing });
   } catch (error) {
-    return errorResponse(error);
+    return errorResponse(
+      error instanceof UpgradeRequiredError
+        ? new HttpError(426, "UPGRADE_REQUIRED")
+        : error,
+    );
   }
 }

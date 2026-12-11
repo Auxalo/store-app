@@ -1,5 +1,6 @@
 import type { BillingStamp } from "@/billing/state";
 import type { CommandType, SyncCollection } from "@/commands/definitions";
+import type { AllocationPart, BatchStatus } from "@/lib/batches";
 import type { PackLevel, PriceRef } from "@/lib/packs";
 import type { UnitCode } from "@/lib/units";
 import type { ExpenseCategory } from "@/schemas/expense";
@@ -61,10 +62,56 @@ export interface Product extends SyncedBase {
   aliases?: string;
   /** The most discount it may get, in basis points: 0 = never discounted; absent/null = no limit. */
   maxDiscountBp?: number | null;
+  /** Its stock is kept in batches with an expiry. Absent/false: no batches (every grocery item). */
+  trackBatch?: boolean;
+  /** "uncounted": its stock has not been entered yet (quick-added or migrated). */
+  stockStatus?: "uncounted" | "tracked";
   /** Normalized words for the search index. Computed on this device, never synced. */
   searchWords: string[];
   /** Normalised name, so lists sort A-Z the same way on the device and the server. */
   nameKey?: string;
+}
+
+/**
+ * A batch (lot) of a product: its own batch no., expiry, printed MRP and cost (see
+ * src/lib/batches.ts). `qty`, `costTotal` and `costQty` are sums of the stock movements that name
+ * the batch (`batchId`), kept up to date as they are written.
+ */
+export interface Batch extends SyncedBase {
+  productId: string;
+  /** As printed; may be "". */
+  batchNo: string;
+  /** Normalised batch no. (batchKey). */
+  batchKey: string;
+  /** "YYYY-MM-DD"; "9999-12-31" = no expiry printed. */
+  expiry: string;
+  mfgDate?: string | null;
+  /** Printed MRP in poisha for `mrpPer` base units. */
+  mrp?: number | null;
+  mrpPer?: number | null;
+  /** The highest MRP this batch has ever had. */
+  mrpMax?: number;
+  previousMrp?: number | null;
+  previousMrpPer?: number | null;
+  mrpChangedAt?: string | null;
+  /** The box size it was bought in, when it differs from the product's box. */
+  boxBase?: number | null;
+  /** Milli base units on hand: Σ qtyDelta of its movements. Can go below zero (offline oversell). */
+  qty: number;
+  /** Poisha: Σ costDelta of its movements. */
+  costTotal: number;
+  /** Milli base units: Σ qtyDelta of its movements that carry a costDelta (sales carry none). */
+  costQty: number;
+  supplierId?: string | null;
+  firstPurchaseId?: string | null;
+  /** "YYYY-MM-DD" it came in; "1970-01-01" for the old-stock batch a pool was turned into. */
+  receivedAt: string;
+  status: BatchStatus;
+  mergedInto?: string | null;
+  quarantineOf?: string | null;
+  /** Made by a sale that named a batch the server had not heard of yet; filled in later. */
+  stub?: boolean;
+  note?: string;
 }
 
 /** One line of the stock ledger. Append-only: stock is the sum of movements, never overwritten. */
@@ -78,6 +125,12 @@ export interface StockMovement {
   note: string;
   refType?: string | null;
   refId?: string | null;
+  /** The batch it moved; null or absent: the pool. */
+  batchId?: string | null;
+  /** Poisha of cost it moved into (+) or out of (−) the batch. Sales carry none. */
+  costDelta?: number;
+  /** Why (a write-off reason code: "expired", "damaged", ...). */
+  reason?: string;
   createdAt: string;
   createdBy: string;
   deviceId: string;
@@ -147,6 +200,8 @@ export interface Sale {
   voidedBy?: string | null;
   deletedAt?: string | null;
   syncSeq?: number;
+  /** What the server noticed about it when it arrived (expiredBatch, staleMrp, ...). */
+  flags?: string[];
 }
 
 /** A sale line, copied at sale time so the receipt never changes when a product is edited. */
@@ -164,6 +219,8 @@ export interface SaleItem {
   factor?: number;
   /** The MRP the line was priced from (pharmacy). */
   priceRef?: PriceRef;
+  /** The batches (and pool) its base units came from. Absent: no batches (every grocery line). */
+  batches?: AllocationPart[];
   /** Prices and cost per 1 of `unit`. */
   listPrice: number;
   unitPrice: number;
@@ -242,6 +299,13 @@ export interface Purchase {
   version: number;
   deletedAt?: string | null;
   syncSeq?: number;
+  /** Pools turned into old-stock batches by this purchase (pharmacy). */
+  poolToBatch?: Array<{
+    productId: string;
+    batchId: string;
+    mrp: number;
+    mrpPer: number;
+  }>;
 }
 
 export interface PurchaseItem {
@@ -251,10 +315,27 @@ export interface PurchaseItem {
   productName: string;
   productNameBn: string;
   unit: UnitCode;
+  /** Milli units of `unit` paid for. */
   qty: number;
   unitCost: number;
   discount: number;
   lineTotal: number;
+  /** Base units in one of `unit`. Absent = 1 (every older line). */
+  factor?: number;
+  /** Milli units of `unit` that came free. */
+  freeQty?: number;
+  /** The batch it came into, and what the invoice said of it (pharmacy). */
+  batchId?: string | null;
+  batchNo?: string;
+  expiry?: string | null;
+  mfgDate?: string | null;
+  mrp?: number;
+  mrpPer?: number;
+  boxBase?: number;
+  /** Its share of the purchase's cost after all discounts (poisha): what it added to the batch. */
+  landed?: number;
+  /** What the server noticed (mrpMismatch, expiryMismatch). */
+  flags?: string[];
   createdAt: string;
 }
 
@@ -336,8 +417,16 @@ export interface ReturnLine {
   qtyBase?: number;
   /** Refund per unit (the sale price, or for purchases the cost). */
   unitAmount: number;
-  /** What went back for this whole line, after discounts (a sale return). */
+  /** What went back for this whole line, after discounts (a sale return; a purchase return's value). */
   amount?: number;
+  /** A sale return: which batches (null: the pool) each part went back to, milli base units. */
+  batches?: Array<{ batchId: string | null; qty: number }>;
+  /** A purchase return: the batch it left. */
+  batchId?: string | null;
+  /** Put back into stock; absent: the return's own `restock`. */
+  restock?: boolean;
+  /** Why it was not put back. */
+  discardReason?: string;
 }
 
 /** A return keeps the original invoice untouched; it is its own record. */

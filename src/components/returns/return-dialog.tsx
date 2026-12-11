@@ -15,14 +15,20 @@ import type { Product } from "@/db/local/types";
 import { useBusinessType } from "@/hooks/use-business-type";
 import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { formatExpiry } from "@/lib/expiry";
 import { newId } from "@/lib/ids";
 import { type Level, levelsOf, mayHaveLevels } from "@/lib/packs";
+import { purchaseReturnValue } from "@/lib/purchase-math";
 import {
+  allocationsLeft,
   creditShare,
+  defaultReturnBatches,
   lineNets,
+  type ReturnedPart,
   refundFor,
   returnedQuantities,
   type SettleMode,
+  type SoldAllocation,
   splitFor,
 } from "@/lib/refund";
 import { cn } from "@/lib/utils";
@@ -45,6 +51,14 @@ interface Candidate {
   /** Sold and returned before, in milli base units. */
   itemQty: number;
   returnedBefore: number;
+  /**
+   * A sale line of a medicine kept in batches: the batches it was sold from (with what is still
+   * with the customer of each) and what came back of it before. Absent on every grocery line.
+   */
+  allocations?: Array<SoldAllocation & { batchNo?: string; left: number }>;
+  returnedParts?: ReturnedPart[];
+  /** A purchase line's landed cost (a pharmacy line): what goes back is worth its share of it. */
+  landed?: number;
 }
 
 /** What the person is returning of a line: a quantity in the unit they chose (any level). */
@@ -54,6 +68,10 @@ interface Pick {
   /** Base units in one of it; absent = the unit the line was sold in. */
   factor?: number;
   unit?: Candidate["unit"];
+  /** The batches it goes back to, as the person chose them (absent: the default). */
+  batches?: Array<{ batchId: string | null; qty: number }>;
+  /** "ব্লিস্টার খোলা / নষ্ট": opened or damaged, not put back on the shelf. */
+  discard?: boolean;
 }
 
 const factorOf = (c: Candidate, pick?: Pick) => pick?.factor ?? c.factor;
@@ -94,9 +112,18 @@ export function ReturnDialog({
       | undefined;
     if (!parent) return null;
     const items = parent.items ?? [];
+    // A purchase line in packs (a box of 30) counts in base units too, free goods included.
     const factors = items.map((item) => ({
-      factor: kind === "sale" ? Number(item.factor ?? 1) || 1 : 1,
+      factor: Number(item.factor ?? 1) || 1,
     }));
+    const bought = items.map(
+      (item) =>
+        Number(item.qty) +
+        (kind === "purchase" ? Number(item.freeQty ?? 0) : 0),
+    );
+    const earlier = (loaded.extra.returns ?? []).filter(
+      (r) => r.kind === kind && r.status !== "voided",
+    );
     // What came back already, in base units (an older return without a level counts in the line's).
     const returned = returnedQuantities(
       (loaded.extra.returns ?? [])
@@ -131,7 +158,40 @@ export function ReturnDialog({
             Number(parent.rounding ?? 0),
           )
         : [];
+    const partsOf = (itemIndex: number, factor: number): ReturnedPart[] =>
+      earlier.flatMap((r) =>
+        ((r.lines ?? []) as Array<Record<string, unknown>>)
+          .filter((l) => l.itemIndex === itemIndex)
+          .map((l) => ({
+            base:
+              Number(l.qtyBase ?? 0) ||
+              Number(l.qty) * (Number(l.factor ?? 0) || factor),
+            batches: l.batches as ReturnedPart["batches"],
+          })),
+      );
+    const allocationsOf = (
+      item: Record<string, unknown>,
+      itemIndex: number,
+    ): {
+      allocations?: Candidate["allocations"];
+      returnedParts?: ReturnedPart[];
+    } => {
+      const sold = item.batches as
+        | Array<SoldAllocation & { batchNo?: string }>
+        | undefined;
+      if (kind !== "sale" || !sold?.length) return {};
+      const returnedParts = partsOf(itemIndex, factors[itemIndex].factor);
+      const left = allocationsLeft(sold, returnedParts);
+      return {
+        allocations: sold.map((a, i) => ({ ...a, left: left[i] })),
+        returnedParts,
+      };
+    };
     const candidates: Candidate[] = items.map((item, itemIndex) => ({
+      ...allocationsOf(item, itemIndex),
+      ...(kind === "purchase" && typeof item.landed === "number"
+        ? { landed: item.landed }
+        : {}),
       itemIndex,
       productId: String(item.productId),
       productName: String(item.productName),
@@ -139,11 +199,11 @@ export function ReturnDialog({
       unit: item.unit as Candidate["unit"],
       factor: factors[itemIndex].factor,
       remaining:
-        Number(item.qty) * factors[itemIndex].factor -
+        bought[itemIndex] * factors[itemIndex].factor -
         (returned.get(itemIndex) ?? 0),
       amount: Number("unitPrice" in item ? item.unitPrice : item.unitCost),
       net: nets[itemIndex] ?? 0,
-      itemQty: Number(item.qty) * factors[itemIndex].factor,
+      itemQty: bought[itemIndex] * factors[itemIndex].factor,
       returnedBefore: returned.get(itemIndex) ?? 0,
     }));
     // What this sale paid with store credit, and how much of the sale has been refunded already.
@@ -179,9 +239,21 @@ export function ReturnDialog({
           c.returnedBefore,
           baseOf(c, picks[c.itemIndex]),
         )
-      : returnTotal([
-          { qty: picks[c.itemIndex]?.qty ?? 0, unitCost: c.amount },
-        ]);
+      : c.landed !== undefined
+        ? purchaseReturnValue(
+            c.landed,
+            c.itemQty,
+            c.returnedBefore,
+            baseOf(c, picks[c.itemIndex]),
+          )
+        : returnTotal([
+            {
+              qty: picks[c.itemIndex]?.qty ?? 0,
+              unitCost: Math.round(
+                (c.amount * factorOf(c, picks[c.itemIndex])) / c.factor,
+              ),
+            },
+          ]);
   const total = chosen.reduce((sum, c) => sum + refundOf(c), 0);
   // How the refund is settled: what the customer (or the shop, for a supplier) still owes comes off
   // first, so cash never leaves the till for money that is also still owed.
@@ -210,7 +282,18 @@ export function ReturnDialog({
   );
   const keptAsCredit = split.credited - offDue;
   const needsChoice = hasParty && chosenMode === null;
-  const canSave = chosen.length > 0 && !saving && !needsChoice;
+  // Batches chosen by hand must add up to what comes back.
+  const batchesOff = chosen.some((c) => {
+    const pick = picks[c.itemIndex];
+    return (
+      !!pick?.batches &&
+      pick.batches.reduce((n, b) => n + b.qty, 0) !== baseOf(c, pick)
+    );
+  });
+  // The whole-return "put back into stock" is for lines without batches; a medicine line says so
+  // itself ("ব্লিস্টার খোলা / নষ্ট").
+  const anyPlain = candidates.some((c) => c.remaining > 0 && !c.allocations);
+  const canSave = chosen.length > 0 && !saving && !needsChoice && !batchesOff;
   const nothingLeft = data && candidates.every((c) => c.remaining <= 0);
   const name = (c: Candidate) => c.productName;
 
@@ -223,7 +306,24 @@ export function ReturnDialog({
         const factor = factorOf(c, pick);
         // A line sold in packs, or returned in another level, says its level and its base units;
         // a grocery line is sent exactly as before.
-        const levelled = kind === "sale" && (c.factor !== 1 || factor !== 1);
+        const levelled =
+          c.factor !== 1 || factor !== 1 || c.landed !== undefined;
+        const base = baseOf(c, pick);
+        // A medicine line: the batches it goes back to, and whether it goes back on the shelf.
+        const batched =
+          kind === "sale" && c.allocations
+            ? {
+                batches:
+                  pick.batches?.filter((b) => b.qty > 0) ??
+                  defaultReturnBatches(
+                    c.allocations,
+                    c.returnedParts ?? [],
+                    base,
+                  ),
+                restock: !pick.discard,
+                ...(pick.discard ? { discardReason: "blister_opened" } : {}),
+              }
+            : {};
         return {
           itemIndex: c.itemIndex,
           productId: c.productId,
@@ -231,14 +331,18 @@ export function ReturnDialog({
           productNameBn: c.productNameBn,
           unit: pick.unit ?? c.unit,
           qty: pick.qty,
-          ...(levelled ? { factor, qtyBase: pick.qty * factor } : {}),
+          ...(levelled ? { factor, qtyBase: base } : {}),
+          ...batched,
           ...(kind === "sale"
             ? {
                 // Per 1 of the unit it comes back in.
                 unitPrice: Math.round((c.amount * factor) / c.factor),
                 amount: refundOf(c),
               }
-            : { unitCost: c.amount }),
+            : {
+                // Per 1 of the unit it goes back in.
+                unitCost: Math.round((c.amount * factor) / c.factor),
+              }),
         };
       });
       if (kind === "sale")
@@ -444,7 +548,13 @@ export function ReturnDialog({
               ) : null}
             </Field>
 
-            {kind === "sale" ? (
+            {batchesOff ? (
+              <p className="text-xs text-destructive" role="alert">
+                {t("pharmacy.returns.batchesOff")}
+              </p>
+            ) : null}
+
+            {kind === "sale" && anyPlain ? (
               <Field orientation="horizontal">
                 <Checkbox
                   id="restock"
@@ -499,7 +609,7 @@ export function ReturnDialog({
  * that can come back follows the unit.
  */
 function ReturnRow({
-  kind,
+  kind: _kind,
   candidate: c,
   name,
   pick,
@@ -520,7 +630,7 @@ function ReturnRow({
   const businessType = useBusinessType();
   const loaded = useRecord(
     "products",
-    kind === "sale" && mayHaveLevels(businessType, c) ? c.productId : null,
+    mayHaveLevels(businessType, c) ? c.productId : null,
   );
   const product = loaded.record as Product | undefined;
   const levels: Level[] =
@@ -554,9 +664,17 @@ function ReturnRow({
           unit={unit}
           min={0}
           max={max}
-          onValue={(q) => onPick({ ...pick, qty: q })}
+          onValue={(q) => onPick({ ...pick, qty: q, batches: undefined })}
         />
       </div>
+      {c.allocations && (pick?.qty ?? 0) > 0 ? (
+        <BatchChoice
+          candidate={c}
+          pick={pick as Pick}
+          onPick={onPick}
+          baseUnit={product?.unit ?? c.unit}
+        />
+      ) : null}
       {levels.length > 1 ? (
         <div className="flex flex-wrap gap-1" data-testid="return-unit-chips">
           <span className="sr-only">{t("pos.unitChips")}</span>
@@ -569,7 +687,12 @@ function ReturnRow({
                 aria-pressed={on}
                 // Changing the unit starts the count again (4 strips are not 4 tablets).
                 onClick={() =>
-                  onPick({ qty: 0, factor: level.base, unit: level.unit })
+                  onPick({
+                    qty: 0,
+                    factor: level.base,
+                    unit: level.unit,
+                    discard: pick?.discard,
+                  })
                 }
                 className={cn(
                   "rounded-full border px-2.5 py-0.5 text-xs transition-colors",
@@ -585,5 +708,129 @@ function ReturnRow({
         </div>
       ) : null}
     </li>
+  );
+}
+
+/**
+ * A medicine line coming back: which batch it goes back to (the sale's own, latest expiry first,
+ * unless the person changes it) and whether it goes back on the shelf at all ("ব্লিস্টার খোলা /
+ * নষ্ট": an opened or damaged strip is not restocked).
+ */
+function BatchChoice({
+  candidate: c,
+  pick,
+  onPick,
+  baseUnit,
+}: {
+  candidate: Candidate;
+  pick: Pick;
+  onPick: (pick: Pick) => void;
+  /** The product's base unit: batches hold base units. */
+  baseUnit: Candidate["unit"];
+}) {
+  const t = useTranslations("pharmacy.returns");
+  const f = useFormat();
+  const { name: unitName } = useUnits();
+  const base = baseOf(c, pick);
+  const allocations = c.allocations ?? [];
+  // One entry per batch (a line may have drawn on the same batch twice).
+  const byBatch = new Map<
+    string | null,
+    { batchId: string | null; batchNo?: string; expiry?: string; left: number }
+  >();
+  for (const a of allocations) {
+    const seen = byBatch.get(a.batchId);
+    if (seen) seen.left += a.left;
+    else
+      byBatch.set(a.batchId, {
+        batchId: a.batchId,
+        batchNo: a.batchNo,
+        expiry: a.expiry,
+        left: a.left,
+      });
+  }
+  const choices = [...byBatch.values()];
+  const shown =
+    pick.batches ??
+    defaultReturnBatches(allocations, c.returnedParts ?? [], base);
+  const label = (b: {
+    batchId: string | null;
+    batchNo?: string;
+    expiry?: string;
+  }) =>
+    b.batchId === null
+      ? t("pool")
+      : [b.batchNo || "—", b.expiry ? formatExpiry(b.expiry) : ""]
+          .filter(Boolean)
+          .join(" · ");
+  const qtyText = (milli: number) => `${f.qty(milli)} ${unitName(baseUnit)}`;
+
+  return (
+    <div
+      className="flex flex-col gap-1.5 rounded-md bg-muted/40 p-2 text-xs"
+      data-testid="return-batches"
+    >
+      {choices.length > 1 ? (
+        <>
+          <span className="text-muted-foreground">{t("toBatch")}</span>
+          <ul className="flex flex-col gap-1">
+            {choices.map((b) => {
+              const qty = shown.find((x) => x.batchId === b.batchId)?.qty ?? 0;
+              return (
+                <li
+                  key={b.batchId ?? "pool"}
+                  className="flex items-center gap-2"
+                >
+                  <span className="min-w-0 flex-1 truncate font-mono">
+                    {label(b)}
+                  </span>
+                  <span className="text-muted-foreground">
+                    {t("upTo", { value: qtyText(b.left) })}
+                  </span>
+                  <QtyField
+                    aria-label={t("toBatch")}
+                    className="h-8 w-20 text-center"
+                    value={qty}
+                    unit={baseUnit}
+                    min={0}
+                    max={b.left}
+                    onValue={(q) =>
+                      onPick({
+                        ...pick,
+                        batches: choices.map((x) => ({
+                          batchId: x.batchId,
+                          qty:
+                            x.batchId === b.batchId
+                              ? q
+                              : (shown.find((y) => y.batchId === x.batchId)
+                                  ?.qty ?? 0),
+                        })),
+                      })
+                    }
+                    data-testid="return-batch-qty"
+                  />
+                </li>
+              );
+            })}
+          </ul>
+        </>
+      ) : (
+        <span className="text-muted-foreground">
+          {t("toBatchOne", { batch: label(choices[0] ?? { batchId: null }) })}
+        </span>
+      )}
+      <label
+        htmlFor={`return-discard-${c.itemIndex}`}
+        className="flex items-center gap-2"
+      >
+        <Checkbox
+          id={`return-discard-${c.itemIndex}`}
+          checked={!!pick.discard}
+          onCheckedChange={(v) => onPick({ ...pick, discard: v === true })}
+          data-testid="return-discard"
+        />
+        <span>{t("discard")}</span>
+      </label>
+    </div>
   );
 }

@@ -4,6 +4,7 @@ import { useTranslations } from "next-intl";
 import type { StoreProfile } from "@/components/settings/settings-screen";
 import type { Sale, SaleItem } from "@/db/local/types";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
+import { usePharmacyReceipt } from "@/hooks/use-pharmacy";
 import { useSetting } from "@/hooks/use-setting";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
@@ -40,6 +41,9 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
   const itemName = (i: SaleItem) => i.productName;
   // One tax line: "IVA €1,73" (all rates together, no percentages).
   const taxLine = receiptTaxLine(sale, t("tax"));
+  // A pharmacy's licence and pharmacist under the name, and a batch line under each item.
+  const pharmacy = usePharmacyReceipt();
+  const pharmacyHeader = pharmacy.header(sale);
 
   return (
     <div
@@ -56,6 +60,11 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
         <p className="text-base font-bold">{profile.name || storeName}</p>
         {profile.address ? <p>{profile.address}</p> : null}
         {profile.phone ? <p>{profile.phone}</p> : null}
+        {pharmacyHeader.map((line) => (
+          <p key={line} data-testid="receipt-pharmacy-header">
+            {line}
+          </p>
+        ))}
         {sale.status === "voided" ? (
           <p className="mt-1 border border-black px-1 font-bold">
             {t("cancelled")}
@@ -97,6 +106,14 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
                   {f.money(item.unitPrice)}
                   {item.discount > 0 ? ` − ${f.money(item.discount)}` : ""}
                 </div>
+                {pharmacy.batchLine(item) ? (
+                  <div
+                    className="text-[0.9em] opacity-70"
+                    data-testid="receipt-batch-line"
+                  >
+                    {pharmacy.batchLine(item)}
+                  </div>
+                ) : null}
               </td>
               <td className="whitespace-nowrap py-0.5 text-end">
                 {f.qty(item.qty)} {tu(item.unit)}

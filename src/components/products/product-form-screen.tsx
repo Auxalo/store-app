@@ -164,6 +164,7 @@ const makeFormSchema = (
       mrpFor: z.enum(["base", "strip", "box"]),
       aliases: z.string().trim().max(200),
       noDiscount: z.boolean(),
+      trackBatch: z.boolean(),
     })
     .superRefine((v, ctx) => {
       if (v.mrp.trim() === "") {
@@ -311,6 +312,8 @@ function ProductForm({
       isActive: product?.isActive ?? true,
       taxId: product?.taxId || DEFAULT_TAX,
       ...packDefaults(product),
+      // A pharmacy's new medicine keeps batches and expiry unless told otherwise.
+      trackBatch: product ? product.trackBatch === true : pharmacy,
     },
   });
   const unit = watch("unit");
@@ -428,6 +431,7 @@ function ProductForm({
                 ? { aliases: pharmacyFields.aliases }
                 : {}),
               ...(v.noDiscount ? { maxDiscountBp: 0 } : {}),
+              ...(v.trackBatch ? { trackBatch: true } : {}),
             }
           : {};
         await run("product.create", {
@@ -473,6 +477,9 @@ function ProductForm({
             changes.aliases = pharmacyFields.aliases;
           if (pharmacyFields.maxDiscountBp !== was.maxDiscountBp)
             changes.maxDiscountBp = pharmacyFields.maxDiscountBp;
+          // Turning batches on keeps the stock there is as stock in no batch (the pool).
+          if (v.trackBatch !== (product.trackBatch === true))
+            changes.trackBatch = v.trackBatch;
           // The unit is only part of the edit when it changed (or the packs did, above).
           if (changes.unit === product.unit && !("packs" in changes))
             delete changes.unit;
@@ -807,6 +814,26 @@ function ProductForm({
                 </Field>
               )}
             />
+            <Controller
+              control={control}
+              name="trackBatch"
+              render={({ field }) => (
+                <Field orientation="horizontal">
+                  <Switch
+                    id="f-trackBatch"
+                    checked={field.value}
+                    onCheckedChange={field.onChange}
+                    data-testid="track-batch"
+                  />
+                  <FieldLabel htmlFor="f-trackBatch">
+                    {t("pharmacy.trackBatch")}
+                    <span className="block text-xs font-normal text-muted-foreground">
+                      {t("pharmacy.trackBatchHint")}
+                    </span>
+                  </FieldLabel>
+                </Field>
+              )}
+            />
           </>
         ) : null}
 
@@ -863,6 +890,7 @@ function packDefaults(product?: Product) {
     mrpFor,
     aliases: product?.aliases ?? "",
     noDiscount: product?.maxDiscountBp === 0,
+    trackBatch: product?.trackBatch === true,
   };
 }
 

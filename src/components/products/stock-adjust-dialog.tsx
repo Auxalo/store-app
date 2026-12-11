@@ -22,14 +22,50 @@ import {
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useCommand } from "@/data/hooks";
 import type { Product } from "@/db/local/types";
+import { useBatchesOf } from "@/hooks/use-batches";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { poolQty } from "@/lib/batches";
 import { newId } from "@/lib/ids";
 import { parseQty, roundToUnit } from "@/lib/qty";
 import { MANUAL_MOVEMENT_TYPES } from "@/schemas/product";
 
 type Mode = "set" | "add" | "remove";
 type Reason = (typeof MANUAL_MOVEMENT_TYPES)[number];
+
+/**
+ * What the dialog changes: the product's stock; for a medicine kept in batches, only its stock
+ * WITHOUT a batch (the pool). Its batches are changed from the batches card (write off, move,
+ * correct), never from here: taking stock off the product alone would leave the batches selling
+ * tablets that are gone. Null while the batches load.
+ */
+export function adjustableStock(
+  product: Pick<Product, "id" | "stock" | "trackBatch">,
+  batches: ReadonlyArray<{ productId: string; qty: number }> | undefined,
+): number | null {
+  if (!product.trackBatch) return product.stock;
+  return batches ? poolQty(product, batches) : null;
+}
+
+/** The +/− an entry makes ("set to 50" with 43 on hand is +7), and whether it may be saved. */
+export function adjustDelta(
+  mode: Mode,
+  amount: number | null,
+  onHand: number,
+): { delta: number; resulting: number; belowZero: boolean } {
+  const delta =
+    amount === null
+      ? 0
+      : mode === "set"
+        ? amount - onHand
+        : mode === "add"
+          ? amount
+          : -amount;
+  const resulting = onHand + delta;
+  // Taking stock out cannot leave less than nothing (a typo is far likelier than a real need). Sales
+  // can still take it below zero, and adding stock to bring it back is always fine.
+  return { delta, resulting, belowZero: delta < 0 && resulting < 0 };
+}
 
 /**
  * Changes stock the safe way: the dialog works out a +/− amount and records it as a movement.
@@ -73,27 +109,30 @@ function Form({ product, onClose }: { product: Product; onClose: () => void }) {
   const unit = units.name(product.unit);
   const amount = text.trim() === "" ? null : parseQty(text);
   const fits = amount !== null && roundToUnit(amount, decimals) === amount;
-  const delta =
-    amount === null
-      ? 0
-      : mode === "set"
-        ? amount - product.stock
-        : mode === "add"
-          ? amount
-          : -amount;
-  const resulting = product.stock + delta;
-  // Taking stock out cannot leave less than nothing (a typo is far likelier than a real need). Sales
-  // can still take it below zero, and adding stock to bring it back is always fine.
-  const belowZero = fits && delta < 0 && resulting < 0;
-  const canSave = fits && delta !== 0 && !belowZero && !saving;
+  // A medicine kept in batches: only its stock without a batch (no batch query for anything else).
+  const batches = useBatchesOf(product.trackBatch ? [product.id] : []);
+  const onHand = adjustableStock(
+    product,
+    batches ? (batches.get(product.id) ?? []) : undefined,
+  );
+  const stock = onHand ?? 0;
+  const loading = onHand === null;
+  const plan = adjustDelta(mode, amount, stock);
+  const delta = plan.delta;
+  const resulting = plan.resulting;
+  const belowZero = fits && plan.belowZero;
+  const canSave = fits && delta !== 0 && !belowZero && !saving && !loading;
 
   async function save() {
     if (!canSave) return;
     setSaving(true);
     try {
+      // The operation names its movement after itself, so undo and the server find it.
+      const id = newId();
       await run("stock.adjust", {
+        id,
         productId: product.id,
-        movementId: newId(),
+        movementId: `${id}:m0`,
         type: reason,
         qtyDelta: delta,
         note,
@@ -114,11 +153,19 @@ function Form({ product, onClose }: { product: Product; onClose: () => void }) {
     >
       <FieldGroup>
         <p className="text-sm">
-          {t("inventory.currentStock")}:{" "}
-          <span className="font-semibold">
-            {f.qty(product.stock)} {unit}
+          {product.trackBatch
+            ? t("inventory.poolStock")
+            : t("inventory.currentStock")}
+          :{" "}
+          <span className="font-semibold" data-testid="adjust-on-hand">
+            {f.qty(stock)} {unit}
           </span>
         </p>
+        {product.trackBatch ? (
+          <p className="text-xs text-muted-foreground">
+            {t("inventory.poolHint")}
+          </p>
+        ) : null}
 
         <Tabs value={mode} onValueChange={(v) => setMode(v as Mode)}>
           <TabsList className="w-full">
@@ -154,7 +201,7 @@ function Form({ product, onClose }: { product: Product; onClose: () => void }) {
               data-testid="below-zero"
             >
               {t("inventory.belowZero", {
-                value: `${f.qty(product.stock)} ${unit}`,
+                value: `${f.qty(stock)} ${unit}`,
               })}
             </FieldDescription>
           ) : fits && delta !== 0 ? (
@@ -166,7 +213,7 @@ function Form({ product, onClose }: { product: Product; onClose: () => void }) {
           ) : fits ? (
             <FieldDescription>
               {t("inventory.noChange", {
-                value: `${f.qty(product.stock)} ${unit}`,
+                value: `${f.qty(stock)} ${unit}`,
               })}
             </FieldDescription>
           ) : null}

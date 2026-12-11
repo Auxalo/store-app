@@ -2,7 +2,7 @@ import { applyServerDocs } from "@/db/local/apply-server";
 import type { StoreDB } from "@/db/local/db";
 import { setMeta } from "@/db/local/meta";
 import { undoneByRemoving } from "./engine";
-import { undoLocalEffects } from "./undo";
+import { undoLocalEffects, undoneInFull } from "./undo";
 
 /**
  * Settles an operation the server flagged as a conflict (both devices changed an important field).
@@ -76,6 +76,6 @@ export async function discardOperation(
     if (op.serverDoc) await applyServerDocs(db, op.collection, [op.serverDoc]);
     else if (undoneByRemoving(op))
       await db.table(op.collection).delete(op.entityId);
-    else await setMeta(db, "cursor", 0);
+    else if (!undoneInFull(op)) await setMeta(db, "cursor", 0);
   });
 }

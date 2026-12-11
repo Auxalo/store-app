@@ -1,3 +1,4 @@
+import { APP_VERSION } from "@/lib/app-version";
 import type { PullResponse, PushRequest, PushResponse } from "@/schemas/sync";
 
 export type TransportErrorKind =
@@ -78,7 +79,8 @@ export function createFetchTransport(
     pull: (cursor, limit) =>
       request<PullResponse>(
         fetchImpl,
-        `/api/sync/pull?cursor=${cursor}${limit ? `&limit=${limit}` : ""}`,
+        // (`v`: this app's version, so a shop that keeps batches can turn away an app too old to.)
+        `/api/sync/pull?cursor=${cursor}${limit ? `&limit=${limit}` : ""}&v=${encodeURIComponent(APP_VERSION)}`,
       ),
   };
 }

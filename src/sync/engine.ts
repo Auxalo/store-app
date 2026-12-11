@@ -174,10 +174,18 @@ async function applyPushResults(
           serverDoc: own[0],
           lastError: result.error ?? "REJECTED",
         });
-        // Take back what the operation did to the rest of the device (stock, balances, lines).
+        // Take back what the operation did to the rest of the device (stock, batches, balances,
+        // lines), then show what the server sent back of every record it touched (a refused
+        // purchase's batches and products as the server has them, not only the purchase).
         await undoLocalEffects(db, op);
-        if (own.length) await applyServerDocs(db, op.collection, own);
-        else if (undoneByRemoving(op))
+        for (const collection of SYNC_COLLECTIONS) {
+          await applyServerDocs(
+            db,
+            collection,
+            docs.filter((c) => c.collection === collection).map((c) => c.doc),
+          );
+        }
+        if (!own.length && undoneByRemoving(op))
           await db.table(op.collection).delete(op.entityId);
       }
     }

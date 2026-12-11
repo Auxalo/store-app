@@ -164,3 +164,98 @@ export function defaultDiscountBp(
     ? Math.min(policy.defaultDiscountBp, Math.max(0, cap))
     : policy.defaultDiscountBp;
 }
+
+/** The pharmacy's licences and pharmacists, for the receipt and the registers. A synced setting. */
+export const PHARMACY_PROFILE_SETTING_KEY = "pharmacy.profile";
+
+export const PHARMACY_ACCREDITATIONS = [
+  "none",
+  "model_pharmacy",
+  "model_medicine_shop",
+] as const;
+export type PharmacyAccreditation = (typeof PHARMACY_ACCREDITATIONS)[number];
+
+export const PHARMACIST_GRADES = ["A", "B", "C"] as const;
+
+export interface Pharmacist {
+  name: string;
+  /** Pharmacy Council registration no. (printed as typed, never localised). */
+  regNo: string;
+  grade: (typeof PHARMACIST_GRADES)[number];
+  /** "YYYY-MM-DD": working here from, and (when they left) until. */
+  from: string;
+  to?: string | null;
+}
+
+export interface PharmacyProfile {
+  drugLicenceNo: string;
+  drugLicenceExpiry: string | null;
+  tradeLicenceNo: string;
+  binNo: string;
+  dncLicenceNo: string;
+  dncLicenceExpiry: string | null;
+  accreditation: PharmacyAccreditation;
+  pharmacists: Pharmacist[];
+}
+
+export const EMPTY_PHARMACY_PROFILE: PharmacyProfile = {
+  drugLicenceNo: "",
+  drugLicenceExpiry: null,
+  tradeLicenceNo: "",
+  binNo: "",
+  dncLicenceNo: "",
+  dncLicenceExpiry: null,
+  accreditation: "none",
+  pharmacists: [],
+};
+
+const textOf = (value: unknown) => (typeof value === "string" ? value : "");
+const dateOf = (value: unknown) =>
+  typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : null;
+
+/** A saved value as a profile; anything missing or broken is empty. */
+export function pharmacyProfileOf(value: unknown): PharmacyProfile {
+  if (!value || typeof value !== "object") return EMPTY_PHARMACY_PROFILE;
+  const v = value as Record<string, unknown>;
+  const pharmacists = Array.isArray(v.pharmacists)
+    ? v.pharmacists.flatMap((raw): Pharmacist[] => {
+        if (!raw || typeof raw !== "object") return [];
+        const p = raw as Record<string, unknown>;
+        const grade = PHARMACIST_GRADES.find((g) => g === p.grade);
+        const from = dateOf(p.from);
+        if (!textOf(p.name) || !grade || !from) return [];
+        return [
+          {
+            name: textOf(p.name),
+            regNo: textOf(p.regNo),
+            grade,
+            from,
+            to: dateOf(p.to),
+          },
+        ];
+      })
+    : [];
+  return {
+    drugLicenceNo: textOf(v.drugLicenceNo),
+    drugLicenceExpiry: dateOf(v.drugLicenceExpiry),
+    tradeLicenceNo: textOf(v.tradeLicenceNo),
+    binNo: textOf(v.binNo),
+    dncLicenceNo: textOf(v.dncLicenceNo),
+    dncLicenceExpiry: dateOf(v.dncLicenceExpiry),
+    accreditation:
+      PHARMACY_ACCREDITATIONS.find((a) => a === v.accreditation) ?? "none",
+    pharmacists,
+  };
+}
+
+/** The pharmacist on duty on `day` ("YYYY-MM-DD"): the latest one who started by then and had not left. */
+export function pharmacistOn(
+  profile: Pick<PharmacyProfile, "pharmacists">,
+  day: string,
+): Pharmacist | null {
+  let current: Pharmacist | null = null;
+  for (const p of profile.pharmacists)
+    if (p.from <= day && (!p.to || p.to >= day))
+      if (!current || p.from > current.from) current = p;
+  return current;
+}

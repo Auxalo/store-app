@@ -2,6 +2,16 @@ import type { z } from "zod";
 import type { Permission } from "@/auth/permissions";
 import { methodSettingKey } from "@/lib/payment-methods";
 import { unitSettingKey } from "@/lib/units";
+import {
+  batchMergeInput,
+  batchMergePayload,
+  batchTransferInput,
+  batchTransferPayload,
+  batchUpdateInput,
+  batchUpdatePayload,
+  stockOpeningInput,
+  stockOpeningPayload,
+} from "@/schemas/batch";
 import { drawerSetInput, drawerSetPayload } from "@/schemas/cash-drawer";
 import {
   categoryCreateInput,
@@ -99,8 +109,22 @@ export const SYNC_COLLECTIONS = [
   "expenses",
   "returns",
   "cashDrawer",
+  // Batches (lots with an expiry). Pulled only by shops that have any (stores.usesBatches).
+  "batches",
 ] as const;
 export type SyncCollection = (typeof SYNC_COLLECTIONS)[number];
+
+/** Every batch id an operation names (null: the pool, which is no record). */
+const batchIds = (
+  ...lists: Array<
+    ReadonlyArray<{ batchId?: string | null } | undefined> | undefined
+  >
+): string[] => {
+  const ids = new Set<string>();
+  for (const list of lists)
+    for (const item of list ?? []) if (item?.batchId) ids.add(item.batchId);
+  return [...ids];
+};
 
 interface CommandDef {
   /** The collection of the record this command is "about" (used to clean up a rejected create). */
@@ -164,12 +188,76 @@ export const COMMANDS = {
     payload: productDeletePayload,
     entityIds: (p: { id: string }) => [p.id],
   },
+  // A stock change by hand, on the pool or on one batch (a newer one names its own id: its movement
+  // is `${id}:m0`, and that id leads so that undoing it finds the movement).
   "stock.adjust": {
     collection: "products",
     permission: "stock.adjust",
     input: stockAdjustInput,
     payload: stockAdjustPayload,
-    entityIds: (p: { productId: string }) => [p.productId],
+    entityIds: (p: {
+      id?: string;
+      productId: string;
+      batchId?: string | null;
+    }) => [
+      ...(p.id ? [p.id] : []),
+      p.productId,
+      ...(p.batchId ? [p.batchId] : []),
+    ],
+  },
+  // What is on the shelf when the shop starts: movements `${id}:m${i}` into batches (or the pool).
+  "stock.opening": {
+    collection: "products",
+    permission: "product.create",
+    input: stockOpeningInput,
+    payload: stockOpeningPayload,
+    entityIds: (p: {
+      id: string;
+      lines: Array<{ productId: string; batchId?: string | null }>;
+    }) => [
+      p.id,
+      ...new Set(p.lines.map((l) => l.productId)),
+      ...batchIds(p.lines),
+    ],
+  },
+  // A batch's status, note, MRP or mfg date (an MRP raise is the owner's; checked by the handlers).
+  "batch.update": {
+    collection: "batches",
+    permission: "stock.adjust",
+    input: batchUpdateInput,
+    payload: batchUpdatePayload,
+    entityIds: (p: { batchId: string }) => [p.batchId],
+  },
+  // Stock and its cost from one batch (or the pool) to another: `${id}:out` and `${id}:in`.
+  // Extending an expiry this way is the owner's (checked by the handlers).
+  "batch.transfer": {
+    collection: "batches",
+    permission: "stock.adjust",
+    input: batchTransferInput,
+    payload: batchTransferPayload,
+    entityIds: (p: {
+      id: string;
+      productId: string;
+      fromBatchId: string | null;
+      toBatchId: string | null;
+    }) => [
+      p.id,
+      p.productId,
+      ...batchIds([{ batchId: p.fromBatchId }, { batchId: p.toBatchId }]),
+    ],
+  },
+  // A whole batch into another (a typo'd batch no. or expiry): the source ends "merged".
+  "batch.merge": {
+    collection: "batches",
+    permission: "stock.adjust",
+    input: batchMergeInput,
+    payload: batchMergePayload,
+    entityIds: (p: {
+      id: string;
+      productId: string;
+      fromBatchId: string;
+      toBatchId: string;
+    }) => [p.id, p.productId, p.fromBatchId, p.toBatchId],
   },
   "customer.create": {
     collection: "customers",
@@ -197,15 +285,20 @@ export const COMMANDS = {
     permission: "sale.create",
     input: saleCreateInput,
     payload: saleCreatePayload,
-    // The sale, every product whose stock it moves, and the customer who may owe the balance.
+    // The sale, every product whose stock it moves, the customer who may owe the balance, and
+    // every batch its lines are taken from.
     entityIds: (p: {
       id: string;
       customerId: string | null;
-      lines: Array<{ productId: string }>;
+      lines: Array<{
+        productId: string;
+        batches?: Array<{ batchId: string | null }>;
+      }>;
     }) => [
       p.id,
       ...new Set(p.lines.map((l) => l.productId)),
       ...(p.customerId ? [p.customerId] : []),
+      ...batchIds(...p.lines.map((l) => l.batches)),
     ],
   },
   "sale.void": {
@@ -217,12 +310,13 @@ export const COMMANDS = {
       saleId: string;
       customerId: string | null;
       voidPayment?: boolean;
-      lines: Array<{ productId: string }>;
+      lines: Array<{ productId: string; batchId?: string | null }>;
     }) => [
       p.saleId,
       ...new Set(p.lines.map((l) => l.productId)),
       ...(p.customerId ? [p.customerId] : []),
       ...(p.voidPayment ? [`${p.saleId}:p`] : []),
+      ...batchIds(p.lines),
     ],
   },
   "supplier.create": {
@@ -254,11 +348,13 @@ export const COMMANDS = {
     entityIds: (p: {
       id: string;
       supplierId: string | null;
-      lines: Array<{ productId: string }>;
+      lines: Array<{ productId: string; batchId?: string | null }>;
+      poolToBatch?: Array<{ batchId: string }>;
     }) => [
       p.id,
       ...new Set(p.lines.map((l) => l.productId)),
       ...(p.supplierId ? [p.supplierId] : []),
+      ...batchIds(p.poolToBatch, p.lines),
     ],
   },
   // A purchase entered by mistake: goods out, supplier's account back, its payments cancelled.
@@ -270,12 +366,13 @@ export const COMMANDS = {
     entityIds: (p: {
       purchaseId: string;
       supplierId?: string | null;
-      lines: Array<{ productId: string }>;
+      lines: Array<{ productId: string; batchId?: string | null }>;
     }) => [
       p.purchaseId,
       ...new Set(p.lines.map((l) => l.productId)),
       ...(p.supplierId ? [p.supplierId] : []),
       `${p.purchaseId}:p`,
+      ...batchIds(p.lines),
     ],
   },
   // Money in from a customer (a due being collected) and money out to a supplier.
@@ -342,11 +439,15 @@ export const COMMANDS = {
     entityIds: (p: {
       id: string;
       customerId: string | null;
-      lines: Array<{ productId: string }>;
+      lines: Array<{
+        productId: string;
+        batches?: Array<{ batchId: string | null }>;
+      }>;
     }) => [
       p.id,
       ...new Set(p.lines.map((l) => l.productId)),
       ...(p.customerId ? [p.customerId] : []),
+      ...batchIds(...p.lines.map((l) => l.batches)),
     ],
   },
   "purchaseReturn.create": {
@@ -357,11 +458,12 @@ export const COMMANDS = {
     entityIds: (p: {
       id: string;
       supplierId: string | null;
-      lines: Array<{ productId: string }>;
+      lines: Array<{ productId: string; batchId?: string | null }>;
     }) => [
       p.id,
       ...new Set(p.lines.map((l) => l.productId)),
       ...(p.supplierId ? [p.supplierId] : []),
+      ...batchIds(p.lines),
     ],
   },
   // A return made by mistake (sale or purchase): goods and balances go back as they were.
@@ -373,11 +475,12 @@ export const COMMANDS = {
     entityIds: (p: {
       id: string;
       partyId?: string | null;
-      stock: Array<{ productId: string }>;
+      stock: Array<{ productId: string; batchId?: string | null }>;
     }) => [
       p.id,
       ...new Set(p.stock.map((l) => l.productId)),
       ...(p.partyId ? [p.partyId] : []),
+      ...batchIds(p.stock),
     ],
   },
   "unit.save": {
