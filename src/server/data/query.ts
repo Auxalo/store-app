@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Document } from "mongodb";
 import { directionOf, type ListParams, type Resource } from "@/data/spec";
+import { normalizeSearch } from "@/lib/search";
 import { queryTokens } from "@/lib/search-fields";
 import { rangeBounds } from "@/reports/compute";
 
@@ -36,6 +37,27 @@ function wordsClause(query: string): Document | null {
       },
     })),
   };
+}
+
+/** The Bangla digits, by value: a rack typed "A১" is the rack "A1". */
+const BN_DIGITS = "০১২৩৪৫৬৭৮৯";
+/** Zero-width (non-)joiners, written as the characters: MongoDB's regexes take no `\u` escapes. */
+const ZWNJ = String.fromCharCode(0x200c);
+const ZWJ = String.fromCharCode(0x200d);
+
+/**
+ * Text equal to `text` the way `normalizeSearch` compares it (src/data/spec.ts): case aside,
+ * Bangla or ASCII digits, any run of spaces, no zero-width joiners, nothing around it.
+ */
+export function looseEquals(text: string): RegExp {
+  const norm = normalizeSearch(text);
+  const parts = [...norm].map((ch) => {
+    if (ch === " ") return "\\s+";
+    const digit = "0123456789".indexOf(ch);
+    if (digit >= 0) return `[${ch}${BN_DIGITS[digit]}]`;
+    return escapeRegex(ch);
+  });
+  return new RegExp(`^\\s*${parts.join(`[${ZWNJ}${ZWJ}]*`)}\\s*$`, "i");
 }
 
 /** The UTC range of a run of store days: `from` is its first moment, `to` is where the next day begins. */
@@ -179,6 +201,18 @@ export function buildFilter(
         if (p.expiryTo) range.$lte = p.expiryTo;
         clauses.push({ expiry: range });
       }
+      break;
+    }
+    case "pharmacyProducts": {
+      // A medicine's pharmacy record (pharmacy shops): by product, by catalog item ("none": the
+      // custom medicines, "তালিকায় নেই"), company, generic, rack, and the "to check" list.
+      if (p.productId) clauses.push({ productId: p.productId });
+      if (p.catalogId === "none") clauses.push({ catalogId: null });
+      else if (p.catalogId) clauses.push({ catalogId: p.catalogId });
+      if (p.companyId) clauses.push({ companyId: p.companyId });
+      if (p.genericId) clauses.push({ genericIds: p.genericId });
+      if (p.shelf) clauses.push({ shelf: looseEquals(String(p.shelf)) });
+      if (p.review) clauses.push({ review: true });
       break;
     }
   }

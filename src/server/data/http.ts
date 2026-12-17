@@ -13,7 +13,8 @@ import { storeTimeZone, type Viewer } from "./service";
 
 /** What a person needs to open each list; the rest are open to everyone signed in (as in the menu). */
 /** List filters that are yes/no (they arrive as text in the address). */
-const BOOLEAN_PARAMS = new Set(["dueOnly", "creditOnly"]);
+// Every z.boolean() in src/data/spec.ts must be listed here, or its list answers 400 online.
+const BOOLEAN_PARAMS = new Set(["dueOnly", "creditOnly", "review"]);
 
 const PERMISSION: Partial<Record<Resource, Permission>> = {
   suppliers: "purchase.manage",

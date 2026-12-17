@@ -1,0 +1,67 @@
+{
+  "_comment": "Operator corrections applied by every catalog build (docs/CATALOG.md). Classes: ONLY uncontroversial systemic antibacterials and a few clearly over-the-counter medicines. Everything not listed stays 'unknown'.",
+  "classes": {
+    "_needsReview": "pharmacist + lawyer (plan Q4): psychotropic and narcotic stay empty until the generic list is checked against the Narcotics Control Act 2018 schedule.",
+    "otc": [
+      { "generic": "paracetamol", "forms": ["oral", "supp"] },
+      {
+        "generic": "sodium chloride + potassium chloride + glucose",
+        "forms": ["sachet", "oral-sol"],
+        "whole": true
+      },
+      { "generic": "aluminium hydroxide", "forms": ["oral"] },
+      { "generic": "magnesium hydroxide", "forms": ["oral"] },
+      { "generic": "magnesium trisilicate", "forms": ["oral"] },
+      { "generic": "simethicone", "forms": ["oral"] }
+    ],
+    "antibiotic": [
+      { "generic": "amoxicillin", "forms": ["systemic"] },
+      { "generic": "ampicillin", "forms": ["systemic"] },
+      { "generic": "azithromycin", "forms": ["systemic"] },
+      { "generic": "cefixime", "forms": ["systemic"] },
+      { "generic": "cefuroxime", "forms": ["systemic"] },
+      { "generic": "ceftriaxone", "forms": ["systemic"] },
+      { "generic": "cephradine", "forms": ["systemic"] },
+      { "generic": "cefradine", "forms": ["systemic"] },
+      { "generic": "cephalexin", "forms": ["systemic"] },
+      { "generic": "cefalexin", "forms": ["systemic"] },
+      { "generic": "cefpodoxime", "forms": ["systemic"] },
+      { "generic": "ciprofloxacin", "forms": ["systemic"] },
+      { "generic": "levofloxacin", "forms": ["systemic"] },
+      { "generic": "clarithromycin", "forms": ["systemic"] },
+      { "generic": "erythromycin", "forms": ["systemic"] },
+      { "generic": "doxycycline", "forms": ["systemic"] },
+      { "generic": "flucloxacillin", "forms": ["systemic"] },
+      { "generic": "metronidazole", "forms": ["systemic"] },
+      { "generic": "nitrofurantoin", "forms": ["systemic"] },
+      { "generic": "cotrimoxazole", "forms": ["systemic"] },
+      { "generic": "sulfamethoxazole", "forms": ["systemic"] },
+      { "generic": "trimethoprim", "forms": ["systemic"] }
+    ],
+    "psychotropic": [],
+    "narcotic": []
+  },
+  "items": {},
+  "matches": {},
+  "forms": {},
+  "companies": {
+    "Beximco Pharmaceuticals Ltd.": { "short": "Beximco" },
+    "Square Pharmaceuticals PLC": { "short": "Square" },
+    "Square Pharmaceuticals Ltd.": { "short": "Square" },
+    "Incepta Pharmaceuticals Ltd.": { "short": "Incepta" },
+    "Renata PLC": { "short": "Renata" },
+    "Renata Limited": { "short": "Renata" },
+    "ACI Limited": { "short": "ACI" },
+    "Eskayef Pharmaceuticals Ltd.": { "short": "SK+F" },
+    "Opsonin Pharma Ltd.": { "short": "Opsonin" },
+    "Healthcare Pharmaceuticals Ltd.": { "short": "Healthcare" },
+    "The ACME Laboratories Ltd.": { "short": "ACME" },
+    "Drug International Ltd.": { "short": "Drug Intl" },
+    "Aristopharma Ltd.": { "short": "Aristo" },
+    "Novo Nordisk Pharma (Pvt.) Ltd.": { "short": "Novo Nordisk" },
+    "Popular Pharmaceuticals Ltd.": { "short": "Popular" },
+    "SMC Enterprise Ltd.": { "short": "SMC" },
+    "General Pharmaceuticals Ltd.": { "short": "General" },
+    "Sanofi Bangladesh Ltd.": { "short": "Sanofi" }
+  }
+}

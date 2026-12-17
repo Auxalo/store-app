@@ -1,4 +1,5 @@
 import type { SyncCollection } from "@/commands/definitions";
+import { pharmacyProductId } from "@/lib/catalog";
 import { stockQty } from "@/lib/packs";
 import { resolveSplit } from "@/lib/refund";
 import { computeTotals, qtyByProduct } from "@/lib/sale-math";
@@ -133,6 +134,10 @@ function overlay(doc: Doc, op: OutboxOp): Doc {
       return overlayReturnVoid(doc, op);
     case "purchase.void":
       return overlayPurchaseVoid(doc, op);
+    case "medicine.update":
+      return overlayMedicineUpdate(doc, op);
+    case "product.rebase":
+      return overlayRebase(doc, op);
     default:
       return doc; // creates: the server already has the record
   }
@@ -357,6 +362,45 @@ function overlayPurchaseVoid(doc: Doc, op: OutboxOp): Doc {
       : doc;
   }
   return doc;
+}
+
+/**
+ * A medicine edit touches two records: the product (`changes`) and its pharmacy record
+ * (`pharmacy`, `${id}:ph`), each by its own id. (medicine.create and medicine.quickAdd create
+ * both: the server has them only once it applied the operation, so nothing is replayed.)
+ */
+function overlayMedicineUpdate(doc: Doc, op: OutboxOp): Doc {
+  const p = op.payload as {
+    id: string;
+    changes?: Record<string, unknown>;
+    pharmacy?: Record<string, unknown>;
+  };
+  const bump = { version: doc.version + 1, updatedAt: op.createdAt };
+  if (doc.id === p.id && p.changes) return { ...doc, ...p.changes, ...bump };
+  if (doc.id === pharmacyProductId(p.id) && p.pharmacy)
+    return { ...doc, ...p.pharmacy, ...bump };
+  return doc;
+}
+
+/**
+ * A rebase: the old product's stock leaves (`qty`, what this device moved) and it is replaced and
+ * hidden. The new product is created by the operation (nothing to replay).
+ */
+function overlayRebase(doc: Doc, op: OutboxOp): Doc {
+  const p = op.payload as {
+    fromId: string;
+    newProduct: { id: string };
+    qty?: number;
+  };
+  if (doc.id !== p.fromId) return doc;
+  return {
+    ...doc,
+    stock: (doc.stock as number) - (p.qty ?? 0),
+    replacedBy: p.newProduct.id,
+    isActive: false,
+    version: doc.version + 1,
+    updatedAt: op.createdAt,
+  };
 }
 
 /**

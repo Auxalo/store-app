@@ -4,6 +4,7 @@ import { parseListParams } from "@/data/spec";
 import { batchIdentity, batchIdFor } from "@/lib/batches";
 import { startMongo, type TestMongo } from "../../../tests/helpers/mongo";
 import { clearStoreCaches } from "../cache";
+import { CATALOG_COL, invalidateCatalogCache } from "../catalog/store";
 import {
   getRecord,
   listResource,
@@ -272,7 +273,7 @@ describe("database commands per online request (warm server)", () => {
       },
     });
 
-  it("a pharmacy sale costs at most two more than a grocery one (its batches: one read, one write)", async () => {
+  it("a pharmacy sale costs at most three more than a grocery one (its batches: one read, one write; its pharmacy records: one read)", async () => {
     const a = await medicine();
     const b = await medicine();
     expect((await buy([batchLine(a, "A1"), batchLine(b, "B1")])).ok).toBe(true);
@@ -302,7 +303,11 @@ describe("database commands per online request (warm server)", () => {
       const result = await sell();
       expect(result).toMatchObject({ ok: true });
     });
-    expect(seen.length).toBeLessThanOrEqual(13);
+    // 14 since Phase 1C: the medicines' pharmacy records are read once (the line's register
+    // snapshot `ph`, which an online device cannot write, and the ban/recall rule from the same
+    // read). The catalog's class and generic are remembered between sales; a grocery sale reads
+    // none of this.
+    expect(seen.length).toBeLessThanOrEqual(14);
   });
 
   it("a purchase into batches costs at most two more than a grocery purchase", async () => {
@@ -339,5 +344,81 @@ describe("database commands per online request (warm server)", () => {
     // transaction: the product, its opening stock movement, the shop's change counter, the "done"
     // record, and the commit.
     expect(seen.length).toBeLessThanOrEqual(8);
+  });
+  it("adding a medicine (product + pharmacy record) costs at most one more than a product", async () => {
+    const add = () => {
+      const id = randomUUID();
+      return runOnlineCommand(mongo, actor(), {
+        operationId: randomUUID(),
+        type: "medicine.create",
+        input: {
+          product: {
+            id,
+            name: "Napa",
+            unit: "tab",
+            purchasePrice: 100,
+            sellingPrice: 120,
+            packs: [{ unit: "strip", base: 10 }],
+            mrp: 1200,
+            mrpPer: 10,
+            sku: `MED-${id.slice(0, 6)}`,
+          },
+          pharmacy: { catalogId: null },
+        },
+      });
+    };
+    await add();
+    const seen = await commandsOf(async () => {
+      expect((await add()).ok).toBe(true);
+    });
+    expect(seen.length).toBeLessThanOrEqual(9);
+  });
+
+  it("while the catalog bans something, a pharmacy sale reads one more thing at most (the shop's links)", async () => {
+    await mongo.db
+      .collection<{ _id: string }>(CATALOG_COL.items)
+      .insertOne({ _id: "banned-x", status: "banned" } as never);
+    invalidateCatalogCache(mongo.db);
+    const { id, result } = create({
+      unit: "tab",
+      purchasePrice: 1000,
+      sellingPrice: 1500,
+      packs: [{ unit: "strip", base: 10 }],
+      mrp: 15_000,
+      mrpPer: 10,
+      trackBatch: true,
+      openingStock: 0,
+    });
+    await result;
+    const sell = () =>
+      runOnlineCommand(mongo, actor(), {
+        operationId: randomUUID(),
+        type: "sale.create",
+        input: {
+          id: randomUUID(),
+          lines: [
+            {
+              ...lineFor(id),
+              unit: "strip",
+              factor: 10,
+              listPrice: 15_000,
+              unitPrice: 15_000,
+            },
+          ],
+          discount: 0,
+          tendered: 30_000,
+          paymentMethod: "cash",
+          notes: "",
+        },
+      });
+    await sell();
+    const seen = await commandsOf(async () => {
+      expect((await sell()).ok).toBe(true);
+    });
+    expect(seen.length).toBeLessThanOrEqual(14);
+    await mongo.db
+      .collection<{ _id: string }>(CATALOG_COL.items)
+      .deleteOne({ _id: "banned-x" });
+    invalidateCatalogCache(mongo.db);
   });
 });

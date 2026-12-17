@@ -2,7 +2,7 @@ import { applyServerDocs } from "@/db/local/apply-server";
 import type { StoreDB } from "@/db/local/db";
 import { setMeta } from "@/db/local/meta";
 import { undoneByRemoving } from "./engine";
-import { undoLocalEffects, undoneInFull } from "./undo";
+import { removeCreatedRecords, undoLocalEffects, undoneInFull } from "./undo";
 
 /**
  * Settles an operation the server flagged as a conflict (both devices changed an important field).
@@ -37,8 +37,26 @@ export async function resolveConflict(
     } else {
       await db.outbox.delete(seq);
       if (server) await applyServerDocs(db, op.collection, [server]);
+      // What the op made alongside its own record goes too (a medicine.update that linked a product
+      // made its pharmacy record here only): the server never had it.
+      await removeCreatedRecords(
+        db,
+        op,
+        new Set(server ? [`${op.collection}/${server.id}`] : []),
+      );
+      // Its edit of an existing pharmacy record stays on this device only: the server's version is
+      // not in the conflict (that is the product's), so download again from the start.
+      if (editsOtherRecords(op)) await setMeta(db, "cursor", 0);
     }
   });
+}
+
+/** The op also changed an existing record of another collection (a medicine's pharmacy record). */
+function editsOtherRecords(op: { type: string; payload: unknown }): boolean {
+  const p = op.payload as { pharmacy?: unknown; phBaseVersion?: number };
+  return (
+    op.type === "medicine.update" && !!p.pharmacy && (p.phBaseVersion ?? 0) > 0
+  );
 }
 
 /** Puts a failed operation back in the queue (e.g. after the cause was fixed). */
@@ -77,5 +95,10 @@ export async function discardOperation(
     else if (undoneByRemoving(op))
       await db.table(op.collection).delete(op.entityId);
     else if (!undoneInFull(op)) await setMeta(db, "cursor", 0);
+    await removeCreatedRecords(
+      db,
+      op,
+      new Set(op.serverDoc ? [`${op.collection}/${op.serverDoc.id}`] : []),
+    );
   });
 }

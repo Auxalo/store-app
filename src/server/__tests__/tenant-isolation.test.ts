@@ -6,6 +6,7 @@ import { startMongo, type TestMongo } from "../../../tests/helpers/mongo";
 import { serverBatchReports } from "../batch-reports";
 import { shopBillingView, submitPayment } from "../billing";
 import { clearStoreCaches } from "../cache";
+import { CATALOG_COLLECTIONS } from "../catalog/store";
 import {
   getRecord,
   listResource,
@@ -56,6 +57,7 @@ const TENANT = new Set([
   "returns",
   "stockMovements",
   "batches",
+  "pharmacyProducts",
   "ledgerEntries",
   "categories",
   "settings",
@@ -65,6 +67,12 @@ const TENANT = new Set([
   "stores",
   "billingPayments",
 ]);
+
+/**
+ * Global collections: the medicine catalog (public registry data, no `storeId`, read-only for the
+ * app). Reading them is never tied to a shop, and nothing in them may belong to one.
+ */
+const GLOBAL = new Set(CATALOG_COLLECTIONS);
 
 /**
  * Looking one record up by its id alone is allowed in exactly these places, because the code
@@ -195,6 +203,8 @@ interface ShopData {
   barcode: string;
   medicine: string;
   batch: string;
+  /** A medicine with its pharmacy record (`${id}:ph`). */
+  pharmacy: string;
 }
 
 /** A shop with one of everything. */
@@ -349,6 +359,24 @@ async function stock(
       paymentMethod: "cash",
     }),
   );
+  // A medicine with its pharmacy record (a custom one: no catalog in this database).
+  const pharmacy = randomUUID();
+  ok(
+    await run(who, "medicine.create", {
+      product: {
+        id: pharmacy,
+        name: `${tag} Napa`,
+        unit: "tab",
+        purchasePrice: 100,
+        sellingPrice: 120,
+        packs: [{ unit: "strip", base: 10 }],
+        mrp: 1200,
+        mrpPer: 10,
+        sku: `${tag}-PH`,
+      },
+      pharmacy: { catalogId: null, generic: `${tag} paracetamol` },
+    }),
+  );
   return {
     product,
     customer,
@@ -359,6 +387,7 @@ async function stock(
     barcode,
     medicine,
     batch,
+    pharmacy,
   };
 }
 
@@ -540,6 +569,38 @@ describe("two shops in one database", () => {
     responses.push(
       await run(asA(), "expense.void", { id: a.expense, reason: "x" }),
     );
+    // Medicines: an edit of the pharmacy record, a cashier's quick-add, a rebase.
+    responses.push(
+      await run(asA(), "medicine.update", {
+        id: a.pharmacy,
+        pharmacy: { shelf: "A-1" },
+      }),
+    );
+    responses.push(
+      await run(asA(), "medicine.quickAdd", {
+        id: randomUUID(),
+        catalogId: "not-in-this-catalog",
+        name: "AAA Quick",
+        unit: "tab",
+        mrp: 1000,
+        mrpPer: 1,
+      }),
+    );
+    responses.push(
+      await run(asA(), "product.rebase", {
+        id: randomUUID(),
+        fromId: a.product,
+        newProduct: {
+          id: randomUUID(),
+          name: "AAA Milk ml",
+          unit: "ml",
+          purchasePrice: 4,
+          sellingPrice: 5,
+          sku: "",
+        },
+        factor: 1000,
+      }),
+    );
     responses.push(
       await run(
         asA(),
@@ -563,9 +624,13 @@ describe("two shops in one database", () => {
       }),
     );
 
-    // 1. Every command on a shop's data names the shop.
+    // 1. Every command on a shop's data names the shop (the global catalog is not a shop's).
     const loose: string[] = [];
     for (const s of seen) {
+      if (GLOBAL.has(s.collection)) {
+        expect(s.name, `${s.name} on ${s.collection}`).toBe("find");
+        continue;
+      }
       if (!TENANT.has(s.collection)) continue;
       for (const filter of s.filters)
         if (!tiedToShop(s.collection, filter, shopA))
@@ -585,6 +650,7 @@ describe("two shops in one database", () => {
       b.sale,
       b.purchase,
       b.expense,
+      b.pharmacy,
     ])
       expect(everything).not.toContain(mark);
   }, 60_000);
@@ -820,6 +886,57 @@ describe("two shops in one database", () => {
           sellingPrice: 2,
           openingStock: 0,
           openingMovementId: randomUUID(),
+        },
+      ],
+      [
+        "editing their medicine's pharmacy record",
+        "medicine.update",
+        { id: b.pharmacy, pharmacy: { shelf: "hacked" } },
+      ],
+      [
+        "reusing their medicine's id",
+        "medicine.create",
+        {
+          product: {
+            id: b.pharmacy,
+            name: "Mine",
+            unit: "tab",
+            purchasePrice: 1,
+            sellingPrice: 2,
+          },
+          pharmacy: { catalogId: null },
+        },
+      ],
+      [
+        "rebasing their product",
+        "product.rebase",
+        {
+          id: randomUUID(),
+          fromId: b.product,
+          newProduct: {
+            id: randomUUID(),
+            name: "Mine",
+            unit: "ml",
+            purchasePrice: 1,
+            sellingPrice: 2,
+          },
+          factor: 10,
+        },
+      ],
+      [
+        "rebasing into their product's id",
+        "product.rebase",
+        {
+          id: randomUUID(),
+          fromId: a.medicine,
+          newProduct: {
+            id: b.product,
+            name: "Mine",
+            unit: "ml",
+            purchasePrice: 1,
+            sellingPrice: 2,
+          },
+          factor: 10,
         },
       ],
     ];

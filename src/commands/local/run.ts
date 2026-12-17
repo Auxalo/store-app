@@ -11,6 +11,11 @@ import {
   OP_SCHEMA_VERSION,
 } from "../definitions";
 import { PermissionError } from "../errors";
+import {
+  catalogFactsForCommand,
+  markSellsMedicines,
+  NeedsCatalogError,
+} from "./prepare";
 import { type LocalContext, localCommands } from "./registry";
 
 type LocalHandler = (
@@ -43,39 +48,54 @@ export async function runCommand<T extends CommandType>(
   const now = new Date().toISOString();
   const operationId = newId();
   const handler = localCommands[type] as unknown as LocalHandler;
+  // A pharmacy command's catalog facts, read before the transaction (the catalog is another
+  // database). Nothing for a grocery command.
+  const catalog = await catalogFactsForCommand(db, ctx, type, input);
 
-  await db.transaction("rw", db.tables, async () => {
-    const payload = def.payload.parse(await handler(db, ctx, input, now));
-    const op: OutboxOp = {
-      operationId,
-      type,
-      collection: def.collection,
-      entityId: entityIdsOf(type, payload)[0],
-      entityIds: entityIdsOf(type, payload),
-      schemaVersion: OP_SCHEMA_VERSION,
-      payload,
-      actorUserId: ctx.actorUserId,
-      deviceId: ctx.deviceId,
-      createdAt: now,
-      ...(ctx.proofKey
-        ? {
-            proof: signOp(ctx.proofKey, {
-              operationId,
-              type,
-              schemaVersion: OP_SCHEMA_VERSION,
-              payload,
-              actorUserId: ctx.actorUserId,
-              deviceId: ctx.deviceId,
-              createdAt: now,
-            }),
-          }
-        : {}),
-      status: "pending",
-      attempts: 0,
-      nextAttemptAt: 0,
-    };
-    await db.outbox.add(op);
-  });
+  const attempt = (catalog: LocalContext["catalog"]) =>
+    db.transaction("rw", db.tables, async () => {
+      const context: LocalContext = catalog ? { ...ctx, catalog } : ctx;
+      const payload = def.payload.parse(await handler(db, context, input, now));
+      const op: OutboxOp = {
+        operationId,
+        type,
+        collection: def.collection,
+        entityId: entityIdsOf(type, payload)[0],
+        entityIds: entityIdsOf(type, payload),
+        schemaVersion: OP_SCHEMA_VERSION,
+        payload,
+        actorUserId: ctx.actorUserId,
+        deviceId: ctx.deviceId,
+        createdAt: now,
+        ...(ctx.proofKey
+          ? {
+              proof: signOp(ctx.proofKey, {
+                operationId,
+                type,
+                schemaVersion: OP_SCHEMA_VERSION,
+                payload,
+                actorUserId: ctx.actorUserId,
+                deviceId: ctx.deviceId,
+                createdAt: now,
+              }),
+            }
+          : {}),
+        status: "pending",
+        attempts: 0,
+        nextAttemptAt: 0,
+      };
+      await db.outbox.add(op);
+    });
+
+  try {
+    await attempt(catalog);
+  } catch (error) {
+    if (!(error instanceof NeedsCatalogError) || catalog) throw error;
+    // The first medicine this device sells (since the app started): nothing was written. Read its
+    // catalog facts and run it again; from now on this device's sales read them up front.
+    markSellsMedicines(db);
+    await attempt(await catalogFactsForCommand(db, ctx, type, input));
+  }
 
   return { operationId };
 }

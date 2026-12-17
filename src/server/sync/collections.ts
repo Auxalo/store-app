@@ -164,6 +164,11 @@ export async function ensureSyncIndexes(db: Db): Promise<void> {
         partialFilterExpression: { batchId: { $exists: true } },
       },
     ),
+    // A medicine's pharmacy record (pharmacy shops): pulled by change number, found by catalog
+    // item (a recall, "link my products") and by product.
+    db.collection("pharmacyProducts").createIndex({ storeId: 1, syncSeq: 1 }),
+    db.collection("pharmacyProducts").createIndex({ storeId: 1, catalogId: 1 }),
+    db.collection("pharmacyProducts").createIndex({ storeId: 1, productId: 1 }),
     db.collection("purchases").createIndex({ storeId: 1, date: -1 }),
     db
       .collection("payments")

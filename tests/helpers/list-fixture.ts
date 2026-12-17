@@ -211,6 +211,41 @@ export function buildFixture(): FixtureRow[] {
       qtyDelta: int(-5, 5) * 1000,
       createdAt: stamp(1 + (i % 28), 13),
     });
+  // A pharmacy's medicine records: linked or custom ("none"), companies, generics, racks typed
+  // in different ways (case, Bangla digits, spaces), and a few quick-added ones to check.
+  const SHELVES = ["A1", "a 1", "A১", "  B2 ", "b2", "", "C  3"];
+  for (let i = 0; i < 36; i++)
+    put("pharmacyProducts", "main", {
+      id: `p${String(i).padStart(3, "0")}:ph`,
+      productId: `p${String(i).padStart(3, "0")}`,
+      catalogId: i % 5 === 0 ? null : `cat-item-${i % 9}`,
+      companyId: i % 5 === 0 ? null : `co${i % 4}`,
+      genericIds: i % 5 === 0 ? [] : [`g${i % 3}`, ...(i % 2 ? ["g9"] : [])],
+      shelf: SHELVES[i % SHELVES.length],
+      review: i % 6 === 0,
+      createdAt: stamp(1 + (i % 28), 14),
+      updatedAt: stamp(1 + (i % 28), 14),
+    });
+  put("pharmacyProducts", "main", {
+    id: "p-deleted:ph",
+    productId: "p-deleted",
+    catalogId: null,
+    genericIds: [],
+    shelf: "A1",
+    review: true,
+    createdAt: stamp(2, 14),
+    deletedAt: stamp(3, 14),
+  });
+  put("pharmacyProducts", "other", {
+    id: "p-other:ph",
+    productId: "p-other",
+    catalogId: "cat-item-1",
+    companyId: "co1",
+    genericIds: ["g1"],
+    shelf: "A1",
+    review: true,
+    createdAt: stamp(2, 14),
+  });
   return rows;
 }
 
@@ -285,6 +320,19 @@ export const CASES: Array<[Resource, ListParamsInput<Resource>]> = [
   ["stockMovements", {}],
   ["stockMovements", { productId: "p001" }],
   ["stockMovements", { productId: "p002", type: "sale" }],
+  ["pharmacyProducts", {}],
+  ["pharmacyProducts", { sort: "oldest" }],
+  ["pharmacyProducts", { productId: "p007" }],
+  ["pharmacyProducts", { catalogId: "cat-item-1" }],
+  ["pharmacyProducts", { catalogId: "none" }],
+  ["pharmacyProducts", { companyId: "co2" }],
+  ["pharmacyProducts", { genericId: "g9" }],
+  ["pharmacyProducts", { genericId: "g1", companyId: "co1" }],
+  ["pharmacyProducts", { shelf: "a1" }],
+  ["pharmacyProducts", { shelf: "B2" }],
+  ["pharmacyProducts", { shelf: "c 3" }],
+  ["pharmacyProducts", { review: true }],
+  ["pharmacyProducts", { review: true, sort: "oldest" }],
 ];
 
 export const TOTAL_CASES: Array<[Resource, ListParamsInput<Resource>]> = [

@@ -27,6 +27,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCategories, useCommand, useRecord } from "@/data/hooks";
 import type { Product, StockMovement } from "@/db/local/types";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { levelsOf, listPriceFor, mrpOf } from "@/lib/packs";
@@ -46,6 +47,15 @@ const LabelPrintDialog = dynamic(
 // A medicine's batches: only for a product that keeps them (never loaded for a grocery item).
 const ProductBatches = dynamic(
   () => import("./product-batches").then((m) => m.ProductBatches),
+  { ssr: false },
+);
+
+// A medicine's catalog side (link, class, banned / recalled, rebase): a pharmacy only.
+const MedicinePanel = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/medicine-panel").then(
+      (m) => m.MedicinePanel,
+    ),
   { ssr: false },
 );
 
@@ -76,6 +86,7 @@ export function ProductViewScreen() {
   const { role } = useProfile();
   const locale = usePreferences((s) => s.locale);
   const id = useSearchParams().get("id") ?? "";
+  const pharmacy = useBusinessType() === "pharmacy";
 
   const [adjusting, setAdjusting] = useState(false);
   const [deleting, setDeleting] = useState(false);
@@ -263,6 +274,8 @@ export function ProductViewScreen() {
           </dl>
         </CardContent>
       </Card>
+
+      {pharmacy ? <MedicinePanel product={product} /> : null}
 
       {product.trackBatch ? <ProductBatches product={product} /> : null}
 

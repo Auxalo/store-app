@@ -1,5 +1,6 @@
 import type { z } from "zod";
 import type { Permission } from "@/auth/permissions";
+import { pharmacyProductId } from "@/lib/catalog";
 import { methodSettingKey } from "@/lib/payment-methods";
 import { unitSettingKey } from "@/lib/units";
 import {
@@ -35,6 +36,16 @@ import {
   expenseVoidInput,
   expenseVoidPayload,
 } from "@/schemas/expense";
+import {
+  medicineCreateInput,
+  medicineCreatePayload,
+  medicineQuickAddInput,
+  medicineQuickAddPayload,
+  medicineUpdateInput,
+  medicineUpdatePayload,
+  productRebaseInput,
+  productRebasePayload,
+} from "@/schemas/medicine";
 import { openingBalanceInput, openingBalancePayload } from "@/schemas/opening";
 import {
   paymentInput,
@@ -111,6 +122,9 @@ export const SYNC_COLLECTIONS = [
   "cashDrawer",
   // Batches (lots with an expiry). Pulled only by shops that have any (stores.usesBatches).
   "batches",
+  // A medicine's pharmacy details (`${productId}:ph`). Pulled only by shops that have any
+  // (stores.hasPharmacyData), so a grocery pull asks nothing more.
+  "pharmacyProducts",
 ] as const;
 export type SyncCollection = (typeof SYNC_COLLECTIONS)[number];
 
@@ -187,6 +201,63 @@ export const COMMANDS = {
     input: productDeleteInput,
     payload: productDeletePayload,
     entityIds: (p: { id: string }) => [p.id],
+  },
+  // A medicine (pharmacy): the core product and its `${id}:ph` record in one operation, with an
+  // optional opening batch (movement `${id}:m0`).
+  "medicine.create": {
+    collection: "products",
+    permission: "product.create",
+    input: medicineCreateInput,
+    payload: medicineCreatePayload,
+    entityIds: (p: {
+      product: { id: string };
+      opening?: { batchId: string };
+    }) => [
+      p.product.id,
+      pharmacyProductId(p.product.id),
+      ...batchIds([p.opening]),
+    ],
+  },
+  // A medicine's product and/or pharmacy fields (creates the `:ph` record when linking a product).
+  // Setting `pharmacy.bannedOk` is the owner's (settings.manage; checked by the handlers).
+  "medicine.update": {
+    collection: "products",
+    permission: "product.edit",
+    input: medicineUpdateInput,
+    payload: medicineUpdatePayload,
+    entityIds: (p: { id: string }) => [p.id, pharmacyProductId(p.id)],
+  },
+  // A cashier adds a catalog medicine at the counter (review: true, stock uncounted). The server
+  // allows 50 a day per person.
+  "medicine.quickAdd": {
+    collection: "products",
+    permission: "sale.create",
+    input: medicineQuickAddInput,
+    payload: medicineQuickAddPayload,
+    entityIds: (p: { id: string; opening?: { batchId: string } }) => [
+      p.id,
+      pharmacyProductId(p.id),
+      ...batchIds([p.opening]),
+    ],
+  },
+  // A product's base unit changes: a new product takes its stock × factor (`${id}:out` on the old
+  // one, `${id}:in` on the new one); the old one gets `replacedBy` and is hidden.
+  "product.rebase": {
+    collection: "products",
+    permission: "product.edit",
+    input: productRebaseInput,
+    payload: productRebasePayload,
+    entityIds: (p: {
+      id: string;
+      fromId: string;
+      newProduct: { id: string };
+      pharmacy?: unknown;
+    }) => [
+      p.id,
+      p.fromId,
+      p.newProduct.id,
+      ...(p.pharmacy ? [pharmacyProductId(p.newProduct.id)] : []),
+    ],
   },
   // A stock change by hand, on the pool or on one batch (a newer one names its own id: its movement
   // is `${id}:m0`, and that id leads so that undoing it finds the movement).

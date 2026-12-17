@@ -36,6 +36,7 @@ export const RESOURCES = [
   "returns",
   "stockMovements",
   "batches",
+  "pharmacyProducts",
 ] as const;
 export type Resource = (typeof RESOURCES)[number];
 
@@ -137,6 +138,22 @@ export const listParamsSchemas = {
     /** "in": only batches that hold stock (or owe it: below zero). */
     stock: z.enum(["all", "in"]).default("all"),
     sort: z.enum(["expiry", "newest"]).default("expiry"),
+    dir,
+  }),
+  // A pharmacy's medicine records (`${productId}:ph`): the medicines list's filters (company,
+  // generic, rack, "not in the catalog", "to review").
+  pharmacyProducts: z.object({
+    productId: id,
+    /** A catalog item; "none": medicines not in the catalog ("তালিকায় নেই"). */
+    catalogId: id,
+    companyId: id,
+    /** Medicines with this generic among theirs. */
+    genericId: id,
+    /** Kept on this shelf / rack (exactly as typed, case aside). */
+    shelf: z.string().trim().max(40).optional(),
+    /** Only the ones quick-added at the counter, waiting for a manager. */
+    review: z.boolean().default(false),
+    sort: z.enum(["newest", "oldest"]).default("newest"),
     dir,
   }),
 } satisfies Record<Resource, z.ZodType>;
@@ -304,6 +321,29 @@ export function matches<R extends Resource>(
         p.expiryFrom as string,
         p.expiryTo as string,
       );
+    }
+    case "pharmacyProducts": {
+      if (p.productId && doc.productId !== p.productId) return false;
+      if (p.catalogId === "none" && doc.catalogId) return false;
+      if (
+        p.catalogId &&
+        p.catalogId !== "none" &&
+        doc.catalogId !== p.catalogId
+      )
+        return false;
+      if (p.companyId && doc.companyId !== p.companyId) return false;
+      if (
+        p.genericId &&
+        !(Array.isArray(doc.genericIds) && doc.genericIds.includes(p.genericId))
+      )
+        return false;
+      if (
+        p.shelf &&
+        normalizeSearch(str(doc.shelf)) !== normalizeSearch(str(p.shelf))
+      )
+        return false;
+      if (p.review && doc.review !== true) return false;
+      return true;
     }
   }
 }

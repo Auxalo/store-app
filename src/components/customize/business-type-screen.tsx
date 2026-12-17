@@ -1,6 +1,7 @@
 "use client";
 
-import { ArrowLeft, Check, Pill, Store } from "lucide-react";
+import { ArrowLeft, Check, ListChecks, Pill, Store } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -22,6 +23,16 @@ import {
   pharmacySwitchProblem,
 } from "@/lib/business-type";
 import { cn } from "@/lib/utils";
+
+// The retail → pharmacy steps (link products to the catalog, opening stock): pharmacy code,
+// loaded only when a shop becomes (or is) a pharmacy.
+const PharmacyWizard = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/pharmacy-wizard").then(
+      (m) => m.PharmacyWizard,
+    ),
+  { ssr: false },
+);
 
 const TYPES: ReadonlyArray<{ id: BusinessType; icon: typeof Store }> = [
   { id: "retail", icon: Store },
@@ -45,6 +56,7 @@ export function BusinessTypeScreen() {
   const tax = useTaxConfig();
   const refusal = useRefusalText();
   const [saving, setSaving] = useState(false);
+  const [wizard, setWizard] = useState(false);
   const mayChange = can(role, "settings.manage");
   // Checked against the shop's own settings (the device and the server check again on save).
   const problem = currency
@@ -66,6 +78,8 @@ export function BusinessTypeScreen() {
     try {
       await setting.set(id);
       toast.success(t("saved"));
+      // A shop that has just become a pharmacy is walked through what to do next.
+      setWizard(id === "pharmacy");
     } catch (error) {
       toast.error(refusal(error));
     } finally {
@@ -142,6 +156,21 @@ export function BusinessTypeScreen() {
             {problem === "pharmacyNeedsTaka" ? t("openCurrency") : t("openTax")}
           </Link>
         </div>
+      ) : null}
+
+      {current === "pharmacy" && wizard ? (
+        <PharmacyWizard onClose={() => setWizard(false)} />
+      ) : current === "pharmacy" && mayChange ? (
+        <Button
+          type="button"
+          variant="outline"
+          className="self-start"
+          onClick={() => setWizard(true)}
+          data-testid="open-pharmacy-wizard"
+        >
+          <ListChecks aria-hidden />
+          {t("setupSteps")}
+        </Button>
       ) : null}
 
       {current === "pharmacy" ? (

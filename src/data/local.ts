@@ -1,6 +1,7 @@
 import Dexie from "dexie";
 import type { StoreDB } from "@/db/local/db";
 import { batchesOfProduct } from "@/db/local/queries/batches";
+import { pharmacyProductId } from "@/lib/catalog";
 import { queryTokens } from "@/lib/search-fields";
 import { rangeBounds } from "@/reports/compute";
 import {
@@ -71,6 +72,15 @@ async function candidates(
       .where("productId")
       .equals((params as { productId: string }).productId)
       .toArray();
+
+  // A medicine's record, or the medicines linked to one catalog item: through their index.
+  if (resource === "pharmacyProducts") {
+    const q = params as { productId?: string; catalogId?: string };
+    if (q.productId)
+      return table.where("productId").equals(q.productId).toArray();
+    if (q.catalogId && q.catalogId !== "none")
+      return table.where("catalogId").equals(q.catalogId).toArray();
+  }
 
   // A date range: only the records inside it.
   if ((p.from || p.to) && (BY_CREATED.has(resource) || BY_DATE.has(resource))) {
@@ -205,9 +215,14 @@ export async function localRecord(
       await db.returns.where("refId").equals(id).toArray()
     ).filter((r) => r.kind === "purchase") as unknown as Doc[];
   } else if (resource === "products") {
-    // A product that keeps batches comes with them (first expiry first), as from the server.
-    if (doc.trackBatch)
+    // A product that keeps batches comes with them (first expiry first), as from the server, and
+    // a medicine with its pharmacy record (catalog link, class, shelf).
+    if (doc.trackBatch) {
       extra.batches = (await batchesOfProduct(db, id)) as unknown as Doc[];
+      const ph = await db.pharmacyProducts.get(pharmacyProductId(id));
+      if (ph && !ph.deletedAt)
+        extra.pharmacyProducts = [ph] as unknown as Doc[];
+    }
     extra.stockMovements = (await db.stockMovements
       .where("[productId+createdAt]")
       .between([id, Dexie.minKey], [id, Dexie.maxKey])

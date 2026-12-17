@@ -1,0 +1,436 @@
+[
+  {
+    "uuid": "fixture-0001",
+    "concept_class": "Drug",
+    "display_name": "Napa",
+    "retired": false,
+    "extras": {
+      "company": "Beximco Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0001-00",
+      "trade_name": "Napa",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Paracetamol 500 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0002",
+    "concept_class": "Drug",
+    "display_name": "Napa Extra",
+    "retired": false,
+    "extras": {
+      "company": "Beximco Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0002-00",
+      "trade_name": "Napa Extra",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Paracetamol 500 mg + Caffeine 65 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0003",
+    "concept_class": "Drug",
+    "display_name": "Napa",
+    "retired": false,
+    "extras": {
+      "company": "Beximco Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0003-00",
+      "trade_name": "Napa",
+      "dosage_form": "Suspension",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Paracetamol 120 mg/5 ml"
+    }
+  },
+  {
+    "uuid": "fixture-0004",
+    "concept_class": "Drug",
+    "display_name": "Napa",
+    "retired": false,
+    "extras": {
+      "company": "Beximco Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0004-00",
+      "trade_name": "Napa",
+      "dosage_form": "Suppository",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Paracetamol 125 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0005",
+    "concept_class": "Drug",
+    "display_name": "Ace",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0005-00",
+      "trade_name": "Ace",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Paracetamol 500 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0006",
+    "concept_class": "Drug",
+    "display_name": "Seclo",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0006-00",
+      "trade_name": "Seclo",
+      "dosage_form": "Capsule",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Omeprazole BP 20 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0007",
+    "concept_class": "Drug",
+    "display_name": "Seclo",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0007-00",
+      "trade_name": "Seclo",
+      "dosage_form": "Capsule",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Omeprazole BP 40 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0008",
+    "concept_class": "Drug",
+    "display_name": "Maxpro",
+    "retired": false,
+    "extras": {
+      "company": "Renata PLC",
+      "dar_number": "FIXTURE-0008-00",
+      "trade_name": "Maxpro",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Esomeprazole 20 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0009",
+    "concept_class": "Drug",
+    "display_name": "Fexo",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0009-00",
+      "trade_name": "Fexo",
+      "dosage_form": "Film Coated Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Fexofenadine Hydrochloride 120 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0010",
+    "concept_class": "Drug",
+    "display_name": "Monas",
+    "retired": false,
+    "extras": {
+      "company": "The ACME Laboratories Ltd.",
+      "dar_number": "FIXTURE-0010-00",
+      "trade_name": "Monas",
+      "dosage_form": "Film Coated Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Montelukast 10 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0011",
+    "concept_class": "Drug",
+    "display_name": "Zimax",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0011-00",
+      "trade_name": "Zimax",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Azithromycin Dihydrate 500 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0012",
+    "concept_class": "Drug",
+    "display_name": "Ciprocin",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0012-00",
+      "trade_name": "Ciprocin",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Ciprofloxacin 500 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0013",
+    "concept_class": "Drug",
+    "display_name": "Ciprocin",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0013-00",
+      "trade_name": "Ciprocin",
+      "dosage_form": "Eye Drops",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Ciprofloxacin 0.3%"
+    }
+  },
+  {
+    "uuid": "fixture-0014",
+    "concept_class": "Drug",
+    "display_name": "Amodis",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0014-00",
+      "trade_name": "Amodis",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Metronidazole 400 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0015",
+    "concept_class": "Drug",
+    "display_name": "Losectil",
+    "retired": false,
+    "extras": {
+      "company": "Eskayef Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0015-00",
+      "trade_name": "Losectil",
+      "dosage_form": "Capsule",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Omeprazole 20 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0016",
+    "concept_class": "Drug",
+    "display_name": "Alatrol",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0016-00",
+      "trade_name": "Alatrol",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Cetirizine Hydrochloride 10 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0017",
+    "concept_class": "Drug",
+    "display_name": "Histacin",
+    "retired": false,
+    "extras": {
+      "company": "Jayson Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0017-00",
+      "trade_name": "Histacin",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Chlorpheniramine Maleate 4 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0018",
+    "concept_class": "Drug",
+    "display_name": "Sergel",
+    "retired": false,
+    "extras": {
+      "company": "Healthcare Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0018-00",
+      "trade_name": "Sergel",
+      "dosage_form": "Capsule",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Esomeprazole 20 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0019",
+    "concept_class": "Drug",
+    "display_name": "Neoceptin R",
+    "retired": false,
+    "extras": {
+      "company": "Beximco Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0019-00",
+      "trade_name": "Neoceptin R",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Ranitidine 150 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0020",
+    "concept_class": "Drug",
+    "display_name": "Flagyl",
+    "retired": false,
+    "extras": {
+      "company": "Sanofi Bangladesh Ltd.",
+      "dar_number": "FIXTURE-0020-00",
+      "trade_name": "Flagyl",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Metronidazole 400 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0021",
+    "concept_class": "Drug",
+    "display_name": "Tufnil",
+    "retired": false,
+    "extras": {
+      "company": "Eskayef Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0021-00",
+      "trade_name": "Tufnil",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Tolfenamic Acid 200 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0022",
+    "concept_class": "Drug",
+    "display_name": "Ceftron",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0022-00",
+      "trade_name": "Ceftron",
+      "dosage_form": "Powder for Injection",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Ceftriaxone 1 gm/vial"
+    }
+  },
+  {
+    "uuid": "fixture-0023",
+    "concept_class": "Drug",
+    "display_name": "Mixtard 30 Penfill",
+    "retired": false,
+    "extras": {
+      "company": "Novo Nordisk Pharma (Pvt.) Ltd.",
+      "dar_number": "FIXTURE-0023-00",
+      "trade_name": "Mixtard 30 Penfill",
+      "dosage_form": "Cartridge",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Insulin Human 100 IU/ml"
+    }
+  },
+  {
+    "uuid": "fixture-0024",
+    "concept_class": "Drug",
+    "display_name": "Azmasol",
+    "retired": false,
+    "extras": {
+      "company": "Beximco Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0024-00",
+      "trade_name": "Azmasol",
+      "dosage_form": "Metered Dose Inhaler",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Salbutamol 100 mcg/puff"
+    }
+  },
+  {
+    "uuid": "fixture-0025",
+    "concept_class": "Drug",
+    "display_name": "Fungidal",
+    "retired": false,
+    "extras": {
+      "company": "ACI Limited",
+      "dar_number": "FIXTURE-0025-00",
+      "trade_name": "Fungidal",
+      "dosage_form": "Cream",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Miconazole Nitrate 2%"
+    }
+  },
+  {
+    "uuid": "fixture-0026",
+    "concept_class": "Drug",
+    "display_name": "Orsaline-N",
+    "retired": false,
+    "extras": {
+      "company": "SMC Enterprise Ltd.",
+      "dar_number": "FIXTURE-0026-00",
+      "trade_name": "Orsaline-N",
+      "dosage_form": "Oral Saline",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Sodium Chloride 2.6 gm + Potassium Chloride 1.5 gm + Sodium Citrate 2.9 gm + Glucose Anhydrous 13.5 gm"
+    }
+  },
+  {
+    "uuid": "fixture-0027",
+    "concept_class": "Drug",
+    "display_name": "Moxacil",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0027-00",
+      "trade_name": "Moxacil",
+      "dosage_form": "Capsule",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Amoxicillin Trihydrate 500 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0028",
+    "concept_class": "Drug",
+    "display_name": "Entacyd Plus",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0028-00",
+      "trade_name": "Entacyd Plus",
+      "dosage_form": "Chewable Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Aluminium Hydroxide 400 mg + Magnesium Hydroxide 400 mg + Simethicone 30 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0029",
+    "concept_class": "Drug",
+    "display_name": "Osartil",
+    "retired": false,
+    "extras": {
+      "company": "Incepta Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0029-00",
+      "trade_name": "Osartil",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Losartan Potassium 50 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0030",
+    "concept_class": "Drug",
+    "display_name": "Comet",
+    "retired": false,
+    "extras": {
+      "company": "Square Pharmaceuticals PLC",
+      "dar_number": "FIXTURE-0030-00",
+      "trade_name": "Comet",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Metformin Hydrochloride 500 mg"
+    }
+  },
+  {
+    "uuid": "fixture-0031",
+    "concept_class": "Drug",
+    "display_name": "Oldbrand",
+    "retired": true,
+    "extras": {
+      "company": "Popular Pharmaceuticals Ltd.",
+      "dar_number": "FIXTURE-0031-00",
+      "trade_name": "Oldbrand",
+      "dosage_form": "Tablet",
+      "dar_quality_flag": "",
+      "generic_content_raw": "Diclofenac Sodium 50 mg"
+    }
+  }
+]

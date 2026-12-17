@@ -58,7 +58,7 @@ const shape = {
 };
 
 /** Pack and MRP rules on a product (or on an edit, which may not know the base unit). */
-const packsValid = (
+export const packsValid = (
   p: {
     unit?: string;
     packs?: Array<{ unit: string; base: number }>;
@@ -135,7 +135,7 @@ export const productCreatePayload = productFieldsSchema.extend({
 
 /** Both prices are required on a new product, and neither may be zero. */
 const PRICE_FIELDS = ["purchasePrice", "sellingPrice"] as const;
-const pricesPositive = (
+export const pricesPositive = (
   values: Partial<Record<(typeof PRICE_FIELDS)[number], number>>,
   ctx: z.RefinementCtx,
   path: (field: string) => PropertyKey[] = (field) => [field],
@@ -192,6 +192,12 @@ export const STOCK_MOVEMENT_TYPES = [
   "correction",
   /** Stock (and its cost) moved between two batches of a product, or a batch and the pool. */
   "transfer",
+  /**
+   * A product's base unit changed (`product.rebase`): all of its stock out of the old product, and
+   * the same stock × factor into the new one.
+   */
+  "rebase_out",
+  "rebase_in",
 ] as const;
 export type StockMovementType = (typeof STOCK_MOVEMENT_TYPES)[number];
 

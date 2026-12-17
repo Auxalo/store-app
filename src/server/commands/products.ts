@@ -66,7 +66,7 @@ async function unitDecimalsOf(ctx: ServerCtx, codes: string[]) {
  * before it queues anything), or null. Every level, the base unit included, is counted in whole
  * numbers, and the MRP is printed for at most the biggest level.
  */
-async function packsAndMrpProblem(
+export async function packsAndMrpProblem(
   ctx: ServerCtx,
   p: Record<string, unknown>,
 ): Promise<string | null> {
@@ -106,7 +106,7 @@ async function hasStockHistory(ctx: ServerCtx, product: StoredDoc) {
 const PACK_FIELDS = ["unit", "packs", "mrp", "mrpPer"] as const;
 
 /** A stored record's MRP fields, as the pack math reads them. */
-const mrpFields = (d: Record<string, unknown>) => ({
+export const mrpFields = (d: Record<string, unknown>) => ({
   mrp: d.mrp as number | null | undefined,
   mrpPer: d.mrpPer as number | null | undefined,
 });
@@ -182,7 +182,7 @@ export interface StoredMovement {
   syncSeq: number;
 }
 
-const productChange = (doc: StoredDoc): WireChange => ({
+export const productChange = (doc: StoredDoc): WireChange => ({
   collection: "products",
   doc: toWire(doc),
 });

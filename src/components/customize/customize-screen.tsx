@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BookOpenCheck,
   ChevronRight,
   Clock,
   Coins,
@@ -86,19 +87,30 @@ export function CustomizeScreen() {
   const whatsapp = useSetting<boolean>(WHATSAPP_DIRECT_KEY, true);
   const pharmacy = useBusinessType() === "pharmacy";
   // A pharmacy's licences and pharmacists (owner only), shown with the other cards.
-  const cards: readonly Card[] =
-    pharmacy && can(role, "settings.manage")
-      ? [
-          ...CARDS,
-          {
-            id: "pharmacy-profile",
-            href: "/pharmacy/profile",
-            icon: Pill,
-            title: "pharmacyProfileCard",
-            body: "pharmacyProfileCardBody",
-          },
-        ]
-      : CARDS;
+  // and the medicine catalog on this device (download, update, link products).
+  const cards: readonly Card[] = pharmacy
+    ? [
+        ...CARDS,
+        {
+          id: "pharmacy-catalog",
+          href: "/pharmacy/catalog",
+          icon: BookOpenCheck,
+          title: "catalogCard",
+          body: "catalogCardBody",
+        },
+        ...(can(role, "settings.manage")
+          ? [
+              {
+                id: "pharmacy-profile",
+                href: "/pharmacy/profile",
+                icon: Pill,
+                title: "pharmacyProfileCard",
+                body: "pharmacyProfileCardBody",
+              },
+            ]
+          : []),
+      ]
+    : CARDS;
   const [saving, setSaving] = useState(false);
 
   async function setWhatsapp(on: boolean) {

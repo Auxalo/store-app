@@ -4,6 +4,7 @@ import { MIN_BATCH_APP_VERSION } from "@/lib/app-version";
 import type { PullChanges, PullResponse, WireDoc } from "@/schemas/sync";
 import { toWire } from "../commands/master-data";
 import { COL } from "./collections";
+import type { StoreFlag } from "./txn";
 
 export const DEFAULT_PULL_LIMIT = 500;
 
@@ -17,8 +18,9 @@ const emptyChanges = (): PullChanges =>
  * (set in the same transaction as its first record, never unset: see allocSeq). A shop without the
  * flag is not asked for them at all, so a grocery pull costs exactly what it did.
  */
-const GATED: Partial<Record<SyncCollection, "usesBatches">> = {
+const GATED: Partial<Record<SyncCollection, StoreFlag>> = {
   batches: "usesBatches",
+  pharmacyProducts: "hasPharmacyData",
 };
 
 interface StoreHead {

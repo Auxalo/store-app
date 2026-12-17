@@ -13,7 +13,7 @@ import {
 import { backoffDelay } from "./backoff";
 import { noteStaffVersion } from "./staff-version";
 import { type SyncTransport, TransportError } from "./transport";
-import { undoLocalEffects } from "./undo";
+import { removeCreatedRecords, undoLocalEffects } from "./undo";
 
 export interface EngineOptions {
   deviceId: string;
@@ -64,6 +64,7 @@ const NOT_YET = new Set(["UNSUPPORTED_SCHEMA_VERSION"]);
  */
 export const undoneByRemoving = (op: Pick<OutboxOp, "type" | "payload">) =>
   op.type.endsWith(".create") ||
+  op.type === "medicine.quickAdd" ||
   (op.type === "setting.set" &&
     (op.payload as { baseVersion?: number } | null)?.baseVersion === 0);
 
@@ -187,6 +188,12 @@ async function applyPushResults(
         }
         if (!own.length && undoneByRemoving(op))
           await db.table(op.collection).delete(op.entityId);
+        // A medicine's pharmacy record, a quick-added or rebased product: gone unless sent back.
+        await removeCreatedRecords(
+          db,
+          op,
+          new Set(docs.map((c) => `${c.collection}/${c.doc.id}`)),
+        );
       }
     }
   });

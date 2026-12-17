@@ -1,14 +1,13 @@
 import type { Role } from "@/auth/permissions";
 import type { StoreDB } from "@/db/local/db";
-import type { Product } from "@/db/local/types";
+import type { CatalogDB } from "@/features/pharmacy/catalog/db";
+import type { CatalogFacts } from "@/features/pharmacy/catalog/facts";
 import {
   BUSINESS_TYPE_SETTING_KEY,
   PHARMACY_GUARDED_KEYS,
   pharmacySettingProblem,
 } from "@/lib/business-type";
 import { CURRENCY_SETTING_KEY } from "@/lib/currency";
-import { derivedSellingPrice, mrpProblem, packProblem } from "@/lib/packs";
-import { derivedSearchFields } from "@/lib/search-fields";
 import { TAX_SETTING_KEY } from "@/lib/tax";
 import type { CommandInput, CommandPayload, CommandType } from "../definitions";
 import { AlreadyExistsError, ConflictError, NotFoundError } from "../errors";
@@ -20,7 +19,15 @@ import {
   stockOpening,
 } from "./batches";
 import { drawerSet } from "./drawer";
+import {
+  keepMedicineBatches,
+  medicineCreate,
+  medicineQuickAdd,
+  medicineUpdate,
+  productRebase,
+} from "./medicine";
 import { paymentMethodSave } from "./payment-methods";
+import { addProduct, applyProductChanges } from "./products";
 import {
   expenseCreate,
   expenseVoid,
@@ -43,8 +50,7 @@ import {
   saleCreate,
   saleVoid,
 } from "./sales";
-import { claimSku } from "./sku";
-import { shopUnitDecimals, unitSave } from "./units";
+import { unitSave } from "./units";
 
 export interface LocalContext {
   storeId: string;
@@ -53,38 +59,13 @@ export interface LocalContext {
   deviceId: string;
   /** The signing key of the person working (made when they typed their PIN); see src/auth/op-proof.ts. */
   proofKey?: string;
-}
-
-/**
- * The pack and MRP rules on a whole product (the schema checks what it can without the shop's units
- * or, for an edit, the rest of the product). Refused as CONFLICT:<validation key>, e.g.
- * "CONFLICT:packWhole": every level must be a unit counted in whole numbers.
- */
-async function checkPacks(
-  db: StoreDB,
-  p: Pick<Product, "unit" | "packs" | "mrp" | "mrpPer">,
-) {
-  const problem =
-    packProblem(p.unit, p.packs, await shopUnitDecimals(db)) ?? mrpProblem(p);
-  if (problem) throw new ConflictError(problem);
-}
-
-/**
- * The fields a product edit may touch that change its packs or its MRP. An edit that touches none
- * of them (every grocery edit) is saved exactly as before.
- */
-const PACK_FIELDS = ["unit", "packs", "mrp", "mrpPer", "sellingPrice"] as const;
-
-/**
- * A product sold in packs counts its stock, its movements and every sale line's factor in its base
- * unit, so that unit cannot change once stock has moved: 30 tablets would silently become 30 strips.
- * (A product without packs may still change its unit, as it always could: its lines have factor 1.)
- */
-async function hasMoved(db: StoreDB, product: Product) {
-  if (product.stock !== 0) return true;
-  return (
-    (await db.stockMovements.where("productId").equals(product.id).count()) > 0
-  );
+  /**
+   * The catalog facts a pharmacy command needs (rows, version), read before the transaction by
+   * src/commands/local/prepare.ts. Absent for every grocery command.
+   */
+  catalog?: CatalogFacts;
+  /** The device's catalog database (tests give their own; default: the device's). */
+  catalogDb?: CatalogDB;
 }
 
 /**
@@ -141,28 +122,7 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     if (await db.products.get(input.id))
       throw new AlreadyExistsError("product");
     const { openingStock, openingMovementId, ...fields } = input;
-    if (fields.packs?.length || typeof fields.mrp === "number")
-      await checkPacks(db, fields);
-    // With a printed MRP the selling price is worked out from it (per base unit), so every list and
-    // report that reads the selling price keeps working; the server works it out the same way.
-    const derived = derivedSellingPrice(fields);
-    const product = {
-      ...fields,
-      ...(derived !== null ? { sellingPrice: derived } : {}),
-      sku: await claimSku(db, ctx.deviceId, fields.sku),
-    };
-    await db.products.add({
-      ...product,
-      stock: openingStock,
-      storeId: ctx.storeId,
-      createdAt: now,
-      updatedAt: now,
-      createdBy: ctx.actorUserId,
-      deviceId: ctx.deviceId,
-      version: 1,
-      deletedAt: null,
-      ...derivedSearchFields("products", product),
-    });
+    const product = await addProduct(db, ctx, fields, openingStock, now);
     if (openingStock !== 0) {
       await db.stockMovements.add({
         id: openingMovementId,
@@ -182,33 +142,12 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
   "product.update": async (db, _ctx, input, now) => {
     const doc = await db.products.get(input.id);
     if (!doc || doc.deletedAt) throw new NotFoundError("product");
-    let changes = input.changes;
-    if (PACK_FIELDS.some((field) => changes[field] !== undefined)) {
-      const merged = { ...doc, ...changes };
-      if (
-        changes.unit !== undefined &&
-        changes.unit !== doc.unit &&
-        (!!doc.packs?.length || !!merged.packs?.length) &&
-        (await hasMoved(db, doc))
-      )
-        throw new ConflictError("UNIT_LOCKED");
-      if (merged.packs?.length || typeof merged.mrp === "number")
-        await checkPacks(db, merged);
-      // The selling price follows the MRP (it is in the edit, so the server and the overlays agree).
-      const derived = derivedSellingPrice(merged);
-      if (
-        derived !== null &&
-        (derived !== doc.sellingPrice || changes.sellingPrice !== undefined)
-      )
-        changes = { ...changes, sellingPrice: derived };
-    }
-    const next = { ...doc, ...changes };
-    await db.products.update(input.id, {
-      ...changes,
-      ...derivedSearchFields("products", next),
-      version: doc.version + 1,
-      updatedAt: now,
-    });
+    const changes = await applyProductChanges(
+      db,
+      doc,
+      await keepMedicineBatches(db, input.id, input.changes),
+      now,
+    );
     return { ...input, changes, baseVersion: doc.version };
   },
 
@@ -222,6 +161,14 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     });
     return { ...input, baseVersion: doc.version };
   },
+
+  "medicine.create": (db, ctx, input, now) =>
+    medicineCreate(db, ctx, input, now),
+  "medicine.update": (db, ctx, input, now) =>
+    medicineUpdate(db, ctx, input, now),
+  "medicine.quickAdd": (db, ctx, input, now) =>
+    medicineQuickAdd(db, ctx, input, now),
+  "product.rebase": (db, ctx, input, now) => productRebase(db, ctx, input, now),
 
   "stock.adjust": (db, ctx, input, now) => stockAdjust(db, ctx, input, now),
   "stock.opening": (db, ctx, input, now) => stockOpening(db, ctx, input, now),

@@ -1,6 +1,12 @@
 import type { BillingStamp } from "@/billing/state";
 import type { CommandType, SyncCollection } from "@/commands/definitions";
 import type { AllocationPart, BatchStatus } from "@/lib/batches";
+import type {
+  BannedOverride,
+  CatalogStatus,
+  MedSystem,
+  RxClass,
+} from "@/lib/catalog";
 import type { PackLevel, PriceRef } from "@/lib/packs";
 import type { UnitCode } from "@/lib/units";
 import type { ExpenseCategory } from "@/schemas/expense";
@@ -66,6 +72,11 @@ export interface Product extends SyncedBase {
   trackBatch?: boolean;
   /** "uncounted": its stock has not been entered yet (quick-added or migrated). */
   stockStatus?: "uncounted" | "tracked";
+  /**
+   * The product that took its place when its base unit changed (`product.rebase`): this one is
+   * then hidden (inactive) and keeps its history; old sale lines keep pointing at it.
+   */
+  replacedBy?: string | null;
   /** Normalized words for the search index. Computed on this device, never synced. */
   searchWords: string[];
   /** Normalised name, so lists sort A-Z the same way on the device and the server. */
@@ -112,6 +123,114 @@ export interface Batch extends SyncedBase {
   /** Made by a sale that named a batch the server had not heard of yet; filled in later. */
   stub?: boolean;
   note?: string;
+}
+
+/**
+ * A medicine's pharmacy details (pharmacy shops only; plan §13.2): which catalog medicine the
+ * product is, and what the shop says of it beyond the catalog. One per product, id
+ * `${productId}:ph` (src/lib/catalog.ts pharmacyProductId). Display text (generic, company, form)
+ * is read live from the catalog by these keys; the text fields hold only a custom medicine's
+ * details or the shop's own corrections (named in `overrides`).
+ */
+export interface PharmacyProduct extends SyncedBase {
+  productId: string;
+  /** The catalog item; null: not in the catalog (a custom medicine, "তালিকায় নেই"). */
+  catalogId: string | null;
+  genericIds?: string[];
+  companyId?: string;
+  formId?: string;
+  /** Custom or overridden text. */
+  generic?: string;
+  strength?: string;
+  form?: string;
+  company?: string;
+  /** The shop's class: only ever stricter than the catalog's (src/lib/catalog.ts rxOverrideAllowed). */
+  rxClass?: RxClass;
+  coldChain?: boolean;
+  system?: MedSystem;
+  /** Shelf / rack where it is kept. */
+  shelf?: string;
+  /** A usual course, in base units (Phase 2 hint). */
+  courseQty?: number;
+  /** Quick-added by a cashier: a manager should check it. */
+  review?: boolean;
+  /** Added by `medicine.quickAdd` (kept after the review; counts toward the daily limit). */
+  quickAdd?: boolean;
+  /** Which fields the shop changed from the catalog's ("generic", "strength", "rxClass", ...). */
+  overrides: string[];
+  /** The catalog version the shop last saw this item in (for "updated" badges, Phase 2). */
+  catalogSeenV?: number;
+  /** The owner's "checked, legal" on a banned medicine, for one catalog version. */
+  bannedOk?: BannedOverride | null;
+}
+
+// ---------------------------------------------------------------------------------------------
+// The medicine catalog on the device (its own Dexie DB, `hishab-med-catalog`; plan §4.4). Rows as
+// shipped in the snapshot chunks (src/schemas/catalog.ts), read-only on the device.
+
+export interface CatalogItemRow {
+  id: string;
+  /** The catalog version that last changed this row. */
+  v: number;
+  brand: string;
+  brandBn?: string;
+  companyId: string;
+  formId: string;
+  /** "500 mg", "12.5 mg + 50 mg", "120 mg/5 ml". */
+  strength: string;
+  genericIds: string[];
+  genericText: string;
+  dar: Array<{ no: string; site?: string; flag?: string }>;
+  rx: RxClass;
+  system: MedSystem;
+  coldChain: boolean;
+  status: CatalogStatus;
+  recallBatchKeys?: string[];
+  mergedInto?: string;
+  packs: Array<{
+    label: string;
+    base: string;
+    inner?: number;
+    outer?: number;
+    mrp?: number;
+    mrpPer?: number;
+    source: "operator" | "store";
+    asOf: string;
+  }>;
+  /** Search tokens (src/lib/catalog-tokens.ts catalogTokens). */
+  tok: string[];
+}
+
+export interface CatalogGenericRow {
+  id: string;
+  name: string;
+  /** The class the generic gives its medicines (overrides.json), when classified. */
+  rx?: RxClass;
+  otc?: boolean;
+  antibiotic?: boolean;
+  schedule?: string;
+  tok: string[];
+}
+
+export interface CatalogCompanyRow {
+  id: string;
+  name: string;
+  short: string;
+  status: "active" | "inactive";
+}
+
+export interface CatalogFormRow {
+  id: string;
+  name: string;
+  nameBn: string;
+  abbr: string;
+  base: UnitCode;
+  splittable: boolean;
+}
+
+export interface CatalogMetaRow {
+  key: string;
+  value: unknown;
 }
 
 /** One line of the stock ledger. Append-only: stock is the sum of movements, never overwritten. */
@@ -230,7 +349,18 @@ export interface SaleItem {
   /** Tax on this line (hundredths of a percent) and its category name. Absent = no tax. */
   taxRate?: number;
   taxName?: string;
+  /**
+   * A pharmacy line's register snapshot: the prescription class and the generic at the time of
+   * sale, so later catalog changes never rewrite history (plan §4.7).
+   */
+  ph?: SaleLinePh;
   createdAt: string;
+}
+
+/** What a pharmacy sale line remembers of the medicine (rx class and generic text). */
+export interface SaleLinePh {
+  rx: string;
+  gen: string;
 }
 
 /** Money owed between the store and a customer or supplier. Balance = sum of entries. Append-only. */

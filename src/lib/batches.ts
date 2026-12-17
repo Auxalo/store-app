@@ -329,6 +329,21 @@ export const isBoxLevel = (
 ) => !!product.packs?.some((l) => l.unit === "box" && l.base === factor);
 
 /**
+ * Whether a batch can give a line of this level (plan 1C §4b): a BOX line only from a batch bought
+ * in the product's current box (its `boxBase` unset or equal to the line's factor), so the box on
+ * the shelf and the box on the bill are the same size. Strip and tablet lines take any batch. A
+ * batch bought in another box size is sold in strips ("এই ব্যাচে বক্স = ৫×১০ — পাতায় বিক্রি করুন").
+ */
+export function batchFitsLevel(
+  product: { packs?: readonly PackLevel[] | null },
+  batch: Pick<BatchRow, "boxBase">,
+  factor: number,
+): boolean {
+  if (!isBoxLevel(product, factor)) return true;
+  return !batch.boxBase || batch.boxBase === factor;
+}
+
+/**
  * How many base units a level is priced for in a batch: a box of a batch bought in smaller boxes
  * (its `boxBase`) is priced at its own box; never above the line's own size, so a box line is never
  * priced for more than it takes off the shelf.
@@ -401,6 +416,8 @@ export function linePrice(
   let best: LinePrice | null =
     poolQty(product, own) > 0 ? productPrice(product, factor) : null;
   for (const b of sellableBatches(own, today)) {
+    // A box line never comes from a batch bought in another box size (§4b): it sets no price.
+    if (!batchFitsLevel(product, b, factor)) continue;
     const price = batchPrice(product, b, factor);
     if (!best || price.unitPrice < best.unitPrice) best = price;
   }
@@ -431,6 +448,20 @@ export interface AllocLine {
   pinnedBatchId?: string | null;
 }
 
+/**
+ * Why a line may not be sold: only expired or set-aside stock could cover it (`onlyExpired`); the
+ * pinned batch is expired (`pinnedExpired`) or not available (`pinnedUnavailable`: not active, not
+ * this product's); a box line whose stock is in batches bought in another box size (`boxSize`: sell
+ * it in strips), or a box line pinned to such a batch.
+ */
+export const LINE_BLOCKS = [
+  "onlyExpired",
+  "pinnedExpired",
+  "pinnedUnavailable",
+  "boxSize",
+] as const;
+export type LineBlock = (typeof LINE_BLOCKS)[number];
+
 export interface LineAllocation {
   /** Where the line's `qty × factor` base units come from (they add up to exactly that). */
   batches: AllocationPart[];
@@ -440,11 +471,8 @@ export interface LineAllocation {
   splitNotice?: true;
   /** The pinned batch did not hold enough; the rest came first-expiry-first. */
   pinnedShort?: true;
-  /**
-   * The line may not be sold: only expired or set-aside stock could cover it, or the pinned batch is
-   * expired, or not available (not active, not this product's). Nothing is allocated for it.
-   */
-  blocked?: "onlyExpired" | "pinnedExpired" | "pinnedUnavailable";
+  /** The line may not be sold (see LineBlock). Nothing is allocated for it. */
+  blocked?: LineBlock;
   /** Part of it comes from stock not entered yet: a manager must allow it ("নতুন মাল এসেছে"). */
   needsManager?: true;
 }
@@ -464,7 +492,9 @@ export interface AllocateContext {
  * whole unit from one batch where it can, and splits a unit only when no batch holds one (at the
  * largest level that divides each part). Never takes a batch below zero. When batches run out, the
  * rest comes from the pool (stock not entered yet): blocked if expired or set-aside stock could
- * have covered it, and needing a manager unless the product is still uncounted.
+ * have covered it, and needing a manager unless the product is still uncounted. A box line takes
+ * only batches bought in the product's current box (batchFitsLevel); when the rest of the stock is
+ * in other box sizes it is blocked (`boxSize`) rather than taken from the pool.
  *
  * Returns, per line, its allocation; null for a line whose product does not track batches (or is
  * unknown): such a line is left as it is. Deterministic: same input, same output.
@@ -546,16 +576,17 @@ function allocateLine(
       return { ...result, blocked: "pinnedUnavailable" };
     if (isExpired(pinned.expiry, ctx.today))
       return { ...result, blocked: "pinnedExpired" };
+    if (!batchFitsLevel(product, pinned, factor))
+      return { ...result, blocked: "boxSize" };
     const qty = Math.min(need, Math.max(0, left(pinned.id)));
     take(pinned.id, qty);
     need -= qty;
     if (need > 0) result.pinnedShort = true;
   }
 
-  const sources: Array<string | null> = [
-    null,
-    ...state.sellable.map((b) => b.id),
-  ];
+  // A box line takes only batches bought in the product's current box (§4b); the pool has no box.
+  const fits = state.sellable.filter((b) => batchFitsLevel(product, b, factor));
+  const sources: Array<string | null> = [null, ...fits.map((b) => b.id)];
   // A pack level: whole units, each from a single source.
   if (factor > 1 && need > 0) need = fill(sources, need, factor * 1000);
   // No source holds a whole unit: split, at the largest level that divides each part.
@@ -579,6 +610,12 @@ function allocateLine(
   }
 
   if (need > 0) {
+    // Sellable stock is there, but in another box size: sell it in strips instead (§4b).
+    if (
+      fits.length < state.sellable.length &&
+      state.sellable.some((b) => !fits.includes(b) && left(b.id) > 0)
+    )
+      return { ...result, blocked: "boxSize" };
     const setAside = unsellableQty(product, own, ctx.today);
     if (setAside > 0 && setAside >= need)
       return { ...result, blocked: "onlyExpired" };

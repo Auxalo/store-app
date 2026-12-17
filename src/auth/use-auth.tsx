@@ -60,15 +60,26 @@ export function useAuth(): AuthState {
       .then((r) => (r.ok ? r.json() : null))
       .then((store: { name?: string; businessType?: unknown } | null) => {
         if (!store) return;
+        // A store that never chose is a retail shop (and so is an older server that does not say).
+        const businessType = businessTypeOf(store.businessType);
         writeProfile({
           ...live,
           ...(store.name ? { storeName: store.name } : {}),
-          // A store that never chose is a retail shop (and so is an older server that does not say).
-          businessType: businessTypeOf(store.businessType),
+          businessType,
         });
+        if (businessType === "pharmacy") startCatalogDownload();
       })
       .catch(() => {});
   }, [liveKey]);
+
+  // A pharmacy shop keeps the medicine catalog on the device: checked after login (a grocery shop
+  // never loads the catalog code, let alone downloads anything).
+  const pharmacy =
+    (live?.businessType ?? (live ? undefined : cached?.businessType)) ===
+    "pharmacy";
+  useEffect(() => {
+    if (pharmacy) startCatalogDownload();
+  }, [pharmacy]);
 
   const unreachable =
     !!error || (typeof navigator !== "undefined" && !navigator.onLine);
@@ -83,6 +94,13 @@ export function useAuth(): AuthState {
   if (cached && unreachable)
     return { status: "authenticated", profile: cached, offline: true };
   return { status: "unauthenticated", profile: null };
+}
+
+/** Checks (and if needed downloads) the medicine catalog at the next quiet moment. */
+function startCatalogDownload() {
+  void import("@/features/pharmacy/catalog/sync")
+    .then((m) => m.scheduleCatalogSync())
+    .catch(() => {});
 }
 
 /** The store's name from the last profile, and its type when that profile was for this store. */

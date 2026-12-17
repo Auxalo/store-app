@@ -1,6 +1,7 @@
 "use client";
 
 import { zodResolver } from "@hookform/resolvers/zod";
+import dynamic from "next/dynamic";
 import { useRouter, useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
@@ -36,6 +37,7 @@ import {
   useCategories,
   useCommand,
   useDuplicateCodeCheck,
+  useList,
   useRecord,
 } from "@/data/hooks";
 import { useDataMode } from "@/data/mode-store";
@@ -63,6 +65,29 @@ import type { BusinessType, Decimals } from "@/lib/units";
 import { cn } from "@/lib/utils";
 import { unitCodeSchema } from "@/schemas/unit";
 import { usePreferences } from "@/stores/preferences";
+
+// A pharmacy's form starts with a catalog search and has a medicine's own fields (class, cold
+// chain, rack). Loaded only on a pharmacy: a grocery form never downloads them.
+const CatalogFirst = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/medicine-form-fields").then(
+      (m) => m.CatalogFirst,
+    ),
+  { ssr: false },
+);
+const MedicineFormFields = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/medicine-form-fields").then(
+      (m) => m.MedicineFormFields,
+    ),
+  { ssr: false },
+);
+
+/** What the medicine fields want saved (see src/features/pharmacy/ui/medicine-form-fields.tsx). */
+interface MedicineEdit {
+  changes: Record<string, unknown> | null;
+  hasRecord: boolean;
+}
 
 const NONE = "none";
 /** The product follows the shop's default tax (saved as ""; a select needs a non-empty value). */
@@ -283,6 +308,18 @@ function ProductForm({
   // moved, it stays (the same rule as the server's UNIT_LOCKED guard).
   const unitLocked = !!product?.packs?.length && (product.stock !== 0 || moved);
   const [addingUnit, setAddingUnit] = useState(false);
+  const [medicine, setMedicine] = useState<MedicineEdit | null>(null);
+  // A medicine (a product with a pharmacy record) always keeps batches: its banned and recall rules
+  // go by them, so the switch is locked on (the commands drop the change too).
+  const phRecords = useList(
+    "pharmacyProducts",
+    { productId: product?.id },
+    { pageSize: 1, enabled: pharmacy && product?.trackBatch === true },
+  );
+  const batchesLocked =
+    pharmacy &&
+    product?.trackBatch === true &&
+    phRecords.items.some((r) => r.productId === product.id && !r.deletedAt);
   // A unit just added from this form is picked once it shows up in the list (selecting it a moment
   // earlier would be undone by the picker, which does not know it yet).
   const [pendingUnit, setPendingUnit] = useState<string | null>(null);
@@ -318,6 +355,8 @@ function ProductForm({
   });
   const unit = watch("unit");
   const watchedCategory = watch("categoryId");
+  // A pharmacy product kept in batches is a medicine: it has a pharmacy record too.
+  const isMedicine = pharmacy && watch("trackBatch");
   useEffect(() => {
     if (pendingUnit && units.all.some((u) => u.code === pendingUnit)) {
       setValue("unit", pendingUnit, { shouldDirty: true });
@@ -434,13 +473,27 @@ function ProductForm({
               ...(v.trackBatch ? { trackBatch: true } : {}),
             }
           : {};
-        await run("product.create", {
-          ...next,
-          ...extra,
-          id: newId(),
-          openingStock: parseQty(v.openingStock) ?? 0,
-          openingMovementId: newId(),
-        });
+        const id = newId();
+        const openingStock = parseQty(v.openingStock) ?? 0;
+        // A medicine: the product and its pharmacy record ("তালিকায় নেই" until linked) in one
+        // operation. Stock typed here has no batch, so it goes in as before and the record follows.
+        const phFields = { catalogId: null, ...(medicine?.changes ?? {}) };
+        if (pharmacy && v.trackBatch && openingStock === 0)
+          await run("medicine.create", {
+            product: { ...next, ...extra, id },
+            pharmacy: { overrides: [], ...phFields },
+          });
+        else {
+          await run("product.create", {
+            ...next,
+            ...extra,
+            id,
+            openingStock,
+            openingMovementId: newId(),
+          });
+          if (pharmacy && v.trackBatch)
+            await run("medicine.update", { id, pharmacy: phFields });
+        }
         router.push("/products");
       } else {
         const changes = Object.fromEntries(
@@ -484,7 +537,22 @@ function ProductForm({
           if (changes.unit === product.unit && !("packs" in changes))
             delete changes.unit;
         }
-        if (Object.keys(changes).length > 0)
+        // A medicine's own fields changed: one medicine.update carries both.
+        const phChanges =
+          pharmacy && v.trackBatch && medicine?.changes
+            ? medicine.changes
+            : null;
+        if (phChanges)
+          await run(
+            "medicine.update",
+            {
+              id: product.id,
+              ...(Object.keys(changes).length > 0 ? { changes } : {}),
+              pharmacy: phChanges,
+            },
+            { baseVersion: product.version },
+          );
+        else if (Object.keys(changes).length > 0)
           await run(
             "product.update",
             { id: product.id, changes },
@@ -555,6 +623,11 @@ function ProductForm({
       <h2 className="text-lg font-semibold">
         {product ? t("products.editTitle") : t("products.newTitle")}
       </h2>
+      {pharmacy && !product ? (
+        <CatalogFirst
+          onCreated={(p) => router.push(`/products/view?id=${p.id}`)}
+        />
+      ) : null}
       <FieldGroup>
         {text(
           "name",
@@ -823,6 +896,7 @@ function ProductForm({
                     id="f-trackBatch"
                     checked={field.value}
                     onCheckedChange={field.onChange}
+                    disabled={batchesLocked}
                     data-testid="track-batch"
                   />
                   <FieldLabel htmlFor="f-trackBatch">
@@ -834,6 +908,12 @@ function ProductForm({
                 </Field>
               )}
             />
+            {isMedicine ? (
+              <MedicineFormFields
+                productId={product?.id}
+                onChange={setMedicine}
+              />
+            ) : null}
           </>
         ) : null}
 

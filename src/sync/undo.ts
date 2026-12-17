@@ -1,6 +1,7 @@
 import type { StoreDB } from "@/db/local/db";
 import { opOwns } from "@/db/local/op-records";
 import type { OutboxOp } from "@/db/local/types";
+import { pharmacyProductId } from "@/lib/catalog";
 
 /**
  * When the server refuses an operation (or the person discards it), the device must go back to
@@ -34,6 +35,11 @@ const HAS_EFFECTS = new Set([
   "party.openingBalance",
   "return.void",
   "purchase.void",
+  // Pharmacy (Phase 1C): a medicine added with stock on the shelf (`${id}:m0`), and a rebase
+  // (`${id}:out` / `${id}:in`).
+  "medicine.create",
+  "medicine.quickAdd",
+  "product.rebase",
 ]);
 
 /**
@@ -166,6 +172,14 @@ export async function undoLocalEffects(
       await db.batches.update(from.id, { status: "active", mergedInto: null });
   }
 
+  // A rebase that did not happen: the old product is itself again (it was active to be rebased).
+  if (op.type === "product.rebase") {
+    const p = op.payload as { fromId: string; newProduct: { id: string } };
+    const old = await db.products.get(p.fromId);
+    if (old && old.replacedBy === p.newProduct.id)
+      await db.products.update(old.id, { replacedBy: null, isActive: true });
+  }
+
   // The lines and records that belong to the operation's own document.
   if (op.type === "sale.create") {
     await db.saleItems.where("saleId").equals(root).delete();
@@ -243,4 +257,68 @@ export async function undoLocalEffects(
         voidedBy: undefined,
       });
   }
+}
+
+/**
+ * The records an operation created on this device besides its own (`op.entityId` in
+ * `op.collection`, which the caller already removes for a create): a medicine's pharmacy record,
+ * the product a quick-add or a rebase made. When the server refuses or the person discards the
+ * operation, those the server did not send back are removed too.
+ */
+export function createdRecords(
+  op: Pick<OutboxOp, "type" | "payload">,
+): Array<{ collection: "products" | "pharmacyProducts"; id: string }> {
+  const p = op.payload as Record<string, unknown>;
+  switch (op.type) {
+    case "medicine.create": {
+      const id = (p.product as { id: string }).id;
+      return [
+        { collection: "products", id },
+        { collection: "pharmacyProducts", id: pharmacyProductId(id) },
+      ];
+    }
+    case "medicine.quickAdd": {
+      const id = p.id as string;
+      return [
+        { collection: "products", id },
+        { collection: "pharmacyProducts", id: pharmacyProductId(id) },
+      ];
+    }
+    case "medicine.update":
+      // A product linked to the catalog by this edit: its new pharmacy record.
+      return p.pharmacy && (p.phBaseVersion ?? 0) === 0
+        ? [
+            {
+              collection: "pharmacyProducts",
+              id: pharmacyProductId(p.id as string),
+            },
+          ]
+        : [];
+    case "product.rebase": {
+      const id = (p.newProduct as { id: string }).id;
+      return [
+        { collection: "products", id },
+        ...(p.pharmacy
+          ? [
+              {
+                collection: "pharmacyProducts" as const,
+                id: pharmacyProductId(id),
+              },
+            ]
+          : []),
+      ];
+    }
+    default:
+      return [];
+  }
+}
+
+/** Removes what {@link createdRecords} lists, except the records the server sent back (`kept`). */
+export async function removeCreatedRecords(
+  db: StoreDB,
+  op: Pick<OutboxOp, "type" | "payload">,
+  kept: ReadonlySet<string>,
+): Promise<void> {
+  for (const { collection, id } of createdRecords(op))
+    if (!kept.has(`${collection}/${id}`)) await db.table(collection).delete(id);
 }

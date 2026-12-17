@@ -25,6 +25,11 @@ const PharmacyProfileScreen = dynamic(
   { ssr: false, loading },
 );
 
+const CatalogScreen = dynamic(
+  () => import("./catalog-screen").then((m) => m.CatalogScreen),
+  { ssr: false, loading },
+);
+
 function PharmacyOnly({
   permission,
   children,
@@ -66,6 +71,14 @@ export function PharmacyProfilePage() {
   return (
     <PharmacyOnly permission="settings.manage">
       <PharmacyProfileScreen />
+    </PharmacyOnly>
+  );
+}
+
+export function CatalogPage() {
+  return (
+    <PharmacyOnly permission="product.edit">
+      <CatalogScreen />
     </PharmacyOnly>
   );
 }

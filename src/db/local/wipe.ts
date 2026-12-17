@@ -5,6 +5,8 @@ import type { StoreDB } from "./db";
  * and their PIN checks, the queue, the cart, everything. Only the device's own identity and which
  * shop it belongs to are kept (a different shop signing in next then gets a new identity, and the
  * same shop simply downloads its data again). Nothing of one shop can be seen by the next person.
+ * The medicine catalog is public registry data in its own database and is kept (see
+ * clearDeviceData).
  */
 export async function clearShopData(db: StoreDB): Promise<void> {
   const keep = (
@@ -14,6 +16,21 @@ export async function clearShopData(db: StoreDB): Promise<void> {
     await Promise.all(db.tables.map((table) => table.clear()));
     await db.syncMeta.bulkPut(keep);
   });
+}
+
+/**
+ * "Clear all data" in the device settings: the shop's data AND what the device keeps for any shop,
+ * the medicine catalog (its own database, which signing out keeps; plan §4.4). The next pharmacy
+ * login downloads the catalog again.
+ */
+export async function clearDeviceData(db: StoreDB): Promise<void> {
+  await clearShopData(db);
+  const [{ deleteCatalogDb }, { useCatalogProgress }] = await Promise.all([
+    import("@/features/pharmacy/catalog/db"),
+    import("@/features/pharmacy/catalog/progress"),
+  ]);
+  await deleteCatalogDb();
+  useCatalogProgress.getState().reset();
 }
 
 /** Work on this device that has not reached the server (waiting, failed or in conflict). */

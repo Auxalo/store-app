@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { RX_CLASSES } from "@/lib/catalog";
 import { MAX_FACTOR } from "@/lib/packs";
 import { computeTotals } from "@/lib/sale-math";
 import { lineAllocationsInput, lineAllocationsPayload } from "./batch";
@@ -89,8 +90,33 @@ const allocationsAddUp = (
       message: "allocationSum",
     });
 };
+/**
+ * A pharmacy line's register snapshot (plan §4.7): the medicine's prescription class and generic at
+ * the time of sale, written by the device for medicines (absent on every other line). Registers
+ * read only these, so later catalog edits never rewrite history.
+ */
+export const salePhInput = z.object({
+  rx: z.enum(RX_CLASSES),
+  gen: text(300),
+});
+/**
+ * The snapshot as the server reads it: never a reason to refuse a pushed sale (that would erase a
+ * real sale on the device). A malformed one is dropped, odd values are kept as text.
+ */
+export const salePhPayload = z
+  .object({
+    rx: z.string().max(40).catch(""),
+    gen: z.string().max(1000).catch(""),
+  })
+  .optional()
+  .catch(undefined);
+
 export const saleLineInput = z
-  .object({ ...saleLineShape, batches: lineAllocationsInput.optional() })
+  .object({
+    ...saleLineShape,
+    batches: lineAllocationsInput.optional(),
+    ph: salePhInput.optional(),
+  })
   .superRefine(allocationsAddUp);
 /**
  * A line as the server reads it from a pushed sale: its allocations stay lenient (any number, any
@@ -100,6 +126,7 @@ export const saleLineInput = z
 export const saleLinePayload = z.object({
   ...saleLineShape,
   batches: lineAllocationsPayload.optional(),
+  ph: salePhPayload,
 });
 export type SaleLineInput = z.infer<typeof saleLineInput>;
 

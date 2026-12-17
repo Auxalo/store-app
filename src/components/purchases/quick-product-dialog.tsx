@@ -29,7 +29,8 @@ const looksLikeCode = (text: string) => /^\d{6,}$/.test(text.trim());
 /**
  * Adds a product to the shop's list without leaving the purchase: the few things a purchase needs
  * (name, unit, the two prices, a barcode if it has one). Saved like any new product, with no stock:
- * the purchase itself brings the stock in. Category and the rest can be filled in later.
+ * the purchase itself brings the stock in. Category and the rest can be filled in later. A pharmacy's
+ * medicine added here is a custom one (not from the catalog): medicine.create, with its record.
  */
 export function QuickProductDialog({
   open,
@@ -110,12 +111,20 @@ export function QuickProductDialog({
       ...(medicine ? { trackBatch: true } : {}),
     };
     try {
-      await run("product.create", {
-        ...fields,
-        id,
-        openingStock: 0,
-        openingMovementId: newId(),
-      });
+      // A medicine gets its pharmacy record in the same operation (a custom one, "তালিকায় নেই"), so it
+      // shows the tag and is listed among the medicines not in the catalog.
+      if (medicine)
+        await run("medicine.create", {
+          product: { ...fields, id },
+          pharmacy: { catalogId: null, overrides: [] },
+        });
+      else
+        await run("product.create", {
+          ...fields,
+          id,
+          openingStock: 0,
+          openingMovementId: newId(),
+        });
       toast.success(t("quickSaved", { name: fields.name }));
       onCreated({
         ...fields,

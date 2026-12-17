@@ -115,7 +115,9 @@ export function LineBatchInfo({
             ? t("onlyExpired")
             : notice.blocked === "pinnedExpired"
               ? t("expiredCannotSell")
-              : t("pinnedUnavailable")}
+              : notice.blocked === "boxSize"
+                ? t("boxSize")
+                : t("pinnedUnavailable")}
         </p>
       ) : null}
       {notice?.splitNotice ? (
@@ -167,6 +169,18 @@ export function BatchPickerDialog({
   const list = [...(batches ?? [])]
     .filter((b) => b.status !== "merged" && b.qty !== 0)
     .sort(fefoCompare);
+  // A box line takes only batches bought in this box size (plan 1C §4b): another box size is
+  // sold in strips ("এই ব্যাচে বক্স = ৫×১০ — পাতায় বিক্রি করুন").
+  const factor = line?.factor ?? 1;
+  const levels = line?.pack?.levels ?? [];
+  const boxLine = levels.some((l) => l.unit === "box" && l.base === factor);
+  const stripBase = levels.find((l) => l.unit === "strip")?.base ?? 0;
+  const otherBox = (b: Batch) =>
+    boxLine && b.boxBase && b.boxBase !== factor ? b.boxBase : null;
+  const boxText = (boxBase: number) =>
+    stripBase > 1 && boxBase % stripBase === 0
+      ? `${f.integer(boxBase / stripBase)}×${f.integer(stripBase)}`
+      : f.integer(boxBase);
   const choose = (batchId: string | null) => {
     if (line) setPin(line.key, batchId);
     onClose();
@@ -205,7 +219,8 @@ export function BatchPickerDialog({
           const state = expiryState(b.expiry, today);
           const expired = state === "expired";
           const setAside = b.status !== "active";
-          const sellable = !expired && !setAside && b.qty > 0;
+          const wrongBox = otherBox(b);
+          const sellable = !expired && !setAside && b.qty > 0 && !wrongBox;
           const anchor = mrpOf(b);
           return (
             <li key={b.id}>
@@ -245,6 +260,13 @@ export function BatchPickerDialog({
                   ) : setAside ? (
                     <span className="block text-xs font-medium text-muted-foreground">
                       {t("setAside")}
+                    </span>
+                  ) : wrongBox ? (
+                    <span
+                      className="block text-xs font-medium text-amber-600"
+                      data-testid="batch-box-size"
+                    >
+                      {t("boxSizeBatch", { box: boxText(wrongBox) })}
                     </span>
                   ) : null}
                 </span>

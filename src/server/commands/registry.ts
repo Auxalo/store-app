@@ -27,6 +27,14 @@ import {
   masterDelete,
   masterUpdate,
 } from "./master-data";
+import {
+  keepMedicineBatches,
+  medicineCreate,
+  medicineQuickAdd,
+  medicineUpdate,
+  productDelete,
+  productRebase,
+} from "./medicines";
 import { paymentMethodSave } from "./payment-methods";
 import { productConfig, productCreate, stockAdjust } from "./products";
 import {
@@ -121,13 +129,13 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
   "category.delete": (ctx, { id }) => masterDelete(ctx, categories, id),
 
   "product.create": (ctx, payload) => productCreate(ctx, payload),
-  "product.update": (ctx, { id, baseVersion, changes }) =>
+  "product.update": async (ctx, { id, baseVersion, changes }) =>
     masterUpdate(
       ctx,
       productConfig,
       id,
       baseVersion,
-      changes,
+      await keepMedicineBatches(ctx, id, changes),
       async (before, applied) => {
         for (const field of ["purchasePrice", "sellingPrice"] as const) {
           if (field in applied && applied[field] !== before[field]) {
@@ -142,7 +150,12 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
         }
       },
     ),
-  "product.delete": (ctx, { id }) => masterDelete(ctx, productConfig, id),
+  "product.delete": (ctx, { id }) => productDelete(ctx, id),
+  // Medicines (pharmacy): the product and its `:ph` record in one operation (src/server/commands/medicines.ts).
+  "medicine.create": (ctx, payload) => medicineCreate(ctx, payload),
+  "medicine.update": (ctx, payload) => medicineUpdate(ctx, payload),
+  "medicine.quickAdd": (ctx, payload) => medicineQuickAdd(ctx, payload),
+  "product.rebase": (ctx, payload) => productRebase(ctx, payload),
   "stock.adjust": (ctx, payload) => stockAdjust(ctx, payload),
   "stock.opening": (ctx, payload) => stockOpening(ctx, payload),
   "batch.update": (ctx, payload) => batchUpdate(ctx, payload),

@@ -17,6 +17,7 @@ import type {
   Customer,
   Expense,
   Payment,
+  PharmacyProduct,
   Product,
   Purchase,
   ReturnDoc,
@@ -70,6 +71,7 @@ export interface RecordOf {
   returns: ReturnDoc;
   stockMovements: StockMovement;
   batches: Batch;
+  pharmacyProducts: PharmacyProduct;
 }
 
 export type ListStatus = "loading" | "ready" | "error";

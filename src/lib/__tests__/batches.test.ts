@@ -6,6 +6,7 @@ import {
   type BatchProduct,
   type BatchRow,
   batchCostFor,
+  batchFitsLevel,
   batchIdentity,
   batchIdFor,
   batchKey,
@@ -251,15 +252,126 @@ describe("price (N5)", () => {
     expect(linePrice(productB(0), [], 30, null, today).unitPrice).toBe(45_500);
   });
 
-  it("a box of a batch bought in smaller boxes is priced at its own box, never above the line's", () => {
-    const small = batch("s", { qty: 300 * T, boxBase: 25 });
+  it("a batch bought in another box size never prices a box line (1C §4b)", () => {
+    // Bought as 5×10 (boxBase 50) while the product's box is now 3×10: it sets no box price.
+    const cheapOldBox = batch("s", { qty: 300 * T, boxBase: 50, mrp: 40_000 });
+    const same = batch("y", { qty: 30 * T, boxBase: 30 });
     expect(
-      linePrice(productB(300 * T), [small], 30, null, today).unitPrice,
-    ).toBe(Math.floor((45_500 * 25) / 30));
-    const big = batch("b", { qty: 300 * T, boxBase: 51 });
-    expect(linePrice(productB(300 * T), [big], 30, null, today).unitPrice).toBe(
-      45_500,
+      linePrice(productB(330 * T), [cheapOldBox, same], 30, null, today)
+        .unitPrice,
+    ).toBe(45_500);
+    // A strip still takes the cheaper printed price from it.
+    expect(
+      linePrice(productB(330 * T), [cheapOldBox, same], 10, null, today),
+    ).toEqual({
+      unitPrice: Math.floor((40_000 * 10) / 30),
+      priceRef: { batchId: "s", mrp: 40_000, mrpPer: 30 },
+    });
+    // Pinned (the line is then blocked by allocateCart): priced at most at its own box.
+    expect(
+      linePrice(productB(330 * T), [cheapOldBox], 30, "s", today).unitPrice,
+    ).toBe(40_000);
+  });
+});
+
+describe("box lines and batches of another box size (1C §4b)", () => {
+  const product = productB(0);
+  const withStock = (stock: number) => productB(stock);
+
+  it("batchFitsLevel: box lines need the same box (or none recorded); strips and tablets any", () => {
+    const old = batch("o", { boxBase: 50 });
+    expect(batchFitsLevel(product, old, 30)).toBe(false);
+    expect(batchFitsLevel(product, old, 10)).toBe(true);
+    expect(batchFitsLevel(product, old, 1)).toBe(true);
+    expect(batchFitsLevel(product, batch("n"), 30)).toBe(true);
+    expect(batchFitsLevel(product, batch("z", { boxBase: null }), 30)).toBe(
+      true,
     );
+    expect(batchFitsLevel(product, batch("e", { boxBase: 30 }), 30)).toBe(true);
+    // A product without a box level: nothing is a box line.
+    expect(batchFitsLevel({ packs: [] }, old, 30)).toBe(true);
+  });
+
+  it("a box line skips a batch of another box size and takes the next matching one", () => {
+    // The old-box batch expires first, but a box comes from the matching one.
+    const old = batch("o", { expiry: "2027-01-31", qty: 50 * T, boxBase: 50 });
+    const same = batch("y", { expiry: "2027-11-30", qty: 60 * T });
+    const [box, strip] = allocateCart(
+      [
+        { productId: "pB", qty: 1000, factor: 30 },
+        { productId: "pB", qty: 1000, factor: 10 },
+      ],
+      ctxFor(withStock(110 * T), [old, same]),
+    );
+    expect(box?.blocked).toBeUndefined();
+    expect(box?.batches.map((b) => [b.batchId, b.qty])).toEqual([
+      ["y", 30 * T],
+    ]);
+    // A strip line still goes first expiry first, from the old box.
+    expect(strip?.batches.map((b) => [b.batchId, b.qty])).toEqual([
+      ["o", 10 * T],
+    ]);
+  });
+
+  it("only batches of another box size hold the stock: the box line is blocked (boxSize)", () => {
+    const old = batch("o", { qty: 50 * T, boxBase: 50 });
+    const [box] = allocateCart(
+      [{ productId: "pB", qty: 1000, factor: 30 }],
+      ctxFor(withStock(50 * T), [old], { roleCanOverdraw: true }),
+    );
+    expect(box?.blocked).toBe("boxSize");
+    expect(box?.batches).toEqual([]);
+    // Partly covered by a matching batch, the rest only in the old box: still blocked, never split
+    // into the old box or taken from the pool.
+    const same = batch("y", { qty: 20 * T });
+    const [part] = allocateCart(
+      [{ productId: "pB", qty: 1000, factor: 30 }],
+      ctxFor(withStock(70 * T), [old, same], { roleCanOverdraw: true }),
+    );
+    expect(part?.blocked).toBe("boxSize");
+    // Sold in strips instead, it goes through.
+    const [strips] = allocateCart(
+      [{ productId: "pB", qty: 3000, factor: 10 }],
+      ctxFor(withStock(50 * T), [old]),
+    );
+    expect(strips?.blocked).toBeUndefined();
+    expect(strips?.batches.map((b) => [b.batchId, b.qty])).toEqual([
+      ["o", 30 * T],
+    ]);
+  });
+
+  it("a box line cannot be pinned to a batch of another box size", () => {
+    const old = batch("o", { qty: 50 * T, boxBase: 50 });
+    const same = batch("y", { qty: 60 * T });
+    const [pinned] = allocateCart(
+      [{ productId: "pB", qty: 1000, factor: 30, pinnedBatchId: "o" }],
+      ctxFor(withStock(110 * T), [old, same]),
+    );
+    expect(pinned?.blocked).toBe("boxSize");
+    expect(pinned?.batches).toEqual([]);
+    // Pinned for a strip line: fine.
+    const [strip] = allocateCart(
+      [{ productId: "pB", qty: 1000, factor: 10, pinnedBatchId: "o" }],
+      ctxFor(withStock(110 * T), [old, same]),
+    );
+    expect(strip?.blocked).toBeUndefined();
+  });
+
+  it("no other stock at all: a box line overdraws the pool as before (not boxSize)", () => {
+    const [line] = allocateCart(
+      [{ productId: "pB", qty: 1000, factor: 30 }],
+      ctxFor(withStock(0), [], { roleCanOverdraw: true }),
+    );
+    expect(line?.blocked).toBeUndefined();
+    expect(line?.batches).toEqual([{ batchId: null, qty: 30 * T }]);
+    // An empty old-box batch does not block either.
+    const [empty] = allocateCart(
+      [{ productId: "pB", qty: 1000, factor: 30 }],
+      ctxFor(withStock(0), [batch("o", { qty: 0, boxBase: 50 })], {
+        roleCanOverdraw: true,
+      }),
+    );
+    expect(empty?.blocked).toBeUndefined();
   });
 });
 

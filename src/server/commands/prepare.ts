@@ -4,8 +4,10 @@ import {
   allocateCart,
   type BatchProduct,
   type BatchRow,
+  batchKey,
   type LineAllocation,
 } from "@/lib/batches";
+import { batchRecalled, effectiveRx, pharmacyProductId } from "@/lib/catalog";
 import { onlineNumber, onlineSku, yearMonth } from "@/lib/doc-number";
 import { todayYmd } from "@/lib/expiry";
 import { stockQty } from "@/lib/packs";
@@ -13,9 +15,11 @@ import { methodSettingKey } from "@/lib/payment-methods";
 import { purchaseLineBase } from "@/lib/purchase-math";
 import { saleRecordIds } from "@/lib/sale-math";
 import { unitSettingKey } from "@/lib/units";
+import { type CatalogItemFacts, catalogItemFacts } from "../catalog/store";
 import { storeTimeZone } from "../data/service";
 import { PrepareRejection } from "../sync/push";
 import { batchesOfProducts } from "./batches";
+import { type CounterRecord, counterRecords, counterRules } from "./medicines";
 import { serverLinePrices } from "./sales";
 import type { ServerCtx } from "./types";
 
@@ -176,11 +180,28 @@ async function ensureUniqueCodes(
   }
 }
 
+/**
+ * A sale line's register snapshot (plan §4.7, N14), worked out as the device does
+ * (src/features/pharmacy/catalog/facts.ts salePhSnapshot): the stricter of the catalog's class and
+ * the shop's, and the shop's generic text or the catalog's.
+ */
+function phSnapshot(
+  record: CounterRecord,
+  facts: ReadonlyMap<string, CatalogItemFacts>,
+): { rx: string; gen: string } {
+  const item = record.catalogId ? facts.get(record.catalogId) : undefined;
+  return {
+    rx: effectiveRx(item?.rx, record.rxClass),
+    gen: (record.generic || item?.genericText || "").slice(0, 300),
+  };
+}
+
 /** Why the counter may not sell a line (nothing has left the shop yet: online is refused). */
 const BLOCKED: Record<NonNullable<LineAllocation["blocked"]>, string> = {
   onlyExpired: "EXPIRED_ONLY",
   pinnedExpired: "BATCH_EXPIRED",
   pinnedUnavailable: "BATCH_UNAVAILABLE",
+  boxSize: "BOX_SIZE",
 };
 
 /**
@@ -203,17 +224,45 @@ async function allocateOnline(
     (p) => p.trackBatch === true && p.deletedAt == null,
   );
   if (tracked.length === 0) return priced;
+  // The medicines' pharmacy records (one read, never for a grocery sale): a banned medicine is not
+  // sold (plan §4.7); a recall names batches, which FEFO then skips like set-aside ones; and each
+  // line keeps its register snapshot (`ph`: class and generic), which an online device cannot
+  // write itself (its pharmacy records are on the server).
+  const records = await counterRecords(
+    ctx,
+    tracked.map((p) => p._id),
+  );
+  const rules = await counterRules(
+    ctx,
+    tracked.map((p) => p._id),
+    records,
+  );
+  for (const r of rules.values())
+    if (r.rule === "banned") throw new PrepareRejection("BANNED_ITEM");
   const stored = await batchesOfProducts(
     ctx,
     tracked.map((p) => p._id),
   );
   ctx.scratch?.set("batches", new Map(stored.map((b) => [b._id, b])));
   const batchesByProduct = new Map<string, BatchRow[]>();
-  for (const b of stored)
+  for (const b of stored) {
+    const rule = rules.get(b.productId);
+    const recalled =
+      rule?.rule === "recalledBatches" &&
+      batchRecalled(
+        { status: "recalled", recallBatchKeys: rule.recallBatchKeys },
+        b.batchKey,
+        batchKey,
+      );
     batchesByProduct.set(b.productId, [
       ...(batchesByProduct.get(b.productId) ?? []),
-      { ...b, id: b._id } as unknown as BatchRow,
+      {
+        ...b,
+        id: b._id,
+        ...(recalled && b.status === "active" ? { status: "recalled" } : {}),
+      } as unknown as BatchRow,
     ]);
+  }
   const productsById = new Map<string, BatchProduct>(
     tracked.map((p) => [
       p._id,
@@ -229,6 +278,13 @@ async function allocateOnline(
         stockStatus: p.stockStatus as BatchProduct["stockStatus"],
       },
     ]),
+  );
+  // The catalog's class and generic of the linked ones (remembered between sales).
+  const facts = await catalogItemFacts(
+    ctx.db,
+    [...records.values()]
+      .map((r) => r.catalogId)
+      .filter((id): id is string => !!id),
   );
   const pinOf = (line: (typeof input)[number]) => {
     const only = line.batches?.length === 1 ? line.batches[0].batchId : null;
@@ -254,21 +310,53 @@ async function allocateOnline(
   return priced.map((line, i) => {
     const a = allocations[i];
     if (!a) return line;
-    if (a.blocked) throw new PrepareRejection(BLOCKED[a.blocked]);
+    if (a.blocked)
+      throw new PrepareRejection(
+        rules.get(input[i].productId)?.rule === "recalledBatches" &&
+          a.blocked !== "boxSize" &&
+          a.blocked !== "pinnedExpired"
+          ? "RECALLED_BATCH"
+          : BLOCKED[a.blocked],
+      );
     if (a.needsManager) throw new PrepareRejection("NEEDS_MANAGER");
     const sent = input[i];
+    const record = records.get(sent.productId);
     const overridden = sent.unitPrice !== sent.listPrice;
     // The price never goes up without the person seeing it.
     if (!overridden && a.unitPrice > sent.unitPrice)
       throw new PrepareRejection("PRICE_CHANGED");
     return {
       ...line,
+      ...(record && !sent.ph ? { ph: phSnapshot(record, facts) } : {}),
       batches: a.batches,
       ...(a.priceRef ? { priceRef: a.priceRef } : {}),
       listPrice: a.unitPrice,
       unitPrice: overridden ? sent.unitPrice : a.unitPrice,
     };
   });
+}
+
+/**
+ * A new product's codes: a typed SKU or barcode must be free (`ignoreId`: the product it replaces),
+ * and a blank SKU gets the next free short number (skipping any already typed in by hand).
+ */
+async function withSku<P extends { sku: string; barcode?: string }>(
+  ctx: ServerCtx,
+  product: P,
+  ignoreId?: string,
+): Promise<P> {
+  await ensureUniqueCodes(ctx, product, ignoreId);
+  if (product.sku.trim()) return product;
+  const products = ctx.db.collection("products");
+  for (let guard = 0; guard < 50; guard++) {
+    const sku = onlineSku(await nextCount(ctx, "sku"));
+    const taken = await products.findOne(
+      { storeId: ctx.storeId, deletedAt: null, sku },
+      { session: ctx.session, projection: { _id: 1 } },
+    );
+    if (!taken) return { ...product, sku };
+  }
+  throw new PrepareRejection("SKU_UNAVAILABLE");
 }
 
 export const preparePayload: {
@@ -282,26 +370,41 @@ export const preparePayload: {
   "category.update": withBase,
   "category.delete": withBase,
 
-  "product.create": async (ctx, input) => {
-    await ensureUniqueCodes(ctx, input);
-    if (input.sku.trim()) return input;
-    // A blank SKU gets the next free short number (skipping any already typed in by hand).
-    const products = ctx.db.collection("products");
-    for (let guard = 0; guard < 50; guard++) {
-      const sku = onlineSku(await nextCount(ctx, "sku"));
-      const taken = await products.findOne(
-        { storeId: ctx.storeId, deletedAt: null, sku },
-        { session: ctx.session, projection: { _id: 1 } },
-      );
-      if (!taken) return { ...input, sku };
-    }
-    throw new PrepareRejection("SKU_UNAVAILABLE");
-  },
+  "product.create": (ctx, input) => withSku(ctx, input),
   "product.update": async (ctx, input, baseVersion) => {
     await ensureUniqueCodes(ctx, input.changes, input.id);
     return withBase(ctx, input, baseVersion);
   },
   "product.delete": withBase,
+  "medicine.create": async (ctx, input) => ({
+    ...input,
+    product: await withSku(ctx, input.product),
+  }),
+  "medicine.update": async (ctx, input, baseVersion) => {
+    if (input.changes) await ensureUniqueCodes(ctx, input.changes, input.id);
+    // The versions the edit is based on: the product's as the person saw it (needed only when
+    // product fields change), the pharmacy record's as it is now (its fields merge, last write wins).
+    const product = await find(ctx, "products", input.id);
+    if (!product) throw new PrepareRejection("NOT_FOUND");
+    if (input.changes && baseVersion === undefined)
+      throw new PrepareRejection("BASE_VERSION_REQUIRED");
+    const ph = await ctx.db
+      .collection<{ _id: string; version?: number }>("pharmacyProducts")
+      .findOne(
+        { _id: pharmacyProductId(input.id), storeId: ctx.storeId },
+        { session: ctx.session, projection: { version: 1 } },
+      );
+    return {
+      ...input,
+      baseVersion: baseVersion ?? Number(product.version ?? 0),
+      phBaseVersion: ph?.version ?? 0,
+    };
+  },
+  "medicine.quickAdd": passthrough,
+  "product.rebase": async (ctx, input) => ({
+    ...input,
+    newProduct: await withSku(ctx, input.newProduct, input.fromId),
+  }),
   "stock.adjust": passthrough,
   "stock.opening": passthrough,
   "batch.update": withBase,

@@ -62,6 +62,7 @@ import {
   stripLevelOf,
 } from "../core/purchase-rows";
 import { OpeningPasteDialog } from "./opening-paste";
+import { CatalogResults } from "./pos-catalog";
 
 export type GridMode = "purchase" | "opening";
 
@@ -353,7 +354,18 @@ export function PurchaseGrid({
               </li>
             ))}
           </ul>
-        ) : nothingFound ? (
+        ) : null}
+        {canCreate ? (
+          <CatalogResults
+            query={deferred}
+            limit={6}
+            onAdded={addProduct}
+            testId="purchase-catalog"
+          />
+        ) : null}
+        {/* After the catalog's matches: "add as new" makes a custom medicine (not in the list), the
+            rarer case; a medicine from the list above comes with its generic, company and rules. */}
+        {results.length === 0 && nothingFound ? (
           <div
             className="flex flex-col items-start gap-2 rounded-lg border border-dashed p-3 text-sm sm:flex-row sm:items-center sm:justify-between"
             data-testid="product-not-found"
@@ -365,6 +377,7 @@ export function PurchaseGrid({
               <Button
                 type="button"
                 size="sm"
+                variant="outline"
                 onClick={() => {
                   setQuickText(query);
                   setQuickOpen(true);

@@ -12,6 +12,7 @@ import type {
   MetaRow,
   OutboxOp,
   Payment,
+  PharmacyProduct,
   Product,
   Purchase,
   PurchaseItem,
@@ -47,6 +48,7 @@ export class StoreDB extends Dexie {
   cashDrawer!: EntityTable<CashDrawerEntry, "id">;
   returns!: EntityTable<ReturnDoc, "id">;
   batches!: EntityTable<Batch, "id">;
+  pharmacyProducts!: EntityTable<PharmacyProduct, "id">;
   localUsers!: EntityTable<LocalUser, "userId">;
   outbox!: EntityTable<OutboxOp, "seq">;
   syncMeta!: EntityTable<MetaRow, "key">;
@@ -158,6 +160,14 @@ export class StoreDB extends Dexie {
       batches: "id, productId, status, syncSeq",
       stockMovements:
         "id, productId, createdAt, [productId+createdAt], batchId",
+    });
+
+    // v9: a medicine's pharmacy details (`${productId}:ph`: catalog link, rx class, shelf). A new
+    // table, so nothing on the device changes and nothing is re-downloaded. Pulled only by shops
+    // that have any (stores.hasPharmacyData). The medicine catalog itself is a separate database
+    // (`hishab-med-catalog`, src/features/pharmacy/catalog/db.ts), which clearing a shop keeps.
+    this.version(9).stores({
+      pharmacyProducts: "id, productId, catalogId",
     });
   }
 }

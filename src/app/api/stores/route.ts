@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { SIGNUP_OPEN } from "@/config/signup";
 import { ownerSignupSchema } from "@/schemas/auth";
+import { clientAddress } from "@/server/client-address";
 import { errorResponse, HttpError } from "@/server/http";
 import {
   createStoreWithOwner,
@@ -20,9 +21,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ code: "SIGNUP_CLOSED" }, { status: 403 });
   // A handful of new shops an hour from one address is plenty; more is somebody scripting it.
   try {
-    const ip =
-      request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "?";
-    checkBudget(`signup:${ip}`, 5, 60 * 60 * 1000);
+    checkBudget(`signup:${clientAddress(request)}`, 5, 60 * 60 * 1000);
   } catch (error) {
     if (error instanceof HttpError) return errorResponse(error);
     throw error;

@@ -314,4 +314,40 @@ describe("price conflicts", () => {
     expect((await a.db.products.get(id))?.sellingPrice).toBe(6000);
     expect((await b.db.products.get(id))?.sellingPrice).toBe(6000);
   });
+
+  it("'keep the other version' of a medicine edit also drops the pharmacy record it made here", async () => {
+    const a = await newDevice();
+    const b = await newDevice();
+    const id = await addProduct(a, { unit: "tab" });
+    await a.sync();
+    await b.sync();
+    a.faults.offline = true;
+    b.faults.offline = true;
+    await runCommand(a.db, a.ctx, "product.update", {
+      id,
+      changes: { sellingPrice: 5500 },
+    });
+    // B links the product (a custom medicine) and changes its price in one medicine.update.
+    await runCommand(b.db, b.ctx, "medicine.update", {
+      id,
+      changes: { sellingPrice: 6000 },
+      pharmacy: { catalogId: null, generic: "Herbal mix" },
+    });
+    expect(await b.db.pharmacyProducts.get(`${id}:ph`)).toBeTruthy();
+    a.faults.offline = false;
+    b.faults.offline = false;
+    await a.sync();
+    await b.sync();
+    const [op] = await b.db.outbox.where("status").equals("conflict").toArray();
+    expect(op?.type).toBe("medicine.update");
+    await resolveConflict(b.db, op.operationId, "server");
+    expect((await b.db.products.get(id))?.sellingPrice).toBe(5500);
+    // The server never had it, and never will: it is gone here too.
+    expect(await b.db.pharmacyProducts.get(`${id}:ph`)).toBeUndefined();
+    expect(
+      await mongo.db
+        .collection("pharmacyProducts")
+        .findOne({ _id: `${id}:ph` as never }),
+    ).toBeNull();
+  });
 });

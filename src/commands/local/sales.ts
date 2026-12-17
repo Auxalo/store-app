@@ -2,7 +2,13 @@ import { can } from "@/auth/permissions";
 import type { StoreDB } from "@/db/local/db";
 import { getMeta, setMeta } from "@/db/local/meta";
 import { batchesByProducts, shopToday } from "@/db/local/queries/batches";
-import type { Batch, Product } from "@/db/local/types";
+import type { Batch, PharmacyProduct, Product } from "@/db/local/types";
+import {
+  type CatalogFacts,
+  counterRuleOf,
+  NO_CATALOG_FACTS,
+  salePhSnapshot,
+} from "@/features/pharmacy/catalog/facts";
 import {
   type AllocationPart,
   allocateCart,
@@ -10,9 +16,11 @@ import {
   allocCost,
   avgCost,
   type BatchRow,
+  batchKey,
   MAX_LINE_ALLOCATIONS,
   resolveBatchId,
 } from "@/lib/batches";
+import { batchRecalled, pharmacyProductId } from "@/lib/catalog";
 import { yearMonth } from "@/lib/doc-number";
 import { isExpired } from "@/lib/expiry";
 import { aboveMrp, costFor, mrpOf, stockQty } from "@/lib/packs";
@@ -26,6 +34,7 @@ import { derivedSearchFields } from "@/lib/search-fields";
 import type { CommandInput, CommandPayload } from "../definitions";
 import { AlreadyExistsError, ConflictError, NotFoundError } from "../errors";
 import { addMovements, type MovementSpec } from "./batches";
+import { NeedsCatalogError } from "./prepare";
 import { paymentCreate, paymentVoid } from "./purchasing";
 import type { LocalContext } from "./registry";
 
@@ -171,11 +180,28 @@ export async function saleCreate(
     if (product && !product.deletedAt) products.set(productId, product);
   }
   const live = new Set(products.keys());
+  // Medicines: what the catalog says of them now (banned, recalled batches), and the register
+  // snapshot each line keeps. Nothing is read for a sale without a medicine.
+  const medicines = await medicinesOf(db, products);
+  // A medicine, and its catalog facts were not read first: runCommand reads them and runs it again.
+  if (medicines.size > 0 && !ctx.catalog) throw new NeedsCatalogError();
+  const facts = ctx.catalog ?? NO_CATALOG_FACTS;
+  checkCounterRules(input.lines, medicines, facts);
   // A product that keeps batches: each line says which batches its units come from, first expiry
   // first (the counter works it out; worked out here when it did not). Grocery lines are untouched.
-  const allocated = await withAllocations(db, ctx, input.lines, products);
+  const allocated = await withAllocations(
+    db,
+    ctx,
+    input.lines,
+    products,
+    recalledBatches(medicines, facts),
+  );
   const lines = allocated.lines.map((line) =>
-    batchCost(pricedLine(line, products), products, allocated.batches),
+    withPh(
+      batchCost(pricedLine(line, products), products, allocated.batches),
+      medicines,
+      facts,
+    ),
   );
   // Never above the printed MRP: the server refuses such a sale, so it is refused here first.
   if (lines.some(aboveMrp)) throw new ConflictError("ABOVE_MRP");
@@ -198,6 +224,7 @@ export async function saleCreate(
       discount: line.discount,
       lineTotal: lineAmount(line),
       ...(line.taxRate ? { taxRate: line.taxRate, taxName: line.taxName } : {}),
+      ...(line.ph ? { ph: line.ph } : {}),
       createdAt: now,
     })),
   );
@@ -345,6 +372,64 @@ export async function saleCreate(
 
 type SaleLine = CommandInput<"sale.create">["lines"][number];
 
+/** The pharmacy records of the sale's products (none for a grocery sale: one empty lookup). */
+async function medicinesOf(
+  db: StoreDB,
+  products: Map<string, Product>,
+): Promise<Map<string, PharmacyProduct>> {
+  const out = new Map<string, PharmacyProduct>();
+  const tracked = [...products.values()].filter((p) => p.trackBatch);
+  if (tracked.length === 0) return out;
+  const records = await db.pharmacyProducts.bulkGet(
+    tracked.map((p) => pharmacyProductId(p.id)),
+  );
+  for (const r of records) if (r && !r.deletedAt) out.set(r.productId, r);
+  return out;
+}
+
+/**
+ * A banned medicine is not sold ("নিষিদ্ধ ওষুধ"), unless the owner marked it checked for this
+ * catalog version (plan §4.7). Refused as CONFLICT:BANNED_ITEM. (The server never refuses a sale
+ * pushed from a device for it; it flags it.)
+ */
+function checkCounterRules(
+  lines: SaleLine[],
+  medicines: Map<string, PharmacyProduct>,
+  facts: CatalogFacts,
+) {
+  if (medicines.size === 0) return;
+  for (const line of lines) {
+    const ph = medicines.get(line.productId);
+    if (ph && counterRuleOf(ph, facts) === "banned")
+      throw new ConflictError("BANNED_ITEM");
+  }
+}
+
+/** Per product, the batch keys a recall names (only those batches are blocked). */
+function recalledBatches(
+  medicines: Map<string, PharmacyProduct>,
+  facts: CatalogFacts,
+): Map<string, (batch: Pick<Batch, "batchKey">) => boolean> {
+  const out = new Map<string, (batch: Pick<Batch, "batchKey">) => boolean>();
+  for (const [productId, ph] of medicines) {
+    const item = ph.catalogId ? facts.items.get(ph.catalogId) : undefined;
+    if (item && counterRuleOf(ph, facts) === "recalledBatches")
+      out.set(productId, (b) => batchRecalled(item, b.batchKey, batchKey));
+  }
+  return out;
+}
+
+/** A medicine's line keeps its class and generic as they are now (the counter's, if it sent one). */
+function withPh(
+  line: SaleLine,
+  medicines: Map<string, PharmacyProduct>,
+  facts: CatalogFacts,
+): SaleLine {
+  const ph = medicines.get(line.productId);
+  if (!ph || line.ph) return line;
+  return { ...line, ph: salePhSnapshot(ph, facts) };
+}
+
 /**
  * A sale line as the device keeps it. A line of an MRP product names the MRP it was priced from
  * (the product's MRP now, when the counter did not say), so the server can honour it after the owner
@@ -377,6 +462,7 @@ async function withAllocations(
   ctx: LocalContext,
   input: SaleLine[],
   products: Map<string, Product>,
+  recalled: Map<string, (batch: Pick<Batch, "batchKey">) => boolean>,
 ): Promise<{ lines: SaleLine[]; batches: Map<string, Batch[]> }> {
   const tracked = new Set(
     [...products.values()].filter((p) => p.trackBatch).map((p) => p.id),
@@ -418,6 +504,9 @@ async function withAllocations(
       }
       const batch = byId.get(resolveBatchId(part.batchId, byId));
       if (batch?.status !== "active") throw new ConflictError("invalidBatch");
+      // A batch named by a recall is never sold, by anyone.
+      if (recalled.get(product.id)?.(batch))
+        throw new ConflictError("RECALLED_BATCH");
       // Expired medicine is never sold, by anyone.
       if (isExpired(batch.expiry, today))
         throw new ConflictError("EXPIRED_BATCH");
@@ -437,9 +526,14 @@ async function withAllocations(
     const productsById = new Map<string, Product>();
     const left = new Map<string, BatchRow[]>();
     for (const productId of tracked) {
+      const isRecalled = recalled.get(productId);
       const own = (batches.get(productId) ?? []).map((b) => ({
         ...b,
         qty: remaining.get(b.id) ?? b.qty,
+        // First expiry first skips a recalled batch, as it skips one set aside.
+        ...(isRecalled?.(b) && b.status === "active"
+          ? { status: "quarantined" as const }
+          : {}),
       }));
       left.set(productId, own);
       const product = products.get(productId) as Product;
@@ -466,7 +560,9 @@ async function withAllocations(
         throw new ConflictError(
           result.blocked === "pinnedUnavailable"
             ? "invalidBatch"
-            : "EXPIRED_BATCH",
+            : result.blocked === "boxSize"
+              ? "BOX_SIZE"
+              : "EXPIRED_BATCH",
         );
       if (result.needsManager) throw new ConflictError("NEEDS_MANAGER");
       if (result.batches.length > MAX_LINE_ALLOCATIONS)

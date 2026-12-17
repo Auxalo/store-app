@@ -5,11 +5,14 @@ import {
   allocationsUnitCost,
   allocCost,
   avgCost,
+  batchFitsLevel,
   batchIdentity,
   batchIdFor,
+  batchKey,
   levelBase,
   resolveBatchId,
 } from "@/lib/batches";
+import { batchRecalled, type RxClass } from "@/lib/catalog";
 import { isExpired } from "@/lib/expiry";
 import {
   aboveMrp,
@@ -45,6 +48,7 @@ import {
 } from "./batches";
 import type { StoredDoc } from "./master-data";
 import { toWire } from "./master-data";
+import { counterRules } from "./medicines";
 import type { StoredMovement } from "./products";
 import { paymentCreate, paymentVoid } from "./purchasing";
 import type { ApplyResult, ServerCtx } from "./types";
@@ -63,6 +67,8 @@ interface StoredSaleItem {
   priceRef?: PriceRef;
   /** The batches (and pool) its base units came from (pharmacy); absent on every grocery line. */
   batches?: AllocationPart[];
+  /** A medicine's register snapshot at the time of sale: class and generic (plan §4.7). */
+  ph?: { rx: RxClass | string; gen: string };
   /** Prices and cost per 1 of `unit`. */
   listPrice: number;
   unitPrice: number;
@@ -426,6 +432,17 @@ async function takeSaleBatches(
         const now = id ? writer.get(id) : undefined;
         if (now && isExpired(now.expiry, saleDay))
           result.flags.add("expiredBatch");
+        // A box line from a batch bought in another box size (§4b): the device would have refused
+        // it; the goods have left, so it is only flagged.
+        if (
+          now &&
+          !batchFitsLevel(
+            { packs: product.packs as PackLevel[] | undefined },
+            now,
+            l.factor ?? 1,
+          )
+        )
+          result.flags.add("boxSize");
       }
       parts.push({ batchId: id, qty: a.qty });
     }
@@ -695,6 +712,39 @@ export async function saleCreate(
   const docs: WireChange[] = [];
   const flags = batches ? [...batches.flags] : [];
   if (staleRef.size > 0 && !flags.includes("staleMrp")) flags.push("staleMrp");
+  // A medicine the catalog bans (or a batch it recalls), sold while the device did not know yet:
+  // kept and flagged, never refused (N10). Online sales were refused in prepare already. Nothing
+  // is read for a grocery sale (no medicine), nor while the catalog bans and recalls nothing.
+  if (!ctx.prepared) {
+    const medicines = [...products.values()]
+      .filter((d) => d.trackBatch === true)
+      .map((d) => d._id);
+    const rules = await counterRules(ctx, medicines);
+    for (const [index, l] of lines.entries()) {
+      const rule = rules.get(l.productId);
+      if (!rule) continue;
+      if (rule.rule === "banned" && !flags.includes("bannedItem"))
+        flags.push("bannedItem");
+      if (
+        rule.rule === "recalledBatches" &&
+        !flags.includes("recalledBatch") &&
+        (batches?.parts.get(index) ?? []).some((part) => {
+          const b = part.batchId
+            ? batches?.writer.get(part.batchId)
+            : undefined;
+          return (
+            !!b &&
+            batchRecalled(
+              { status: "recalled", recallBatchKeys: rule.recallBatchKeys },
+              b.batchKey,
+              batchKey,
+            )
+          );
+        })
+      )
+        flags.push("recalledBatch");
+    }
+  }
 
   const sale: StoredSale = {
     _id: p.id,
@@ -749,6 +799,8 @@ export async function saleCreate(
       discount: l.discount,
       lineTotal: lineAmount(l),
       ...(l.taxRate ? { taxRate: l.taxRate, taxName: l.taxName } : {}),
+      // A medicine's register snapshot (a malformed one was dropped by the payload schema).
+      ...(l.ph ? { ph: { rx: l.ph.rx, gen: l.ph.gen } } : {}),
     })),
     createdAt: ctx.opCreatedAt,
     updatedAt: ctx.opCreatedAt,

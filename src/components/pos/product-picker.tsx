@@ -2,6 +2,7 @@
 
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Search } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useTranslations } from "next-intl";
 import {
   type RefObject,
@@ -46,6 +47,21 @@ import { usePreferences } from "@/stores/preferences";
 import { useSyncStore } from "@/sync/store";
 
 const ROW = 64;
+
+// A pharmacy's search also lists the medicine catalog (below the shop's own products). Loaded only
+// on a pharmacy: a grocery POS never downloads or runs it.
+const CatalogResults = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/pos-catalog").then((m) => m.CatalogResults),
+  { ssr: false },
+);
+const CatalogDownloadBanner = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/pos-catalog").then(
+      (m) => m.CatalogDownloadBanner,
+    ),
+  { ssr: false },
+);
 
 /**
  * Finds products fast and adds them with one tap. A barcode scanner types the code and presses
@@ -198,6 +214,8 @@ export function ProductPicker({
         />
       </div>
 
+      {pharmacy ? <CatalogDownloadBanner /> : null}
+
       {chips.length > 1 ? (
         <div
           className="no-scrollbar -mx-1 flex gap-1.5 overflow-x-auto px-1 pb-1"
@@ -239,7 +257,12 @@ export function ProductPicker({
             ))}
           </div>
         ) : items.length === 0 ? (
-          <p className="py-8 text-center text-sm text-muted-foreground">
+          <p
+            className={cn(
+              "text-center text-sm text-muted-foreground",
+              pharmacy && q ? "py-3" : "py-8",
+            )}
+          >
             {t("pos.noProducts")}
           </p>
         ) : (
@@ -336,6 +359,17 @@ export function ProductPicker({
             })}
           </div>
         )}
+        {pharmacy && list.status !== "error" ? (
+          <CatalogResults
+            query={q}
+            showBanner={false}
+            onAdded={(p) => {
+              addProduct(p);
+              setQuery("");
+              refocusOnComputer(searchRef.current);
+            }}
+          />
+        ) : null}
       </div>
     </div>
   );

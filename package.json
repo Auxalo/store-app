@@ -25,6 +25,7 @@
     "shop:restore": "node scripts/shop-restore.mjs",
     "db:backfill-search": "node scripts/backfill-search.mjs",
     "stock:verify": "node scripts/verify-stock.mjs",
+    "catalog:build": "node scripts/catalog-build.mjs",
     "test:perf": "vitest run --config vitest.perf.config.mts"
   },
   "dependencies": {

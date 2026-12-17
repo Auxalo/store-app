@@ -28,7 +28,8 @@ const empty = (today: string): ServerBatchReports => ({
 /**
  * The pharmacy's stock reports (online mode), from the same pure functions the device uses
  * (src/reports/batches.ts), so both give the same answer from the same records. A shop that has
- * never kept a batch is answered from its store record alone (one read, no batch query).
+ * never kept a batch nor a medicine record (a grocery) is answered from its store record alone
+ * (one read, no batch query).
  * `now` is for tests.
  */
 export async function serverBatchReports(
@@ -40,9 +41,19 @@ export async function serverBatchReports(
   const timeZone = viewer.timeZone ?? (await storeTimeZone(db, storeId));
   const today = todayYmd(timeZone, now);
   const store = await db
-    .collection<{ _id: string; usesBatches?: boolean }>("stores")
-    .findOne({ _id: storeId }, { projection: { usesBatches: 1 } });
-  if (store?.usesBatches !== true) return empty(today);
+    .collection<{
+      _id: string;
+      usesBatches?: boolean;
+      hasPharmacyData?: boolean;
+    }>("stores")
+    .findOne(
+      { _id: storeId },
+      { projection: { usesBatches: 1, hasPharmacyData: 1 } },
+    );
+  // A pharmacy whose medicines were only added (quick-added at the counter, nothing bought yet) has
+  // no batch, but its uncounted medicines and flagged sales still show, as on the device.
+  if (store?.usesBatches !== true && store?.hasPharmacyData !== true)
+    return empty(today);
 
   const [products, batches, purchases, sales] = await Promise.all([
     db

@@ -27,6 +27,7 @@ import {
 } from "@/data/hooks";
 import { useDataMode } from "@/data/mode-store";
 import type { Product } from "@/db/local/types";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { usePackQty } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import type { StockFilter } from "@/lib/stock-status";
@@ -41,6 +42,16 @@ const BulkLabelDialog = dynamic(
   () =>
     import("@/components/labels/bulk-label-dialog").then(
       (m) => m.BulkLabelDialog,
+    ),
+  { ssr: false },
+);
+
+// A pharmacy's own filters (company, generic, rack, not in the catalog, to check): loaded only
+// on a pharmacy.
+const MedicineFilters = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/medicine-filters").then(
+      (m) => m.MedicineFilters,
     ),
   { ssr: false },
 );
@@ -74,6 +85,11 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
   });
   const [adjusting, setAdjusting] = useState<Product | null>(null);
   const [labelling, setLabelling] = useState(false);
+  const pharmacy = useBusinessType() === "pharmacy";
+  // A medicine filter is on: its results replace the list below.
+  const [medicineFilter, setMedicineFilter] = useState(false);
+  // The toolbar's "clear" clears the medicine filter too.
+  const [clearCount, setClearCount] = useState(0);
 
   const canSeeCost = can(role, "purchasePrice.view");
   const canCreate = can(role, "product.create");
@@ -198,14 +214,15 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
           label: t(`products.sort.${s}`),
         }))}
         onSort={(v) => setSort(v as (typeof SORTS)[number])}
-        onClear={() =>
+        onClear={() => {
           setFilters((c) => ({
             ...c,
             category: ALL,
             active: ALL,
             stock: mode === "inventory" ? c.stock : ALL,
-          }))
-        }
+          }));
+          setClearCount((n) => n + 1);
+        }}
         trailing={
           mode === "products" ? (
             <div className="flex gap-2">
@@ -244,7 +261,17 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
         </Tabs>
       ) : null}
 
-      {totals && totals.count > 0 && list.status !== "error" ? (
+      {pharmacy && mode === "products" ? (
+        <MedicineFilters
+          onActiveChange={setMedicineFilter}
+          narrowing={params}
+          resetKey={clearCount}
+        />
+      ) : null}
+
+      {medicineFilter ? null : totals &&
+        totals.count > 0 &&
+        list.status !== "error" ? (
         <p
           className="text-sm text-muted-foreground"
           data-testid="products-count"
@@ -256,7 +283,7 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
         </p>
       ) : null}
 
-      {list.status === "error" ? (
+      {medicineFilter ? null : list.status === "error" ? (
         <ListError onRetry={list.refetch} />
       ) : waiting ? (
         <div className="flex flex-col gap-2" aria-busy="true">

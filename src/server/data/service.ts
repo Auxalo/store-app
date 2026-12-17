@@ -1,5 +1,6 @@
 import type { Db, Document } from "mongodb";
 import type { ListParams, Resource } from "@/data/spec";
+import { pharmacyProductId } from "@/lib/catalog";
 import { DEFAULT_TIME_ZONE } from "@/lib/constants";
 import { queryTokens } from "@/lib/search-fields";
 import type { WireChange, WireDoc } from "@/schemas/sync";
@@ -20,6 +21,7 @@ export const MAX_PAGE = 200;
 /** A query that takes longer than this is stopped rather than left to slow the whole database. */
 const MAX_TIME_MS = 8_000;
 
+/** The collection of each list. */
 export const COLLECTION: Record<Resource, string> = {
   products: "products",
   customers: "customers",
@@ -31,6 +33,7 @@ export const COLLECTION: Record<Resource, string> = {
   returns: "returns",
   stockMovements: "stockMovements",
   batches: "batches",
+  pharmacyProducts: "pharmacyProducts",
 };
 
 export interface Viewer {
@@ -441,6 +444,16 @@ export async function getRecord(
           : Promise.resolve({});
   const [doc, extra] = await Promise.all([docPromise, extraPromise]);
   if (!doc) return null;
+  // A medicine comes with its pharmacy record (catalog link, class, rack), as on the device
+  // (src/data/local.ts). Only medicines keep batches, so a grocery product costs no extra read.
+  if (resource === "products" && doc.trackBatch) {
+    const ph = await db.collection("pharmacyProducts").findOne({
+      _id: pharmacyProductId(id) as never,
+      storeId: viewer.storeId,
+      deletedAt: null,
+    });
+    if (ph) extra.pharmacyProducts = [shape("pharmacyProducts", ph, viewer)];
+  }
   return { record: shape(resource, doc, viewer, true), extra };
 }
 

@@ -1,0 +1,14 @@
+{
+  "_comment": "TEST DATA ONLY (fixture): a banned and a recalled item, so the tests can check the counter rule. Not real regulatory status.",
+  "items": {
+    "dar:FIXTURE-0019-00": {
+      "status": "banned",
+      "note": "fixture: banned for tests"
+    },
+    "dar:FIXTURE-0027-00": {
+      "status": "recalled",
+      "recallBatchKeys": ["MX2301", "MX2302"],
+      "note": "fixture: recalled batches for tests"
+    }
+  }
+}

@@ -23,6 +23,7 @@ const RESOURCES = new Set([
   "returns",
   "stockMovements",
   "batches",
+  "pharmacyProducts",
 ]);
 
 type Key = readonly unknown[];
@@ -74,7 +75,9 @@ export function applyResultToCache(
             ((resource === "customers" || resource === "suppliers") &&
               touched.has("ledgerEntries")) ||
             (resource === "products" &&
-              (touched.has("stockMovements") || touched.has("batches"))) ||
+              (touched.has("stockMovements") ||
+                touched.has("batches") ||
+                touched.has("pharmacyProducts"))) ||
             ((resource === "sales" || resource === "purchases") &&
               touched.has("returns"))
           );

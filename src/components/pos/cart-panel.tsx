@@ -1,6 +1,7 @@
 "use client";
 
 import { Pause, Play, ShoppingCart, Trash2, User } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef } from "react";
 import { can } from "@/auth/permissions";
@@ -38,6 +39,15 @@ import { CustomerPicker } from "./customer-picker";
 import { MoneyField } from "./money-field";
 import { QtyInput } from "./qty-input";
 import type { useCompleteSale } from "./use-complete-sale";
+
+// What the medicine catalog says about a line (banned, recalled, suspended): a pharmacy only.
+const LineCatalogRule = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/line-catalog-rule").then(
+      (m) => m.LineCatalogRule,
+    ),
+  { ssr: false },
+);
 
 /** Rounds the total up to the next note a customer would hand over (the currency's usual notes). */
 function suggestions(total: number, notes: readonly number[]): number[] {
@@ -293,6 +303,9 @@ export function CartPanel({
                     disabled={saving}
                     onChoose={() => onChooseBatch?.(line.key)}
                   />
+                ) : null}
+                {pharmacy && line.trackBatch ? (
+                  <LineCatalogRule productId={line.productId} />
                 ) : null}
                 {line.unitPrice !== line.listPrice ? (
                   <p className="mt-1 text-xs text-amber-600">
