@@ -1,3 +1,4 @@
+import type { RxPatientsAnswer } from "@/db/local/rx-patients";
 import { APP_VERSION } from "@/lib/app-version";
 import type { PullResponse, PushRequest, PushResponse } from "@/schemas/sync";
 
@@ -28,6 +29,11 @@ export class TransportError extends Error {
 export interface SyncTransport {
   push(request: PushRequest): Promise<PushResponse>;
   pull(cursor: number, limit?: number): Promise<PullResponse>;
+  /**
+   * The patients of prescriptions this device keeps without them (pharmacy; src/db/local/
+   * rx-patients.ts). Optional: a transport without it never fetches them.
+   */
+  rxPatients?(ids: string[]): Promise<RxPatientsAnswer>;
 }
 
 /** A request that hangs (a weak signal, a captive portal) gives up after this, so sync can retry. */
@@ -82,5 +88,11 @@ export function createFetchTransport(
         // (`v`: this app's version, so a shop that keeps batches can turn away an app too old to.)
         `/api/sync/pull?cursor=${cursor}${limit ? `&limit=${limit}` : ""}&v=${encodeURIComponent(APP_VERSION)}`,
       ),
+    rxPatients: (ids) =>
+      request<RxPatientsAnswer>(fetchImpl, "/api/sync/rx-patients", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ ids }),
+      }),
   };
 }

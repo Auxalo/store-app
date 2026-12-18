@@ -23,7 +23,13 @@ export interface ReceiptModelInput {
   pharmacy?: {
     header: (sale: { createdAt: string }) => string[];
     batchLine: (item: SaleItem) => string | null;
+    /** Notes under a line (its substitution note, the antibiotic course note). */
+    lineNotes?: (item: SaleItem) => string[];
+    /** The patient's name and the signature line at the bottom. */
+    footer?: (items: SaleItem[], patientName?: string) => string[];
   };
+  /** The patient's name the sale's prescription captured (see rxPatientName). */
+  patientName?: string;
 }
 
 /**
@@ -113,21 +119,26 @@ export function buildReceiptModel(input: ReceiptModelInput): ReceiptModel {
       standing.push({ label: t("advance"), value: money(-after), bold: true });
   }
 
+  const extraLines = input.pharmacy?.footer?.(items, input.patientName) ?? [];
+
   return {
     header,
     cancelled: sale.status === "voided" ? t("cancelled") : undefined,
     meta,
     items: items.map((item) => {
       const batch = input.pharmacy?.batchLine(item);
+      const notes = input.pharmacy?.lineNotes?.(item) ?? [];
       return {
         name: item.productName,
         detail: receiptLineDetail(item, tu, f),
         amount: money(item.lineTotal),
         ...(batch ? { batch } : {}),
+        ...(notes.length > 0 ? { notes } : {}),
       };
     }),
     totals,
     standing,
+    ...(extraLines.length > 0 ? { extra: extraLines } : {}),
     ...(saysPricesIncludeVat(sale, items)
       ? { note: t("pricesIncludeVat") }
       : {}),

@@ -2,6 +2,7 @@ import type { z } from "zod";
 import type { Permission } from "@/auth/permissions";
 import { pharmacyProductId } from "@/lib/catalog";
 import { methodSettingKey } from "@/lib/payment-methods";
+import { rxRecordId } from "@/lib/rx";
 import { unitSettingKey } from "@/lib/units";
 import {
   batchMergeInput,
@@ -125,6 +126,9 @@ export const SYNC_COLLECTIONS = [
   // A medicine's pharmacy details (`${productId}:ph`). Pulled only by shops that have any
   // (stores.hasPharmacyData), so a grocery pull asks nothing more.
   "pharmacyProducts",
+  // Prescriptions captured with sales (`${saleId}:rx`, written inside `sale.create`). Pulled only
+  // by shops that have any; a person who may not see patients gets them stripped (src/lib/rx.ts).
+  "rxRecords",
 ] as const;
 export type SyncCollection = (typeof SYNC_COLLECTIONS)[number];
 
@@ -356,8 +360,8 @@ export const COMMANDS = {
     permission: "sale.create",
     input: saleCreateInput,
     payload: saleCreatePayload,
-    // The sale, every product whose stock it moves, the customer who may owe the balance, and
-    // every batch its lines are taken from.
+    // The sale, every product whose stock it moves, the customer who may owe the balance, every
+    // batch its lines are taken from, and its prescription record when it captured one.
     entityIds: (p: {
       id: string;
       customerId: string | null;
@@ -365,11 +369,13 @@ export const COMMANDS = {
         productId: string;
         batches?: Array<{ batchId: string | null }>;
       }>;
+      rx?: unknown;
     }) => [
       p.id,
       ...new Set(p.lines.map((l) => l.productId)),
       ...(p.customerId ? [p.customerId] : []),
       ...batchIds(...p.lines.map((l) => l.batches)),
+      ...(p.rx ? [rxRecordId(p.id)] : []),
     ],
   },
   "sale.void": {

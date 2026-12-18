@@ -169,6 +169,13 @@ export async function ensureSyncIndexes(db: Db): Promise<void> {
     db.collection("pharmacyProducts").createIndex({ storeId: 1, syncSeq: 1 }),
     db.collection("pharmacyProducts").createIndex({ storeId: 1, catalogId: 1 }),
     db.collection("pharmacyProducts").createIndex({ storeId: 1, productId: 1 }),
+    // Prescriptions captured with sales (pharmacy): pulled by change number, listed newest first
+    // (the dispensing register), and found by their normalised key (one purchase per Rx).
+    db.collection("rxRecords").createIndex({ storeId: 1, syncSeq: 1 }),
+    db
+      .collection("rxRecords")
+      .createIndex({ storeId: 1, createdAt: -1, _id: -1 }),
+    db.collection("rxRecords").createIndex({ storeId: 1, rxKey: 1 }),
     db.collection("purchases").createIndex({ storeId: 1, date: -1 }),
     db
       .collection("payments")

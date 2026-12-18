@@ -7,12 +7,14 @@ import {
   pharmacySettingProblem,
 } from "@/lib/business-type";
 import { CURRENCY_SETTING_KEY } from "@/lib/currency";
+import { mayEditCustomerDiscount } from "@/lib/discount-cap";
 import { derivedSearchFields } from "@/lib/search-fields";
 import { TAX_SETTING_KEY } from "@/lib/tax";
 import { isTimeZone, TIME_ZONE_SETTING_KEY } from "@/lib/time-zone";
 import { SETTING_SCHEMAS } from "@/schemas/setting";
 import { writeAudit } from "../audit";
 import { caches } from "../cache";
+import { mirrorPharmacyGate } from "../pharmacy-gate";
 import { allocSeq } from "../sync/txn";
 import {
   batchMerge,
@@ -162,11 +164,26 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
   "batch.transfer": (ctx, payload) => batchTransfer(ctx, payload),
   "batch.merge": (ctx, payload) => batchMerge(ctx, payload),
 
-  // balance is maintained by sales and payments ($inc), never set by a person.
-  "customer.create": (ctx, { id, ...fields }) =>
-    masterCreate(ctx, customers, id, { ...fields, balance: 0 }),
-  "customer.update": (ctx, { id, baseVersion, changes }) =>
-    masterUpdate(ctx, customers, id, baseVersion, changes),
+  // balance is maintained by sales and payments ($inc), never set by a person. A customer's own
+  // discount (pharmacy) is policy, set by an owner or manager only (plan §8.4): online someone else
+  // is refused; a phone's save keeps everything else (its customer may already be on a sale).
+  "customer.create": async (ctx, { id, ...fields }) => {
+    if (fields.discountBp !== undefined && !mayEditCustomerDiscount(ctx.role)) {
+      if (ctx.prepared && fields.discountBp)
+        return { status: "rejected", error: "FORBIDDEN" };
+      delete fields.discountBp;
+    }
+    return masterCreate(ctx, customers, id, { ...fields, balance: 0 });
+  },
+  "customer.update": async (ctx, { id, baseVersion, changes }) => {
+    if ("discountBp" in changes && !mayEditCustomerDiscount(ctx.role)) {
+      const { discountBp: _ignored, ...rest } = changes;
+      if (ctx.prepared || Object.keys(rest).length === 0)
+        return { status: "rejected", error: "FORBIDDEN" };
+      return masterUpdate(ctx, customers, id, baseVersion, rest);
+    }
+    return masterUpdate(ctx, customers, id, baseVersion, changes);
+  },
   "customer.delete": (ctx, { id }) => masterDelete(ctx, customers, id),
   "sale.create": (ctx, payload) => saleCreate(ctx, payload),
   "sale.void": (ctx, payload) => saleVoid(ctx, payload),
@@ -266,7 +283,12 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
           { $set: { businessType: value } },
           { session: ctx.session },
         );
+      // Whether the pharmacy's gate applies goes with it (the cached shopGate is forgotten).
+      caches.gate.delete(ctx.storeId);
     }
+    // The pharmacy's policy and licences are mirrored on the store, so a sale is checked against
+    // them at no extra read (plan §3.1). Only these two keys pay for it.
+    await mirrorPharmacyGate(ctx.db, ctx.session, ctx.storeId, key, value);
     return wire(doc);
   },
 };

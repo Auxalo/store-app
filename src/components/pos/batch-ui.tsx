@@ -299,16 +299,31 @@ export function CompleteQuestion({
   const tc = useTranslations("common");
   const f = useFormat();
   const lock = useActiveUser((s) => s.lock);
-  if (!pending) return null;
-  if (pending.kind === "manager")
+  // The Rx sheet is the pharmacy counter's own (src/features/pharmacy/ui/counter).
+  if (!pending || pending.kind === "rx") return null;
+  if (pending.kind === "manager" || pending.kind === "cap") {
+    const cap = pending.kind === "cap";
     return (
       <ResponsiveDialog
         open
         onOpenChange={(open) => !open && onAnswer(false)}
-        title={t("managerTitle")}
+        title={cap ? t("capTitle") : t("managerTitle")}
       >
-        <div className="flex flex-col gap-3" data-testid="manager-needed">
-          <p className="text-sm text-muted-foreground">{t("managerBody")}</p>
+        <div
+          className="flex flex-col gap-3"
+          data-testid={cap ? "cap-needs-manager" : "manager-needed"}
+        >
+          <p className="text-sm text-muted-foreground">
+            {cap ? t("capBody") : t("managerBody")}
+          </p>
+          {cap && pending.given > pending.limit ? (
+            <p className="text-sm" data-testid="cap-amounts">
+              {t("capAmounts", {
+                given: f.money(pending.given),
+                limit: f.money(pending.limit),
+              })}
+            </p>
+          ) : null}
           <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
             <Button variant="outline" onClick={() => onAnswer(false)}>
               {tc("cancel")}
@@ -327,6 +342,7 @@ export function CompleteQuestion({
         </div>
       </ResponsiveDialog>
     );
+  }
   return (
     <ResponsiveDialog
       open

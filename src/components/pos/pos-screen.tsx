@@ -1,6 +1,7 @@
 "use client";
 
 import { ShoppingCart } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
@@ -24,6 +25,15 @@ import { CartPanel } from "./cart-panel";
 import { ProductPicker } from "./product-picker";
 import { ReceiptDialog } from "./receipt-dialog";
 import { useCompleteSale } from "./use-complete-sale";
+
+// The pharmacy's counter (Rx sheet, alternatives, discount rules, repeat bill): a pharmacy only.
+const PharmacyCounter = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/pharmacy-counter").then(
+      (m) => m.PharmacyCounter,
+    ),
+  { ssr: false },
+);
 
 /**
  * The counter. Desktop: products on the left, cart on the right. Phone: products full screen with
@@ -72,7 +82,10 @@ export function PosScreen() {
   const searchRef = useRef<HTMLInputElement>(null);
   const [cartOpen, setCartOpen] = useState(false);
   const [customerOpen, setCustomerOpen] = useState(false);
-  const [receiptId, setReceiptId] = useState<string | null>(null);
+  const [receipt, setReceipt] = useState<{
+    id: string;
+    patientName?: string;
+  } | null>(null);
 
   const lines = useCart((s) => s.lines);
   const heldCount = useCart((s) => s.held.length);
@@ -82,9 +95,9 @@ export function PosScreen() {
     void useCart.persist.rehydrate();
   }, []);
 
-  const onSold = useCallback((saleId: string) => {
+  const onSold = useCallback((saleId: string, patientName?: string) => {
     setCartOpen(false);
-    setReceiptId(saleId);
+    setReceipt({ id: saleId, patientName });
   }, []);
   const sale = useCompleteSale(onSold);
   // Batches (pharmacy): each batched line is allocated as the cart changes; none for a grocery cart.
@@ -97,7 +110,7 @@ export function PosScreen() {
   const clock = useClockProblem(pharmacy && hasBatched);
 
   const closeReceipt = () => {
-    setReceiptId(null);
+    setReceipt(null);
     refocusOnComputer(searchRef.current);
   };
 
@@ -192,7 +205,11 @@ export function PosScreen() {
         </>
       )}
 
-      <ReceiptDialog saleId={receiptId} onClose={closeReceipt} />
+      <ReceiptDialog
+        saleId={receipt?.id ?? null}
+        patientName={receipt?.patientName}
+        onClose={closeReceipt}
+      />
       {pharmacy ? (
         <>
           <BatchPickerDialog
@@ -204,6 +221,11 @@ export function PosScreen() {
             onClose={() => setPickerKey(null)}
           />
           <CompleteQuestion pending={sale.pending} onAnswer={sale.answer} />
+          <PharmacyCounter
+            pending={sale.pending}
+            onConfirmRx={sale.confirmRx}
+            onCancel={() => sale.answer(false)}
+          />
         </>
       ) : null}
     </div>

@@ -8,6 +8,7 @@ import type {
   RxClass,
 } from "@/lib/catalog";
 import type { PackLevel, PriceRef } from "@/lib/packs";
+import type { RxDoctor, RxKind, RxPatient, RxRecordLine } from "@/lib/rx";
 import type { UnitCode } from "@/lib/units";
 import type { ExpenseCategory } from "@/schemas/expense";
 import type { StockMovementType } from "@/schemas/product";
@@ -267,6 +268,11 @@ export interface Customer extends SyncedBase {
   searchWords: string[];
   /** Normalised name for A-Z sorting. */
   nameKey?: string;
+  /**
+   * Their own discount in basis points (pharmacy): replaces the shop's default for them, exempt
+   * from the cashier cap. Set by an owner or manager. Absent / 0: none.
+   */
+  discountBp?: number;
 }
 
 export interface Sale {
@@ -321,6 +327,8 @@ export interface Sale {
   syncSeq?: number;
   /** What the server noticed about it when it arrived (expiredBatch, staleMrp, ...). */
   flags?: string[];
+  /** Set by the server when the sale captured a prescription (its `${id}:rx` record exists). */
+  hasRx?: boolean;
 }
 
 /** A sale line, copied at sale time so the receipt never changes when a product is edited. */
@@ -354,6 +362,8 @@ export interface SaleItem {
    * sale, so later catalog changes never rewrite history (plan §4.7).
    */
   ph?: SaleLinePh;
+  /** A note printed under the line ("Napa-র বদলে": added in place of another medicine). */
+  lineNote?: string;
   createdAt: string;
 }
 
@@ -361,6 +371,41 @@ export interface SaleItem {
 export interface SaleLinePh {
   rx: string;
   gen: string;
+}
+
+/**
+ * The prescription a sale captured (pharmacy, plan §8.5, N14): written by `sale.create` when it
+ * carries an `rx` block, id `${saleId}:rx` (src/lib/rx.ts rxRecordOf), removed with it on undo. A
+ * device whose person may not see patients (src/lib/rx.ts RX_PATIENT_PERMISSION) holds it with the
+ * patient stripped (`patientHidden`). Serials are worked out when printed, never stored.
+ */
+export interface RxRecord {
+  id: string;
+  storeId: string;
+  saleId: string;
+  invoiceNo: string;
+  kinds: RxKind[];
+  patient: RxPatient;
+  doctor: RxDoctor;
+  rxDate?: string;
+  rxRef?: string;
+  /** The reuse key (a hash, src/lib/rx.ts rxKeyOf). */
+  rxKey?: string;
+  noRxReason?: string | null;
+  repeat?: boolean;
+  lines: RxRecordLine[];
+  /** What the server noticed (rxReused, narcotic). */
+  flags?: string[];
+  /** Its sale was cancelled: the prescription is released (kept for the registers). */
+  voided?: boolean;
+  /** The patient was left out for this device's person. */
+  patientHidden?: boolean;
+  createdBy: string;
+  createdAt: string;
+  updatedAt?: string;
+  deviceId?: string;
+  version: number;
+  syncSeq?: number;
 }
 
 /** Money owed between the store and a customer or supplier. Balance = sum of entries. Append-only. */
@@ -686,4 +731,9 @@ export interface MetaValues {
   billing: BillingStamp;
   /** The latest server time this device has seen (turning its clock back does not undo a lock). */
   billingClockHwm: number;
+  /**
+   * Some prescriptions on this device are kept without their patient (src/db/local/rx-patients.ts):
+   * someone who may see patients fetches them again when online.
+   */
+  rxPatientsHidden: boolean;
 }

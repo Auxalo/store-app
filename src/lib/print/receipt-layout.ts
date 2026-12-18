@@ -20,11 +20,18 @@ export interface ReceiptModel {
     amount: string;
     /** A pharmacy's batch line under it ("ব্যাচ BX2307A · মেয়াদ ০৭/২৭"). */
     batch?: string;
+    /** Small lines under it: "(Napa-র বদলে)", "সম্পূর্ণ কোর্স শেষ করুন". */
+    notes?: string[];
   }>;
   /** Label on the left, figure on the right. */
   totals: Array<{ label: string; value: string; bold?: boolean }>;
   /** The customer's account after the bill (previous due, total due, advance). */
   standing: Array<{ label: string; value: string; bold?: boolean }>;
+  /**
+   * Lines under the totals (a pharmacy: the patient's name, the signature line on an antibiotic
+   * bill), left-aligned.
+   */
+  extra?: string[];
   /** A line of small print over the thank-you (a pharmacy: "All prices include VAT"). */
   note?: string;
   footer: string;
@@ -172,6 +179,11 @@ export function layoutReceipt(
         text(l, { size: size - 2 });
         y += Math.round((size - 2) * 1.35);
       }
+    for (const note of item.notes ?? [])
+      for (const l of lineFit(note, false, size - 2)) {
+        text(l, { size: size - 2 });
+        y += Math.round((size - 2) * 1.35);
+      }
   }
   if (model.items.length > 0) rule();
   for (const row of model.totals) pair(row.label, row.value, !!row.bold);
@@ -180,6 +192,17 @@ export function layoutReceipt(
     for (const row of model.standing) pair(row.label, row.value, !!row.bold);
   }
   y += Math.round(lineH / 2);
+  if (model.extra?.length) {
+    for (const line of model.extra) {
+      // Room above each (a signature needs space to sign in).
+      y += Math.round(lineH / 2);
+      for (const l of lineFit(line, false, size)) {
+        text(l, {});
+        y += lineH;
+      }
+    }
+    y += Math.round(lineH / 2);
+  }
   if (model.note)
     for (const l of lineFit(model.note, false, size)) {
       text(l, { align: "center" });

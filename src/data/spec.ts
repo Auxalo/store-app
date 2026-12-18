@@ -37,6 +37,7 @@ export const RESOURCES = [
   "stockMovements",
   "batches",
   "pharmacyProducts",
+  "rxRecords",
 ] as const;
 export type Resource = (typeof RESOURCES)[number];
 
@@ -153,6 +154,20 @@ export const listParamsSchemas = {
     shelf: z.string().trim().max(40).optional(),
     /** Only the ones quick-added at the counter, waiting for a manager. */
     review: z.boolean().default(false),
+    sort: z.enum(["newest", "oldest"]).default("newest"),
+    dir,
+  }),
+  // Prescriptions captured with sales (`${saleId}:rx`, pharmacy): the dispensing register's list,
+  // and a sale's own record. Who may not see patients gets them stripped (src/lib/rx.ts).
+  rxRecords: z.object({
+    from: day,
+    to: day,
+    /** One sale's record. */
+    saleId: id,
+    /** Only records listing this class ("antibiotic", "psychotropic", "narcotic", "rx"). */
+    kind: z.enum(["antibiotic", "psychotropic", "narcotic", "rx"]).optional(),
+    /** "active": its sale stands; "voided": its sale was cancelled (the Rx released). */
+    status: MONEY_STATUS.default("all"),
     sort: z.enum(["newest", "oldest"]).default("newest"),
     dir,
   }),
@@ -344,6 +359,21 @@ export function matches<R extends Resource>(
         return false;
       if (p.review && doc.review !== true) return false;
       return true;
+    }
+    case "rxRecords": {
+      if (p.saleId && doc.saleId !== p.saleId) return false;
+      if (
+        p.kind &&
+        !(Array.isArray(doc.kinds) && doc.kinds.includes(p.kind as string))
+      )
+        return false;
+      if (p.status === "voided" && doc.voided !== true) return false;
+      if (p.status === "active" && doc.voided === true) return false;
+      return inDays(
+        createdDay(doc, timeZone),
+        p.from as string,
+        p.to as string,
+      );
     }
   }
 }

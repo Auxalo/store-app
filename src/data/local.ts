@@ -2,6 +2,7 @@ import Dexie from "dexie";
 import type { StoreDB } from "@/db/local/db";
 import { batchesOfProduct } from "@/db/local/queries/batches";
 import { pharmacyProductId } from "@/lib/catalog";
+import { rxRecordId } from "@/lib/rx";
 import { queryTokens } from "@/lib/search-fields";
 import { rangeBounds } from "@/reports/compute";
 import {
@@ -33,6 +34,7 @@ const BY_CREATED = new Set<Resource>([
   "payments",
   "returns",
   "stockMovements",
+  "rxRecords",
 ]);
 const BY_DATE = new Set<Resource>(["purchases", "expenses"]);
 
@@ -81,6 +83,13 @@ async function candidates(
     if (q.catalogId && q.catalogId !== "none")
       return table.where("catalogId").equals(q.catalogId).toArray();
   }
+
+  // One sale's prescription: through its index.
+  if (resource === "rxRecords" && (params as { saleId?: string }).saleId)
+    return table
+      .where("saleId")
+      .equals((params as { saleId: string }).saleId)
+      .toArray();
 
   // A date range: only the records inside it.
   if ((p.from || p.to) && (BY_CREATED.has(resource) || BY_DATE.has(resource))) {
@@ -202,6 +211,10 @@ export async function localRecord(
     extra.returns = (
       await db.returns.where("refId").equals(id).toArray()
     ).filter((r) => r.kind === "sale") as unknown as Doc[];
+    // The prescription it captured (pharmacy; the receipt prints the patient's name), as this
+    // device holds it: without the patient for someone who may not see patients.
+    const rx = await db.rxRecords.get(rxRecordId(id));
+    if (rx) extra.rxRecords = [rx] as unknown as Doc[];
   } else if (resource === "purchases") {
     const items = (await db.purchaseItems
       .where("purchaseId")

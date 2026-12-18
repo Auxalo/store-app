@@ -101,10 +101,11 @@ export function usePrintReceipt() {
   );
 
   const saleModel = useCallback(
-    (sale: Sale, items: SaleItem[]) =>
+    (sale: Sale, items: SaleItem[], patientName?: string) =>
       buildReceiptModel({
         sale,
         items,
+        patientName,
         storeName: storeName ?? "",
         profile,
         footer,
@@ -117,14 +118,21 @@ export function usePrintReceipt() {
     [storeName, profile, footer, t, tu, tp, f, pharmacy],
   );
   const run = useCallback(
-    (sale: Sale, items: SaleItem[]): Promise<PrintResult> =>
-      printModel(saleModel(sale, items)),
+    (
+      sale: Sale,
+      items: SaleItem[],
+      patientName?: string,
+    ): Promise<PrintResult> => printModel(saleModel(sale, items, patientName)),
     [printModel, saleModel],
   );
   /** A sale's receipt through the print window, whatever this device is set to (the way out when direct printing fails). */
   const printInWindow = useCallback(
-    (sale: Sale, items: SaleItem[]): Promise<PrintResult> =>
-      printModelInWindow(saleModel(sale, items)),
+    (
+      sale: Sale,
+      items: SaleItem[],
+      patientName?: string,
+    ): Promise<PrintResult> =>
+      printModelInWindow(saleModel(sale, items, patientName)),
     [printModelInWindow, saleModel],
   );
 

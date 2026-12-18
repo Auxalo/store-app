@@ -6,6 +6,7 @@ import {
   type CatalogCounterRule,
   carriedPharmacyFields,
   catalogCounterRule,
+  effectiveRx,
   overridesAfter,
   pharmacyProductId,
   type RxClass,
@@ -22,6 +23,8 @@ import { writeAudit } from "../audit";
 import {
   blockedCatalog,
   CATALOG_COL,
+  type CatalogItemFacts,
+  catalogItemFacts,
   type StoredCatalogItem,
 } from "../catalog/store";
 import { allocSeq } from "../sync/txn";
@@ -846,6 +849,50 @@ export async function counterRecords(
     .toArray();
   for (const d of docs) out.set(d.productId, d as CounterRecord);
   return out;
+}
+
+/**
+ * A sale line's register snapshot (plan §4.7, N14), worked out as the device does
+ * (src/features/pharmacy/catalog/facts.ts salePhSnapshot): the stricter of the catalog's class and
+ * the shop's, and the shop's generic text or the catalog's.
+ */
+export function counterPhSnapshot(
+  record: CounterRecord,
+  facts: ReadonlyMap<string, CatalogItemFacts>,
+): { rx: string; gen: string } {
+  const item = record.catalogId ? facts.get(record.catalogId) : undefined;
+  return {
+    rx: effectiveRx(item?.rx, record.rxClass),
+    gen: (record.generic || item?.genericText || "").slice(0, 300),
+  };
+}
+
+/**
+ * The shop's own snapshots of these products' lines (product id → `ph`): one read of their
+ * pharmacy records and one of the catalog facts of the linked ones (remembered between sales).
+ * Products without a pharmacy record are not in the map.
+ */
+export async function counterPhSnapshots(
+  ctx: ServerCtx,
+  productIds: string[],
+  known?: ReadonlyMap<string, CounterRecord>,
+): Promise<{
+  records: Map<string, CounterRecord>;
+  ph: Map<string, { rx: string; gen: string }>;
+}> {
+  const records = known
+    ? new Map(known)
+    : await counterRecords(ctx, productIds);
+  const facts = await catalogItemFacts(
+    ctx.db,
+    [...records.values()]
+      .map((r) => r.catalogId)
+      .filter((id): id is string => !!id),
+  );
+  const ph = new Map<string, { rx: string; gen: string }>();
+  for (const [productId, record] of records)
+    ph.set(productId, counterPhSnapshot(record, facts));
+  return { records, ph };
 }
 
 /**

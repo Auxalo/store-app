@@ -22,6 +22,7 @@ export const SHOP_COLLECTIONS = [
   "stockMovements",
   "batches",
   "pharmacyProducts",
+  "rxRecords",
   "customers",
   "suppliers",
   "sales",

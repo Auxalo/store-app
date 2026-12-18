@@ -20,7 +20,7 @@ export type RecalledBatches = ReadonlyMap<
 >;
 
 /** The pharmacy records of these products, from the device or the server. */
-async function recordsOf(
+export async function recordsOf(
   productIds: readonly string[],
   mode: "online" | "offline",
   db: StoreDB,

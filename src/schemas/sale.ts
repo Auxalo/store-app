@@ -5,6 +5,7 @@ import { computeTotals } from "@/lib/sale-math";
 import { lineAllocationsInput, lineAllocationsPayload } from "./batch";
 import { idSchema } from "./common";
 import { paymentMethodCodeSchema } from "./payment-method";
+import { rxBlockInput, rxBlockPayload } from "./rx";
 import { unitCodeSchema } from "./unit";
 
 const money = z
@@ -111,11 +112,24 @@ export const salePhPayload = z
   .optional()
   .catch(undefined);
 
+/**
+ * A short note printed under the line on the receipt: "Napa-র বদলে" when it was added in place of
+ * another medicine (src/lib/alternatives.ts substituteNote). Absent on every other line.
+ */
+export const saleLineNoteInput = text(60);
+/** The note as the server reads it: an odd one is dropped, never a reason to refuse the sale. */
+export const saleLineNotePayload = z
+  .string()
+  .max(200)
+  .optional()
+  .catch(undefined);
+
 export const saleLineInput = z
   .object({
     ...saleLineShape,
     batches: lineAllocationsInput.optional(),
     ph: salePhInput.optional(),
+    lineNote: saleLineNoteInput.optional(),
   })
   .superRefine(allocationsAddUp);
 /**
@@ -127,10 +141,11 @@ export const saleLinePayload = z.object({
   ...saleLineShape,
   batches: lineAllocationsPayload.optional(),
   ph: salePhPayload,
+  lineNote: saleLineNotePayload,
 });
 export type SaleLineInput = z.infer<typeof saleLineInput>;
 
-const saleBaseOf = <L extends z.ZodType>(line: L) =>
+const saleBaseOf = <L extends z.ZodType, R extends z.ZodType>(line: L, rx: R) =>
   z.object({
     id: idSchema,
     customerId: idSchema.nullable().default(null),
@@ -159,9 +174,15 @@ const saleBaseOf = <L extends z.ZodType>(line: L) =>
     taxInclusive: z.boolean().default(true),
     paymentMethod: paymentMethodCodeSchema.default("cash"),
     notes: text(300).default(""),
+    /**
+     * The prescription captured at the counter (pharmacy, plan §8.5): written as
+     * `rxRecords/${id}:rx` in the same operation (src/lib/rx.ts rxRecordOf). Absent on every
+     * sale without one (every grocery sale).
+     */
+    rx,
   });
-const saleInputBase = saleBaseOf(saleLineInput);
-const salePayloadBase = saleBaseOf(saleLinePayload);
+const saleInputBase = saleBaseOf(saleLineInput, rxBlockInput.optional());
+const salePayloadBase = saleBaseOf(saleLinePayload, rxBlockPayload);
 
 /** Whatever is not paid becomes the customer's due, so there must be a customer to owe it. */
 const needsCustomerForDue = (
@@ -191,6 +212,12 @@ export const saleCreatePayload = salePayloadBase
     invoiceNo: z.string().min(1).max(40),
     /** The buyer's phone at the time of sale (copied from the customer by whoever applies the sale). */
     customerPhone: text(30).default(""),
+    /**
+     * The customer's own share (bp) the device applied (pharmacy, plan §8.4: the cap allows it "at
+     * op time"); 0 for none. The server takes it only when the customer was edited after the sale
+     * (src/lib/discount-cap.ts customerBpAtSale). Absent: an older app, or no customer.
+     */
+    customerBp: z.number().int().min(0).max(10_000).optional().catch(undefined),
   })
   .superRefine(needsCustomerForDue);
 

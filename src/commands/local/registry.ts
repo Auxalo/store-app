@@ -178,7 +178,8 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
 
   "customer.create": (db, ctx, input, now) =>
     customerCreate(db, ctx, input, now),
-  "customer.update": (db, _ctx, input, now) => customerUpdate(db, input, now),
+  "customer.update": (db, ctx, input, now) =>
+    customerUpdate(db, ctx, input, now),
   "customer.delete": (db, _ctx, input, now) => customerDelete(db, input, now),
   "sale.create": (db, ctx, input, now) => saleCreate(db, ctx, input, now),
   "sale.void": (db, ctx, input, now) => saleVoid(db, ctx, input, now),

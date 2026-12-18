@@ -33,6 +33,7 @@ import {
   RxBadge,
   useCatalogStatus,
 } from "./catalog-ui";
+import { CatalogUpdateCard } from "./catalog-updates";
 import { LinkDialog } from "./link-dialog";
 import {
   useCounterRule,
@@ -132,6 +133,7 @@ export function MedicinePanel({ product }: { product: Product }) {
         </span>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
+        {ph?.catalogId ? <CatalogUpdateCard product={product} /> : null}
         {product.replacedBy ? (
           <p
             className="rounded-lg bg-muted p-3 text-sm"

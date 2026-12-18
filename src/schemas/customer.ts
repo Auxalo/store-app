@@ -9,6 +9,12 @@ const shape = {
   phone: text(30),
   address: text(200),
   notes: text(500),
+  /**
+   * The customer's own discount, in basis points (pharmacy, plan §8.4): it replaces the shop's
+   * default for them and is exempt from the cashier cap. Set by an owner or manager only (the
+   * handlers check src/lib/discount-cap.ts mayEditCustomerDiscount); 0 or absent: none.
+   */
+  discountBp: z.number().int().min(0).max(10_000),
 };
 
 export const customerFieldsSchema = z.object({
@@ -16,6 +22,7 @@ export const customerFieldsSchema = z.object({
   phone: shape.phone.default(""),
   address: shape.address.default(""),
   notes: shape.notes.default(""),
+  discountBp: shape.discountBp.optional(),
 });
 export type CustomerFields = z.infer<typeof customerFieldsSchema>;
 

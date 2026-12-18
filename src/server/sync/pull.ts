@@ -1,6 +1,7 @@
 import type { Db } from "mongodb";
 import { SYNC_COLLECTIONS, type SyncCollection } from "@/commands/definitions";
 import { MIN_BATCH_APP_VERSION } from "@/lib/app-version";
+import { stripRxPatient } from "@/lib/rx";
 import type { PullChanges, PullResponse, WireDoc } from "@/schemas/sync";
 import { toWire } from "../commands/master-data";
 import { COL } from "./collections";
@@ -21,7 +22,18 @@ const emptyChanges = (): PullChanges =>
 const GATED: Partial<Record<SyncCollection, StoreFlag>> = {
   batches: "usesBatches",
   pharmacyProducts: "hasPharmacyData",
+  // A sale with a prescription sets the flag in its own write (src/server/commands/sales.ts).
+  rxRecords: "hasPharmacyData",
 };
+
+export interface PullOptions {
+  /**
+   * May the person on this device see patients (RX_PATIENT_PERMISSION)? Asked only when the page
+   * holds prescriptions, so no other pull pays for finding out. Not given, or false: every
+   * prescription goes out without its patient (src/lib/rx.ts stripRxPatient).
+   */
+  canSeePatients?: () => Promise<boolean>;
+}
 
 interface StoreHead {
   _id: string;
@@ -79,6 +91,7 @@ export async function handlePull(
   cursor: number,
   limit = DEFAULT_PULL_LIMIT,
   appVersion?: string,
+  options: PullOptions = {},
 ): Promise<PullResponse> {
   const serverTime = new Date().toISOString();
   const store = await db
@@ -119,6 +132,14 @@ export async function handlePull(
   const page = hasMore ? found.slice(0, limit) : found;
   const changes = emptyChanges();
   for (const { collection, doc } of page) changes[collection].push(doc);
+  // Prescriptions reach a device with their patient only for someone who may see patients.
+  if (
+    changes.rxRecords.length > 0 &&
+    !(await options.canSeePatients?.().catch(() => false))
+  )
+    changes.rxRecords = changes.rxRecords.map(
+      (doc) => stripRxPatient(doc as never) as unknown as WireDoc,
+    );
 
   return {
     serverTime,

@@ -7,6 +7,7 @@ import { serverBatchReports } from "../batch-reports";
 import { shopBillingView, submitPayment } from "../billing";
 import { clearStoreCaches } from "../cache";
 import { CATALOG_COLLECTIONS } from "../catalog/store";
+import { serverCatalogUpdates } from "../catalog-updates";
 import {
   getRecord,
   listResource,
@@ -16,6 +17,8 @@ import {
   type Viewer,
 } from "../data/service";
 import { runOnlineCommand } from "../online-commands";
+import { pharmacyReminders } from "../pharmacy-reminders";
+import { serverProfit, serverRegister } from "../pharmacy-reports";
 import { serverSummary } from "../reports";
 import { handlePull } from "../sync/pull";
 
@@ -58,6 +61,7 @@ const TENANT = new Set([
   "stockMovements",
   "batches",
   "pharmacyProducts",
+  "rxRecords",
   "ledgerEntries",
   "categories",
   "settings",
@@ -357,6 +361,11 @@ async function stock(
       ],
       tendered: 15_000,
       paymentMethod: "cash",
+      // With a prescription (its record, `${saleId}:rx`, is the shop's too).
+      rx: {
+        patient: { name: `${tag} Patient` },
+        doctor: { name: `${tag} Doctor`, regNo: `${tag}-REG` },
+      },
     }),
   );
   // A medicine with its pharmacy record (a custom one: no catalog in this database).
@@ -458,6 +467,35 @@ describe("two shops in one database", () => {
     );
     responses.push(await handlePull(mongo.db, shopA, 0));
     responses.push(await serverBatchReports(mongo.db, viewer));
+    // The pharmacy registers, profit, catalog badges and reminders (Phase 2).
+    for (const kind of [
+      "antibiotic",
+      "dispensing",
+      "controlled",
+      "purchase",
+    ] as const)
+      responses.push(
+        await serverRegister(
+          mongo.db,
+          { ...viewer, canSeePatients: true },
+          {
+            kind,
+            from: "2020-01-01",
+            to: "2030-12-31",
+            ...(kind === "controlled" ? { productId: a.medicine } : {}),
+          },
+        ),
+      );
+    for (const by of ["company", "product"] as const)
+      responses.push(
+        await serverProfit(mongo.db, viewer, {
+          by,
+          from: "2020-01-01",
+          to: "2030-12-31",
+        }),
+      );
+    responses.push(await serverCatalogUpdates(mongo.db, shopA));
+    responses.push(await pharmacyReminders(mongo.db, shopA, "Asia/Dhaka"));
 
     // Saves of every kind.
     const sold = randomUUID();

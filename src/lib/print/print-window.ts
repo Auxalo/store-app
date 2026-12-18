@@ -246,3 +246,21 @@ export async function printLabelStripInWindow(
   await printPictures(root, images);
   return total;
 }
+
+/**
+ * Prints one part of the page on A4 (a register, a report): the element is copied into
+ * #print-root and printed alone, `landscape` for wide tables. The page behind it is left as it is.
+ */
+export function printElementA4InWindow(
+  element: HTMLElement,
+  options: { landscape?: boolean } = {},
+) {
+  const root = printRoot();
+  root.style.width = "";
+  const page = document.createElement("style");
+  page.textContent = `@page { size: A4 ${options.landscape ? "landscape" : "portrait"}; margin: 10mm; }`;
+  const copy = element.cloneNode(true) as HTMLElement;
+  copy.classList.add("print-a4");
+  root.replaceChildren(page, copy);
+  printRootNow();
+}

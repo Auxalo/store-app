@@ -2,13 +2,20 @@
 
 import { useLiveQuery } from "dexie-react-hooks";
 import { type ReactNode, useEffect, useMemo } from "react";
+import { can } from "@/auth/permissions";
 import { ensureSigningKey } from "@/auth/signing-key";
 import { ProfileProvider, useProfile } from "@/auth/use-auth";
 import { LockScreen } from "@/components/lock/lock-screen";
 import { FullScreenLoader } from "@/components/shared/full-screen-loader";
 import { getLocalDb } from "@/db/local/db";
+import {
+  hidePatientsOnDevice,
+  notePatientViewer,
+} from "@/db/local/rx-patients";
 import { useSetting } from "@/hooks/use-setting";
+import { RX_PATIENT_PERMISSION } from "@/lib/rx";
 import { useActiveUser } from "@/stores/active-user";
+import { nudgeSync } from "@/sync/manager";
 
 const ACTIVITY_EVENTS = [
   "pointerdown",
@@ -78,6 +85,23 @@ export function ActiveUserGate({ children }: { children: ReactNode }) {
     window.addEventListener("online", again);
     return () => window.removeEventListener("online", again);
   }, [workingId]);
+
+  // Patients on prescriptions follow the person working (pharmacy, src/db/local/rx-patients.ts):
+  // someone who may not see them takes over, the device's copies lose them; someone who may, and
+  // the next sync fetches them again.
+  const workingRole = locked
+    ? null
+    : !pinsInUse || asAccount
+      ? session.role
+      : (active?.role ?? null);
+  useEffect(() => {
+    const change = notePatientViewer(
+      workingRole === null ? null : can(workingRole, RX_PATIENT_PERMISSION),
+    );
+    if (change === "show") nudgeSync();
+    else if (change === "hide")
+      void hidePatientsOnDevice(getLocalDb()).catch(() => undefined);
+  }, [workingRole]);
 
   // The person who was working was deactivated or lost their PIN: ask again.
   useEffect(() => {

@@ -30,6 +30,16 @@ const CatalogScreen = dynamic(
   { ssr: false, loading },
 );
 
+const PharmacyPolicyScreen = dynamic(
+  () => import("./policy-screen").then((m) => m.PharmacyPolicyScreen),
+  { ssr: false, loading },
+);
+
+const RegistersScreen = dynamic(
+  () => import("./registers-screen").then((m) => m.RegistersScreen),
+  { ssr: false, loading },
+);
+
 function PharmacyOnly({
   permission,
   children,
@@ -79,6 +89,23 @@ export function CatalogPage() {
   return (
     <PharmacyOnly permission="product.edit">
       <CatalogScreen />
+    </PharmacyOnly>
+  );
+}
+
+export function PharmacyPolicyPage() {
+  return (
+    <PharmacyOnly permission="product.edit">
+      <PharmacyPolicyScreen />
+    </PharmacyOnly>
+  );
+}
+
+/** The registers need report.view; the profit tab inside also needs profit.view. */
+export function RegistersPage() {
+  return (
+    <PharmacyOnly permission="report.view">
+      <RegistersScreen />
     </PharmacyOnly>
   );
 }

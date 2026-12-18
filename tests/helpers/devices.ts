@@ -4,6 +4,7 @@ import type { Role } from "@/auth/permissions";
 import type { LocalContext } from "@/commands/local/registry";
 import { StoreDB } from "@/db/local/db";
 import { getDeviceId } from "@/db/local/meta";
+import { rxPatientsOf } from "@/server/rx-reuse";
 import { handlePull } from "@/server/sync/pull";
 import { handlePush } from "@/server/sync/push";
 import { type EngineOptions, syncOnce } from "@/sync/engine";
@@ -23,6 +24,11 @@ export interface Device {
   db: StoreDB;
   ctx: LocalContext;
   faults: Faults;
+  /**
+   * Whether the server sees someone who may see patients working on this device (their PIN
+   * unlock): its pulls then carry patients, and it may fetch them again. Default: no one.
+   */
+  server: { seesPatients: boolean };
   transport: SyncTransport;
   options: EngineOptions;
   sync: () => ReturnType<typeof syncOnce>;
@@ -43,6 +49,7 @@ export async function createDevice(
   const db = new StoreDB(`dev-${randomUUID()}`);
   const deviceId = await getDeviceId(db);
   const faults: Faults = { offline: false, dropNextResponses: 0, flaky: 0 };
+  const server = { seesPatients: false };
   const wire = <T>(value: T): T => JSON.parse(JSON.stringify(value));
 
   const transport: SyncTransport = {
@@ -65,7 +72,22 @@ export async function createDevice(
     async pull(cursor) {
       if (faults.offline || Math.random() < faults.flaky / 2)
         throw new TransportError("network");
-      return wire(await handlePull(mongo.db, storeId, cursor));
+      return wire(
+        await handlePull(mongo.db, storeId, cursor, undefined, undefined, {
+          canSeePatients: async () => server.seesPatients,
+        }),
+      );
+    },
+    async rxPatients(ids) {
+      if (faults.offline) throw new TransportError("network");
+      return wire(
+        server.seesPatients
+          ? {
+              allowed: true,
+              patients: await rxPatientsOf(mongo.db, storeId, ids),
+            }
+          : { allowed: false, patients: [] },
+      );
     },
   };
 
@@ -74,6 +96,7 @@ export async function createDevice(
     db,
     ctx: { storeId, actorUserId, role, deviceId, proofKey: extra.proofKey },
     faults,
+    server,
     transport,
     options,
     sync: () => syncOnce(db, transport, options),

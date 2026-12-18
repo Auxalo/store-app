@@ -12,7 +12,14 @@ import {
   levelBase,
   resolveBatchId,
 } from "@/lib/batches";
-import { batchRecalled, type RxClass } from "@/lib/catalog";
+import { batchRecalled, type RxClass, stricterRx } from "@/lib/catalog";
+import {
+  allowedDiscountBp,
+  capApplies,
+  capCheck,
+  customerBpAtSale,
+  customerBpOf,
+} from "@/lib/discount-cap";
 import { isExpired } from "@/lib/expiry";
 import {
   aboveMrp,
@@ -29,6 +36,16 @@ import {
 } from "@/lib/packs";
 import type { EarlierReturn } from "@/lib/refund";
 import {
+  type RxBlock,
+  rxKeyOf,
+  rxNeed,
+  rxProblems,
+  rxRecordId,
+  rxRecordOf,
+  SALE_FLAG_CAP_EXCEEDED,
+  serverRxFlags,
+} from "@/lib/rx";
+import {
   computeTotals,
   lineAmount,
   qtyByProduct,
@@ -37,7 +54,8 @@ import {
 import { derivedSearchFields } from "@/lib/search-fields";
 import type { WireChange } from "@/schemas/sync";
 import { writeAudit } from "../audit";
-import { allocSeq } from "../sync/txn";
+import { pharmacyGateForSale } from "../pharmacy-gate";
+import { allocSeq, allocSeqWithStore, type StoreFlag } from "../sync/txn";
 import {
   BatchWriter,
   comparePerBase,
@@ -48,7 +66,7 @@ import {
 } from "./batches";
 import type { StoredDoc } from "./master-data";
 import { toWire } from "./master-data";
-import { counterRules } from "./medicines";
+import { counterPhSnapshots, counterRules } from "./medicines";
 import type { StoredMovement } from "./products";
 import { paymentCreate, paymentVoid } from "./purchasing";
 import type { ApplyResult, ServerCtx } from "./types";
@@ -69,6 +87,8 @@ interface StoredSaleItem {
   batches?: AllocationPart[];
   /** A medicine's register snapshot at the time of sale: class and generic (plan §4.7). */
   ph?: { rx: RxClass | string; gen: string };
+  /** A note printed under the line ("Napa-র বদলে": added in place of another medicine). */
+  lineNote?: string;
   /** Prices and cost per 1 of `unit`. */
   listPrice: number;
   unitPrice: number;
@@ -116,7 +136,48 @@ interface StoredSale {
   voidedBy?: string | null;
   /** What the server noticed when it arrived (expiredBatch, staleMrp, ...): never a refusal. */
   flags?: string[];
+  /** It captured a prescription (`rxRecords/${id}:rx`): a cancellation releases it. */
+  hasRx?: boolean;
   syncSeq: number;
+}
+
+/** A prescription record as stored (src/lib/rx.ts rxRecordOf, plus the sync bookkeeping). */
+interface StoredRxRecord extends Omit<ReturnType<typeof rxRecordOf>, "id"> {
+  _id: string;
+  storeId: string;
+  flags?: string[];
+  voided?: boolean;
+  deviceId: string;
+  updatedAt: string;
+  version: number;
+  syncSeq: number;
+}
+
+/** Why an online sale is refused at the counter's rules (nothing has left the shop yet). */
+export const SALE_RX_ERRORS = {
+  narcoticLicence: "NARCOTIC_LICENCE",
+  rx: "RX_REQUIRED",
+  reused: "RX_REUSED",
+  cap: "DISCOUNT_CAP",
+} as const;
+
+/** Another live sale already used this prescription (one read, only for a narcotic with a key). */
+async function rxUsedElsewhere(
+  ctx: ServerCtx,
+  key: string | undefined,
+  saleId: string,
+): Promise<boolean> {
+  if (!key) return false;
+  const found = await ctx.db.collection<StoredRxRecord>("rxRecords").findOne(
+    {
+      storeId: ctx.storeId,
+      rxKey: key,
+      saleId: { $ne: saleId },
+      voided: { $ne: true },
+    },
+    { session: ctx.session, projection: { _id: 1 } },
+  );
+  return !!found;
 }
 
 interface StoredLedger {
@@ -696,30 +757,111 @@ export async function saleCreate(
     (n, { index }) => n + (batches?.parts.get(index)?.length ?? 1),
     0,
   );
+  // A captured prescription is written with the sale (pharmacy data: the shop's flag in the same
+  // write, so its pulls include it from now on).
+  const rx: RxBlock | undefined = p.rx;
   const count =
     1 +
     movementCount +
     (batches?.writer.size ?? 0) +
     perProduct.size +
-    (customer ? 2 : 0);
-  let seq = await allocSeq(
+    (customer ? 2 : 0) +
+    (rx ? 1 : 0);
+  const storeFlags: StoreFlag[] = [...(batches?.writer.flags ?? [])];
+  if (rx && !storeFlags.includes("hasPharmacyData"))
+    storeFlags.push("hasPharmacyData");
+  const allocated = await allocSeqWithStore(
     ctx.db,
     ctx.session,
     ctx.storeId,
     count,
-    batches?.writer.flags,
+    storeFlags,
   );
+  let seq = allocated.seq;
   const docs: WireChange[] = [];
   const flags = batches ? [...batches.flags] : [];
+
+  // The counter's rules (pharmacy, plan §8.4, §8.5), from the policy and licences mirrored on the
+  // store (read by the counter write above: nothing more is read). Online, nothing has left the
+  // shop: a break refuses the sale (the transaction is rolled back). A phone's sale is kept and
+  // flagged (N10). A grocery sale has no `ph` line, no prescription and no gate: nothing applies.
+  const rxGate = await pharmacyGateForSale(
+    ctx.db,
+    ctx.session,
+    ctx.storeId,
+    allocated.store,
+  );
+  // A phone's sale keeps the snapshots its lines were sold with; its flags are worked out from the
+  // stricter of each line's and the shop's own class now (a device that sent a looser one, or none,
+  // is still flagged). One read of the medicines' pharmacy records, only in a pharmacy and only for
+  // a sale with medicines; online the lines already carry the shop's own (prepare).
+  const pushedMedicines = ctx.prepared
+    ? []
+    : [...products.values()]
+        .filter((d) => d.trackBatch === true)
+        .map((d) => d._id);
+  const own =
+    pushedMedicines.length > 0 && allocated.store.businessType === "pharmacy"
+      ? await counterPhSnapshots(ctx, pushedMedicines)
+      : null;
+  const rxLines = own
+    ? lines.map((l) => {
+        const mine = own.ph.get(l.productId);
+        if (!mine) return l;
+        return {
+          ...l,
+          ph: {
+            rx: stricterRx(
+              (l.ph?.rx as RxClass | undefined) || undefined,
+              mine.rx as RxClass,
+            ),
+            gen: l.ph?.gen ?? mine.gen,
+          },
+        };
+      })
+    : lines;
+  const need = rxNeed(rxLines, rxGate.rx);
+  const rxKey = rx ? rxKeyOf(rx) : undefined;
+  const reused = need.narcotic && (await rxUsedElsewhere(ctx, rxKey, p.id));
+  const rxFlags =
+    need.kinds.length > 0 || rx
+      ? serverRxFlags(rxLines, rx, rxGate, reused)
+      : [];
+  // The cashier cap is a pharmacy's (a grocery's cashiers give what they give, as before).
+  const capGate = allocated.store.businessType === "pharmacy" ? rxGate : null;
+  const cap =
+    capGate && capApplies(ctx.role)
+      ? capCheck(
+          lines,
+          p.discount,
+          allowedDiscountBp({
+            cashierMaxDiscountBp: capGate.cashierMaxDiscountBp,
+            defaultDiscountBp: capGate.defaultDiscountBp,
+            // Online: the customer as they are. A phone's sale: as they were when it was made.
+            customerBp: ctx.prepared
+              ? customerBpOf(buyer?.discountBp)
+              : customerBpAtSale(buyer, p.customerBp, ctx.opCreatedAt),
+          }),
+        )
+      : null;
+  if (ctx.prepared) {
+    const problems = rxProblems(need, rx, rxGate);
+    if (problems.includes("narcoticLicence"))
+      return { status: "rejected", error: SALE_RX_ERRORS.narcoticLicence };
+    if (problems.length > 0)
+      return { status: "rejected", error: SALE_RX_ERRORS.rx };
+    if (reused) return { status: "rejected", error: SALE_RX_ERRORS.reused };
+    if (cap && !cap.ok)
+      return { status: "rejected", error: SALE_RX_ERRORS.cap };
+  }
+  for (const f of rxFlags) if (!flags.includes(f)) flags.push(f);
+  if (cap && !cap.ok) flags.push(SALE_FLAG_CAP_EXCEEDED);
   if (staleRef.size > 0 && !flags.includes("staleMrp")) flags.push("staleMrp");
   // A medicine the catalog bans (or a batch it recalls), sold while the device did not know yet:
   // kept and flagged, never refused (N10). Online sales were refused in prepare already. Nothing
   // is read for a grocery sale (no medicine), nor while the catalog bans and recalls nothing.
   if (!ctx.prepared) {
-    const medicines = [...products.values()]
-      .filter((d) => d.trackBatch === true)
-      .map((d) => d._id);
-    const rules = await counterRules(ctx, medicines);
+    const rules = await counterRules(ctx, pushedMedicines, own?.records);
     for (const [index, l] of lines.entries()) {
       const rule = rules.get(l.productId);
       if (!rule) continue;
@@ -801,6 +943,7 @@ export async function saleCreate(
       ...(l.taxRate ? { taxRate: l.taxRate, taxName: l.taxName } : {}),
       // A medicine's register snapshot (a malformed one was dropped by the payload schema).
       ...(l.ph ? { ph: { rx: l.ph.rx, gen: l.ph.gen } } : {}),
+      ...(l.lineNote?.trim() ? { lineNote: l.lineNote.trim() } : {}),
     })),
     createdAt: ctx.opCreatedAt,
     updatedAt: ctx.opCreatedAt,
@@ -809,10 +952,38 @@ export async function saleCreate(
     version: 1,
     deletedAt: null,
     ...(flags.length > 0 ? { flags } : {}),
+    ...(rx ? { hasRx: true } : {}),
     syncSeq: seq++,
   };
   await sales.insertOne(sale, { session: ctx.session });
   docs.push(wire("sales", sale));
+
+  // The prescription it captured (whatever kind of shop it is now: plan §8.5), with the flags that
+  // are about it.
+  if (rx) {
+    const { id: recordId, ...fields } = rxRecordOf({
+      id: p.id,
+      invoiceNo: p.invoiceNo,
+      createdBy: ctx.actorUserId,
+      createdAt: ctx.opCreatedAt,
+      rx,
+      lines: sale.items,
+    });
+    const record: StoredRxRecord = {
+      _id: recordId,
+      storeId: ctx.storeId,
+      ...fields,
+      ...(rxFlags.length > 0 ? { flags: rxFlags } : {}),
+      deviceId: ctx.deviceId,
+      updatedAt: ctx.opCreatedAt,
+      version: 1,
+      syncSeq: seq++,
+    };
+    await ctx.db
+      .collection<StoredRxRecord>("rxRecords")
+      .insertOne(record, { session: ctx.session });
+    docs.push(wire("rxRecords", record));
+  }
 
   if (stockLines.length > 0) {
     const movement = (
@@ -1071,7 +1242,8 @@ export async function saleVoid(
     movementCount +
     (writer?.size ?? 0) +
     perProduct.size +
-    (customer ? 2 : 0);
+    (customer ? 2 : 0) +
+    (sale.hasRx ? 1 : 0);
   let seq = await allocSeq(ctx.db, ctx.session, ctx.storeId, count);
   const docs: WireChange[] = [];
 
@@ -1091,6 +1263,25 @@ export async function saleVoid(
     { returnDocument: "after", session: ctx.session },
   );
   docs.push(wire("sales", voided ?? sale));
+
+  // Its prescription is released (kept for the registers, marked `voided`).
+  if (sale.hasRx) {
+    const record = await ctx.db
+      .collection<StoredRxRecord>("rxRecords")
+      .findOneAndUpdate(
+        { _id: rxRecordId(sale._id), storeId: ctx.storeId },
+        {
+          $inc: { version: 1 },
+          $set: {
+            voided: true,
+            syncSeq: seq++,
+            updatedAt: ctx.opCreatedAt,
+          },
+        },
+        { returnDocument: "after", session: ctx.session },
+      );
+    if (record) docs.push(wire("rxRecords", record));
+  }
 
   if (stockItems.length > 0) {
     const movement = (

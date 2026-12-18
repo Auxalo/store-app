@@ -88,3 +88,43 @@ describe("a pharmacy receipt", () => {
     );
   });
 });
+
+describe("a pharmacy receipt's notes and footer", () => {
+  const withPharmacy = (patientName?: string) =>
+    buildReceiptModel({
+      sale,
+      items,
+      storeName: "Shop",
+      profile: { name: "", address: "", phone: "" },
+      footer: "",
+      t: (key) => key,
+      tu: (unit) => unit,
+      tp: (m) => m,
+      f: createFormat({ locale: "en" }),
+      patientName,
+      pharmacy: {
+        header: () => [],
+        batchLine: () => null,
+        lineNotes: () => ["(instead of Napa)", "Complete the full course"],
+        footer: (_items, name) => [
+          ...(name ? [`Patient: ${name}`] : []),
+          "Signature: ____",
+        ],
+      },
+    });
+
+  it("puts a line's notes under it and the patient and signature lines at the bottom", () => {
+    const m = withPharmacy("Rahim");
+    expect(m.items[0].notes).toEqual([
+      "(instead of Napa)",
+      "Complete the full course",
+    ]);
+    expect(m.extra).toEqual(["Patient: Rahim", "Signature: ____"]);
+  });
+
+  it("adds nothing for a grocery receipt", () => {
+    const m = model();
+    expect(m.items[0].notes).toBeUndefined();
+    expect(m.extra).toBeUndefined();
+  });
+});

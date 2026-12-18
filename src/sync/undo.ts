@@ -2,6 +2,7 @@ import type { StoreDB } from "@/db/local/db";
 import { opOwns } from "@/db/local/op-records";
 import type { OutboxOp } from "@/db/local/types";
 import { pharmacyProductId } from "@/lib/catalog";
+import { rxRecordId } from "@/lib/rx";
 
 /**
  * When the server refuses an operation (or the person discards it), the device must go back to
@@ -10,7 +11,8 @@ import { pharmacyProductId } from "@/lib/catalog";
  *   - the stock movements and ledger entries it wrote,
  *   - the product stock, the batches (stock, cost and costed stock) and the customer or supplier
  *     balance those moved; a batch it made that nothing else uses is removed,
- *   - the lines of a sale or purchase, and a payment record,
+ *   - the lines of a sale or purchase, a payment record, and the prescription a sale captured
+ *     (`<id>:rx`, pharmacy: a refused sale must not leave its Rx to block the next one),
  *   - a sale's "voided" mark.
  *
  * A command names the records it writes after its own id ("<id>:m0", "<id>:l", "<id>:i0"; a
@@ -184,6 +186,7 @@ export async function undoLocalEffects(
   if (op.type === "sale.create") {
     await db.saleItems.where("saleId").equals(root).delete();
     await db.payments.delete(`${root}:p`); // the extra kept on the account
+    await db.rxRecords.delete(rxRecordId(root)); // the prescription it captured
   }
   if (op.type === "purchase.create") {
     await db.purchaseItems.where("purchaseId").equals(root).delete();
@@ -248,6 +251,9 @@ export async function undoLocalEffects(
           voidedBy: undefined,
         });
     }
+    // Its prescription is held again.
+    const rx = await db.rxRecords.get(rxRecordId(root));
+    if (rx?.voided) await db.rxRecords.update(rx.id, { voided: undefined });
     const sale = await db.sales.get(root);
     if (sale?.status === "voided")
       await db.sales.update(root, {

@@ -17,6 +17,7 @@ import type {
   Purchase,
   PurchaseItem,
   ReturnDoc,
+  RxRecord,
   Sale,
   SaleItem,
   Setting,
@@ -49,6 +50,7 @@ export class StoreDB extends Dexie {
   returns!: EntityTable<ReturnDoc, "id">;
   batches!: EntityTable<Batch, "id">;
   pharmacyProducts!: EntityTable<PharmacyProduct, "id">;
+  rxRecords!: EntityTable<RxRecord, "id">;
   localUsers!: EntityTable<LocalUser, "userId">;
   outbox!: EntityTable<OutboxOp, "seq">;
   syncMeta!: EntityTable<MetaRow, "key">;
@@ -168,6 +170,13 @@ export class StoreDB extends Dexie {
     // (`hishab-med-catalog`, src/features/pharmacy/catalog/db.ts), which clearing a shop keeps.
     this.version(9).stores({
       pharmacyProducts: "id, productId, catalogId",
+    });
+
+    // v10: prescriptions captured with sales (`${saleId}:rx`, pharmacy). A new table, so nothing on
+    // the device changes and nothing is re-downloaded. `rxKey` serves the one-purchase-per-Rx check,
+    // `createdAt` the registers.
+    this.version(10).stores({
+      rxRecords: "id, saleId, createdAt, rxKey",
     });
   }
 }

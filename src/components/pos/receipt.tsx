@@ -21,13 +21,15 @@ interface ReceiptProps {
   sale: Sale;
   items: SaleItem[];
   storeName: string;
+  /** The patient's name a pharmacy sale's prescription captured. */
+  patientName?: string;
 }
 
 /**
  * The receipt, in the current language. Works offline (it only reads the device database) and
  * prints on thermal paper (58/80 mm) or A4: everything else on the page is hidden when printing.
  */
-export function Receipt({ sale, items, storeName }: ReceiptProps) {
+export function Receipt({ sale, items, storeName, patientName }: ReceiptProps) {
   const t = useTranslations("receipt");
   const tu = useUnits().name;
   const tp = usePaymentMethods().name;
@@ -44,6 +46,8 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
   // A pharmacy's licence and pharmacist under the name, and a batch line under each item.
   const pharmacy = usePharmacyReceipt();
   const pharmacyHeader = pharmacy.header(sale);
+  // The patient's name, and the signature line on an antibiotic bill.
+  const pharmacyFooter = pharmacy.footer(items, patientName);
 
   return (
     <div
@@ -114,6 +118,15 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
                     {pharmacy.batchLine(item)}
                   </div>
                 ) : null}
+                {pharmacy.lineNotes(item).map((note) => (
+                  <div
+                    key={note}
+                    className="text-[0.9em] opacity-70"
+                    data-testid="receipt-line-note"
+                  >
+                    {note}
+                  </div>
+                ))}
               </td>
               <td className="whitespace-nowrap py-0.5 text-end">
                 {f.qty(item.qty)} {tu(item.unit)}
@@ -185,6 +198,13 @@ export function Receipt({ sale, items, storeName }: ReceiptProps) {
         {sale.customerId ? <Standing sale={sale} /> : null}
       </div>
 
+      {pharmacyFooter.length > 0 ? (
+        <div className="mt-2 space-y-3" data-testid="receipt-pharmacy-footer">
+          {pharmacyFooter.map((line) => (
+            <p key={line}>{line}</p>
+          ))}
+        </div>
+      ) : null}
       {vatNote ? (
         <p className="mt-2 text-center" data-testid="receipt-vat-note">
           {t("pricesIncludeVat")}

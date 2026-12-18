@@ -7,7 +7,7 @@ import {
   batchKey,
   type LineAllocation,
 } from "@/lib/batches";
-import { batchRecalled, effectiveRx, pharmacyProductId } from "@/lib/catalog";
+import { batchRecalled, pharmacyProductId } from "@/lib/catalog";
 import { onlineNumber, onlineSku, yearMonth } from "@/lib/doc-number";
 import { todayYmd } from "@/lib/expiry";
 import { stockQty } from "@/lib/packs";
@@ -15,11 +15,10 @@ import { methodSettingKey } from "@/lib/payment-methods";
 import { purchaseLineBase } from "@/lib/purchase-math";
 import { saleRecordIds } from "@/lib/sale-math";
 import { unitSettingKey } from "@/lib/units";
-import { type CatalogItemFacts, catalogItemFacts } from "../catalog/store";
 import { storeTimeZone } from "../data/service";
 import { PrepareRejection } from "../sync/push";
 import { batchesOfProducts } from "./batches";
-import { type CounterRecord, counterRecords, counterRules } from "./medicines";
+import { counterPhSnapshots, counterRecords, counterRules } from "./medicines";
 import { serverLinePrices } from "./sales";
 import type { ServerCtx } from "./types";
 
@@ -180,22 +179,6 @@ async function ensureUniqueCodes(
   }
 }
 
-/**
- * A sale line's register snapshot (plan §4.7, N14), worked out as the device does
- * (src/features/pharmacy/catalog/facts.ts salePhSnapshot): the stricter of the catalog's class and
- * the shop's, and the shop's generic text or the catalog's.
- */
-function phSnapshot(
-  record: CounterRecord,
-  facts: ReadonlyMap<string, CatalogItemFacts>,
-): { rx: string; gen: string } {
-  const item = record.catalogId ? facts.get(record.catalogId) : undefined;
-  return {
-    rx: effectiveRx(item?.rx, record.rxClass),
-    gen: (record.generic || item?.genericText || "").slice(0, 300),
-  };
-}
-
 /** Why the counter may not sell a line (nothing has left the shop yet: online is refused). */
 const BLOCKED: Record<NonNullable<LineAllocation["blocked"]>, string> = {
   onlyExpired: "EXPIRED_ONLY",
@@ -279,12 +262,11 @@ async function allocateOnline(
       },
     ]),
   );
-  // The catalog's class and generic of the linked ones (remembered between sales).
-  const facts = await catalogItemFacts(
-    ctx.db,
-    [...records.values()]
-      .map((r) => r.catalogId)
-      .filter((id): id is string => !!id),
+  // The shop's own class and generic of each line (the catalog's, remembered between sales).
+  const { ph } = await counterPhSnapshots(
+    ctx,
+    tracked.map((p) => p._id),
+    records,
   );
   const pinOf = (line: (typeof input)[number]) => {
     const only = line.batches?.length === 1 ? line.batches[0].batchId : null;
@@ -320,14 +302,16 @@ async function allocateOnline(
       );
     if (a.needsManager) throw new PrepareRejection("NEEDS_MANAGER");
     const sent = input[i];
-    const record = records.get(sent.productId);
     const overridden = sent.unitPrice !== sent.listPrice;
     // The price never goes up without the person seeing it.
     if (!overridden && a.unitPrice > sent.unitPrice)
       throw new PrepareRejection("PRICE_CHANGED");
+    // The register snapshot is the shop's own, never the browser's: it decides the narcotic gate,
+    // the prescription the bill needs and the registers (the sent one was dropped in prepare).
+    const own = ph.get(sent.productId);
     return {
       ...line,
-      ...(record && !sent.ph ? { ph: phSnapshot(record, facts) } : {}),
+      ...(own ? { ph: own } : {}),
       batches: a.batches,
       ...(a.priceRef ? { priceRef: a.priceRef } : {}),
       listPrice: a.unitPrice,
@@ -435,7 +419,9 @@ export const preparePayload: {
     );
     // What an item costs and is listed at comes from the shop's records, not from the browser
     // (per line unit, by the same rule as saleCreate).
-    const priced = input.lines.map((line) => {
+    // The register snapshot (`ph`) a browser sends is dropped: the shop's own is worked out below
+    // for every medicine (allocateOnline), so a line cannot make itself less strict than it is.
+    const priced = input.lines.map(({ ph: _sent, ...line }) => {
       const product = products.get(line.productId);
       return product
         ? { ...line, ...serverLinePrices(product, line, ctx.opCreatedAt) }

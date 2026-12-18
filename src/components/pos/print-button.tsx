@@ -130,25 +130,29 @@ export function PrintButton({
   storeName,
   className,
   autoPrint = false,
+  patientName,
 }: {
   sale: Sale;
   items: SaleItem[];
   storeName: string;
   className?: string;
   autoPrint?: boolean;
+  /** The patient's name a pharmacy sale's prescription captured. */
+  patientName?: string;
 }) {
   const { print, printInWindow } = usePrintReceipt();
   return (
     <PrintAction
       className={className}
       autoPrint={autoPrint}
-      run={() => print(sale, items)}
-      runInWindow={() => printInWindow(sale, items)}
+      run={() => print(sale, items, patientName)}
+      runInWindow={() => printInWindow(sale, items, patientName)}
       fallback={
         <ShareReceiptButton
           sale={sale}
           items={items}
           storeName={storeName}
+          patientName={patientName}
           className="w-full"
         />
       }

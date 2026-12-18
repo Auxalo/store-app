@@ -6,6 +6,7 @@ import {
   isCommandType,
   OP_SCHEMA_VERSION,
 } from "@/commands/definitions";
+import { RX_PATIENT_PERMISSION, stripRxPatient } from "@/lib/rx";
 import {
   type OpEnvelope,
   opEnvelopeSchema,
@@ -309,19 +310,37 @@ async function processOp(
   );
   if (result.status === "retry")
     return { operationId: op.operationId, status: "retry" };
+  // The device writes these records into its own copy: a prescription goes back without its
+  // patient unless the person who did this may see patients (as the device itself stored it, and
+  // as the pull sends it).
+  const docs = patientSafeDocs(result.docs, actor.role);
   if (result.status === "rejected") {
     return {
       operationId: op.operationId,
       status: "rejected",
       error: result.error,
-      docs: result.docs,
+      docs,
     };
   }
   return {
     operationId: op.operationId,
     status: result.status,
-    docs: result.docs,
+    docs,
   };
+}
+
+/** Prescriptions in a push answer lose their patient for a role that may not see patients. */
+export function patientSafeDocs(
+  docs: WireChange[] | undefined,
+  role: Role,
+): WireChange[] | undefined {
+  if (!docs || can(role, RX_PATIENT_PERMISSION)) return docs;
+  if (!docs.some((change) => change.collection === "rxRecords")) return docs;
+  return docs.map((change) =>
+    change.collection === "rxRecords"
+      ? { ...change, doc: stripRxPatient(change.doc as never) as never }
+      : change,
+  );
 }
 
 /** The database or the network failed for a moment: asking again later can work. */

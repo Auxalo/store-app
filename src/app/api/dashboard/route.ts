@@ -13,6 +13,7 @@ import {
 } from "@/server/data/service";
 import { getSyncDeps } from "@/server/deps";
 import { errorResponse } from "@/server/http";
+import { pharmacyReminders } from "@/server/pharmacy-reminders";
 import { hideProfit, serverSummaryCached } from "@/server/reports";
 
 export const dynamic = "force-dynamic";
@@ -57,6 +58,7 @@ export async function GET(request: Request) {
       recent,
       stock,
       money,
+      pharmacy,
     ] = await Promise.all([
       summary("today"),
       summary("yesterday"),
@@ -93,6 +95,8 @@ export async function GET(request: Request) {
             timeZone,
           )
         : Promise.resolve(null),
+      // A pharmacy's licence and pharmacist reminders (null for any other shop, at no cost).
+      pharmacyReminders(db, actor.storeId, timeZone),
     ]);
 
     const seeProfit = can(actor.role, "profit.view");
@@ -111,6 +115,7 @@ export async function GET(request: Request) {
       money: money
         ? { totalIn: money.all.totalIn, totalOut: money.all.totalOut }
         : null,
+      pharmacy,
     });
   } catch (error) {
     return errorResponse(error);

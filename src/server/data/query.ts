@@ -215,6 +215,17 @@ export function buildFilter(
       if (p.review) clauses.push({ review: true });
       break;
     }
+    case "rxRecords": {
+      // Prescriptions (pharmacy): one sale's, by class, by whether the sale still stands, by day.
+      if (p.saleId) clauses.push({ saleId: p.saleId });
+      if (p.kind) clauses.push({ kinds: p.kind });
+      if (p.status === "voided") clauses.push({ voided: true });
+      else if (p.status === "active") clauses.push({ voided: { $ne: true } });
+      clauses.push(
+        createdAtRange(p.from as string, p.to as string, context.timeZone),
+      );
+      break;
+    }
   }
   const real = clauses.filter((c): c is Document => c !== null);
   return real.length ? { ...base, $and: real } : base;

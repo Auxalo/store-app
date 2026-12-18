@@ -42,8 +42,29 @@ export async function allocSeq(
   count = 1,
   flags: readonly StoreFlag[] = [],
 ): Promise<number> {
+  return (await allocSeqWithStore(db, session, storeId, count, flags)).seq;
+}
+
+/**
+ * What the counter write hands back of the store, at no extra cost (the same findOneAndUpdate):
+ * what kind of shop it is and the pharmacy's mirrored policy and licences (`pharmacyGate`, written
+ * by `setting.set`), so a sale is checked against them without reading anything more (plan §3.1).
+ */
+export interface StoreSeqHead {
+  businessType?: string;
+  pharmacyGate?: unknown;
+}
+
+/** allocSeq, also returning the store's head as it is inside this transaction. */
+export async function allocSeqWithStore(
+  db: Db,
+  session: ClientSession,
+  storeId: string,
+  count = 1,
+  flags: readonly StoreFlag[] = [],
+): Promise<{ seq: number; store: StoreSeqHead }> {
   const store = await db
-    .collection<{ _id: string; syncSeq: number }>(COL.stores)
+    .collection<{ _id: string; syncSeq: number } & StoreSeqHead>(COL.stores)
     .findOneAndUpdate(
       { _id: storeId },
       {
@@ -52,8 +73,18 @@ export async function allocSeq(
           ? { $set: Object.fromEntries(flags.map((f) => [f, true])) }
           : {}),
       },
-      { returnDocument: "after", session },
+      {
+        returnDocument: "after",
+        session,
+        projection: { syncSeq: 1, businessType: 1, pharmacyGate: 1 },
+      },
     );
   if (!store) throw new Error("STORE_NOT_FOUND");
-  return store.syncSeq - count + 1;
+  return {
+    seq: store.syncSeq - count + 1,
+    store: {
+      businessType: store.businessType,
+      pharmacyGate: store.pharmacyGate,
+    },
+  };
 }

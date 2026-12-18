@@ -16,6 +16,7 @@ import {
   ListToolbar,
 } from "@/components/shared/list-toolbar";
 import { ListError } from "@/components/shared/load-more";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -32,6 +33,7 @@ import { usePackQty } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import type { StockFilter } from "@/lib/stock-status";
 import { cn } from "@/lib/utils";
+import { useCatalogBadges } from "@/stores/catalog-badges";
 import { usePreferences } from "@/stores/preferences";
 import { useSyncStore } from "@/sync/store";
 import { StockAdjustDialog } from "./stock-adjust-dialog";
@@ -48,6 +50,14 @@ const BulkLabelDialog = dynamic(
 
 // A pharmacy's own filters (company, generic, rack, not in the catalog, to check): loaded only
 // on a pharmacy.
+// The catalog's "আপডেট আছে" badges (a pharmacy): worked out once for the list.
+const CatalogUpdatesFeeder = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/catalog-updates").then(
+      (m) => m.CatalogUpdatesFeeder,
+    ),
+  { ssr: false },
+);
 const MedicineFilters = dynamic(
   () =>
     import("@/features/pharmacy/ui/medicine-filters").then(
@@ -86,6 +96,8 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
   const [adjusting, setAdjusting] = useState<Product | null>(null);
   const [labelling, setLabelling] = useState(false);
   const pharmacy = useBusinessType() === "pharmacy";
+  // "আপডেট আছে" per medicine (empty unless the pharmacy feeder below fills it).
+  const badges = useCatalogBadges((s) => s.badges);
   // A medicine filter is on: its results replace the list below.
   const [medicineFilter, setMedicineFilter] = useState(false);
   // The toolbar's "clear" clears the medicine filter too.
@@ -201,6 +213,7 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
 
   return (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-3">
+      {pharmacy && mode === "products" ? <CatalogUpdatesFeeder /> : null}
       <ListToolbar
         search={search}
         onSearch={setSearch}
@@ -325,7 +338,22 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
                   data-testid="product-row"
                 >
                   <div className="min-w-0 flex-1">
-                    <p className="truncate font-medium">{name(p)}</p>
+                    <p className="flex items-center gap-1.5 truncate font-medium">
+                      <span className="truncate">{name(p)}</span>
+                      {badges.get(p.id) ? (
+                        <Badge
+                          variant="outline"
+                          className="shrink-0 border-sky-500/50 text-sky-700 dark:text-sky-300"
+                          data-testid="catalog-update-badge"
+                        >
+                          {t(
+                            badges.get(p.id) === "stripSize"
+                              ? "pharmacy.updates.badgeStrip"
+                              : "pharmacy.updates.badge",
+                          )}
+                        </Badge>
+                      ) : null}
+                    </p>
                     <p className="truncate text-xs text-muted-foreground">
                       {[
                         p.sku,

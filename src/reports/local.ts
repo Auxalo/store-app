@@ -12,7 +12,11 @@ import {
   summarize,
 } from "./compute";
 
-async function withItems(db: StoreDB, sales: Sale[]): Promise<SaleWithItems[]> {
+/** Sales with their lines inside, in sale order (the shape the server keeps them in). */
+export async function withItems(
+  db: StoreDB,
+  sales: Sale[],
+): Promise<SaleWithItems[]> {
   if (sales.length === 0) return [];
   const items = await db.saleItems
     .where("saleId")

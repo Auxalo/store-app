@@ -4,10 +4,12 @@ import {
   BUSINESS_TYPES,
   CASH_ROUNDING_SETTING_KEY,
   MAX_CASH_STEP,
+  MAX_COMPANY_CAPS,
   PHARMACIST_GRADES,
   PHARMACY_ACCREDITATIONS,
   PHARMACY_POLICY_SETTING_KEY,
   PHARMACY_PROFILE_SETTING_KEY,
+  RX_LEVELS,
 } from "@/lib/business-type";
 import { CASH_ROUNDING_MODES } from "@/lib/sale-math";
 
@@ -39,6 +41,33 @@ export const pharmacyProfileSchema = z.object({
   pharmacists: z.array(pharmacistSchema).max(50).default([]),
 });
 
+const rxLevel = z.enum(RX_LEVELS);
+
+/**
+ * The pharmacy's rules (`pharmacy.policy`, plan §8.4). Every key is optional (src/lib/business-type.ts
+ * pharmacyPolicyOf fills the defaults). A narcotic's level is read as `require` whatever is saved.
+ */
+export const pharmacyPolicySchema = z.object({
+  defaultDiscountBp: bp.optional(),
+  receiptShowBatch: z.boolean().optional(),
+  cashierMaxDiscountBp: bp.optional(),
+  /** The most a company's medicines may get off, by catalog company id. */
+  companyMaxDiscountBp: z
+    .record(z.string().min(1).max(64), bp)
+    .refine((caps) => Object.keys(caps).length <= MAX_COMPANY_CAPS, {
+      error: "tooMany",
+    })
+    .optional(),
+  rx: z
+    .object({
+      antibiotic: rxLevel.optional(),
+      psychotropic: rxLevel.optional(),
+      narcotic: rxLevel.optional(),
+    })
+    .optional(),
+  receiptSignatureLine: z.boolean().optional(),
+});
+
 /**
  * The shape some settings must have. Both the device and the server check a value against it (it is
  * part of the command's own schema), so a broken value never reaches a shop. Any other key takes any
@@ -50,10 +79,7 @@ export const SETTING_SCHEMAS: Record<string, ZodType> = {
     mode: z.enum(CASH_ROUNDING_MODES),
     step: z.number().int().min(0).max(MAX_CASH_STEP),
   }),
-  [PHARMACY_POLICY_SETTING_KEY]: z.object({
-    defaultDiscountBp: bp.optional(),
-    receiptShowBatch: z.boolean().optional(),
-  }),
+  [PHARMACY_POLICY_SETTING_KEY]: pharmacyPolicySchema,
   [PHARMACY_PROFILE_SETTING_KEY]: pharmacyProfileSchema,
 };
 

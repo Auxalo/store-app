@@ -4,6 +4,7 @@ import { SYNC_COLLECTIONS } from "@/commands/definitions";
 import { applyServerDocs } from "@/db/local/apply-server";
 import type { StoreDB } from "@/db/local/db";
 import { getMeta, setMeta } from "@/db/local/meta";
+import { restorePatientsOnDevice } from "@/db/local/rx-patients";
 import type { OutboxOp } from "@/db/local/types";
 import {
   MAX_OPS_PER_PUSH,
@@ -334,6 +335,11 @@ export async function syncOnce(
   const { pages, docs } = await pullAll(db, transport, {
     onProgress: options.onPullProgress,
   });
+  // Prescriptions kept here without their patient, for someone who may see them (pharmacy; one
+  // meta read otherwise). Never fails the sync.
+  const { rxPatients } = transport;
+  if (rxPatients)
+    await restorePatientsOnDevice(db, (ids) => rxPatients.call(transport, ids));
   await setMeta(db, "lastSyncAt", (options.now ?? Date.now)());
   return { pushed: sent, pages, pulled: docs };
 }

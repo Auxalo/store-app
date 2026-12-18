@@ -24,6 +24,7 @@ const RESOURCES = new Set([
   "stockMovements",
   "batches",
   "pharmacyProducts",
+  "rxRecords",
 ]);
 
 type Key = readonly unknown[];
@@ -79,13 +80,27 @@ export function applyResultToCache(
                 touched.has("batches") ||
                 touched.has("pharmacyProducts"))) ||
             ((resource === "sales" || resource === "purchases") &&
-              touched.has("returns"))
+              touched.has("returns")) ||
+            (resource === "sales" && touched.has("rxRecords"))
           );
         case "categories":
           return touched.has("categories");
         case "summary":
         case "money":
           return [...touched].some((c) => REPORT_SOURCES.has(c));
+        case "profit":
+          return [...touched].some((c) => REPORT_SOURCES.has(c));
+        case "catalog-updates":
+          return touched.has("products") || touched.has("pharmacyProducts");
+        case "registers":
+          // The pharmacy registers (sales, prescriptions, stock movements, purchases).
+          return (
+            touched.has("sales") ||
+            touched.has("rxRecords") ||
+            touched.has("stockMovements") ||
+            touched.has("purchases") ||
+            touched.has("batches")
+          );
         case "movement-summary":
           return touched.has("stockMovements") || touched.has("products");
         case "stock-summary":

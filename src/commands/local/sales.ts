@@ -2,6 +2,7 @@ import { can } from "@/auth/permissions";
 import type { StoreDB } from "@/db/local/db";
 import { getMeta, setMeta } from "@/db/local/meta";
 import { batchesByProducts, shopToday } from "@/db/local/queries/batches";
+import { noteHiddenPatient } from "@/db/local/rx-patients";
 import type { Batch, PharmacyProduct, Product } from "@/db/local/types";
 import {
   type CatalogFacts,
@@ -20,10 +21,41 @@ import {
   MAX_LINE_ALLOCATIONS,
   resolveBatchId,
 } from "@/lib/batches";
+import {
+  BUSINESS_TYPE_SETTING_KEY,
+  businessTypeOf,
+  PHARMACY_POLICY_SETTING_KEY,
+  PHARMACY_PROFILE_SETTING_KEY,
+  type PharmacyGate,
+  pharmacyGateOf,
+} from "@/lib/business-type";
 import { batchRecalled, pharmacyProductId } from "@/lib/catalog";
+import {
+  allowedDiscountBp,
+  CUSTOMER_DISCOUNT_PERMISSION,
+  capApplies,
+  capCheck,
+  customerBpOf,
+  mayEditCustomerDiscount,
+} from "@/lib/discount-cap";
 import { yearMonth } from "@/lib/doc-number";
 import { isExpired } from "@/lib/expiry";
 import { aboveMrp, costFor, mrpOf, stockQty } from "@/lib/packs";
+import {
+  RX_PATIENT_PERMISSION,
+  type RxBlock,
+  type RxLine,
+  type RxNeed,
+  rxBlockIsEmpty,
+  rxKeyOf,
+  rxNeed,
+  rxProblems,
+  rxRecordId,
+  rxRecordOf,
+  rxReuses,
+  rxReuseVerdict,
+  stripRxPatient,
+} from "@/lib/rx";
 import {
   computeTotals,
   lineAmount,
@@ -32,7 +64,12 @@ import {
 } from "@/lib/sale-math";
 import { derivedSearchFields } from "@/lib/search-fields";
 import type { CommandInput, CommandPayload } from "../definitions";
-import { AlreadyExistsError, ConflictError, NotFoundError } from "../errors";
+import {
+  AlreadyExistsError,
+  ConflictError,
+  NotFoundError,
+  PermissionError,
+} from "../errors";
 import { addMovements, type MovementSpec } from "./batches";
 import { NeedsCatalogError } from "./prepare";
 import { paymentCreate, paymentVoid } from "./purchasing";
@@ -78,6 +115,9 @@ export async function customerCreate(
 ) {
   if (await db.customers.get(input.id))
     throw new AlreadyExistsError("customer");
+  // A customer's own discount is the shop's policy: only an owner or manager sets it.
+  if ((input.discountBp ?? 0) > 0 && !mayEditCustomerDiscount(ctx.role))
+    throw new PermissionError(CUSTOMER_DISCOUNT_PERMISSION);
   await db.customers.add({
     ...input,
     balance: 0,
@@ -95,11 +135,20 @@ export async function customerCreate(
 
 export async function customerUpdate(
   db: StoreDB,
+  ctx: Pick<LocalContext, "role">,
   input: CommandInput<"customer.update">,
   now: string,
 ) {
   const doc = await db.customers.get(input.id);
   if (!doc || doc.deletedAt) throw new NotFoundError("customer");
+  // Changing their own discount is for an owner or manager (the form may send it back unchanged).
+  const bp = input.changes.discountBp;
+  if (
+    bp !== undefined &&
+    bp !== (doc.discountBp ?? 0) &&
+    !mayEditCustomerDiscount(ctx.role)
+  )
+    throw new PermissionError(CUSTOMER_DISCOUNT_PERMISSION);
   const next = { ...doc, ...input.changes };
   await db.customers.update(input.id, {
     ...input.changes,
@@ -205,6 +254,24 @@ export async function saleCreate(
   );
   // Never above the printed MRP: the server refuses such a sale, so it is refused here first.
   if (lines.some(aboveMrp)) throw new ConflictError("ABOVE_MRP");
+  // The prescription, when the counter captured one (an empty block is no prescription).
+  const rx: RxBlock | undefined =
+    input.rx && !rxBlockIsEmpty(input.rx) ? input.rx : undefined;
+  // The customer's own share as this device knows it (sent with the sale: the server judges a
+  // phone's cap by what applied when it was made).
+  const appliedBp =
+    payer && !payer.deletedAt ? customerBpOf(payer.discountBp) : null;
+  // Pharmacy rules (plan §8.4, §8.5): the prescription a class needs, the narcotic gate, one
+  // purchase per narcotic prescription, and the cashier's discount cap. A grocery sale reads
+  // nothing for them unless a cashier gives a discount (then only the shop's type).
+  await checkPharmacySale(db, ctx, {
+    saleId: input.id,
+    lines,
+    rxLines: lines.map((line) => rxLineOf(line, medicines, facts)),
+    billDiscount: totals.discount,
+    customerBp: appliedBp,
+    rx,
+  });
   await db.saleItems.bulkAdd(
     lines.map((line, index) => ({
       id: saleRecordIds.item(input.id, index),
@@ -225,6 +292,7 @@ export async function saleCreate(
       lineTotal: lineAmount(line),
       ...(line.taxRate ? { taxRate: line.taxRate, taxName: line.taxName } : {}),
       ...(line.ph ? { ph: line.ph } : {}),
+      ...(line.lineNote ? { lineNote: line.lineNote } : {}),
       createdAt: now,
     })),
   );
@@ -344,6 +412,32 @@ export async function saleCreate(
     deletedAt: null,
   });
 
+  // The prescription's record (`${saleId}:rx`), for the registers and the one-purchase-per-Rx
+  // check. Someone who may not see patients keeps it without the patient on this device (the
+  // operation still carries it to the server).
+  if (rx) {
+    const record = {
+      ...rxRecordOf({
+        id: input.id,
+        invoiceNo,
+        createdBy: ctx.actorUserId,
+        createdAt: now,
+        rx,
+        lines,
+      }),
+      storeId: ctx.storeId,
+      deviceId: ctx.deviceId,
+      updatedAt: now,
+      version: 1,
+    };
+    if (can(ctx.role, RX_PATIENT_PERMISSION)) await db.rxRecords.put(record);
+    else {
+      // Fetched again from the server when someone who may see patients works here.
+      await db.rxRecords.put(stripRxPatient(record));
+      await noteHiddenPatient(db);
+    }
+  }
+
   // The extra kept on the account is an ordinary payment, written in the same transaction.
   if (toAccount > 0 && input.customerId)
     await paymentCreate(
@@ -360,8 +454,11 @@ export async function saleCreate(
       now,
     );
 
+  const { rx: _sent, ...sale } = input;
   return {
-    ...input,
+    ...sale,
+    ...(rx ? { rx } : {}),
+    ...(payer && !payer.deletedAt ? { customerBp: appliedBp ?? 0 } : {}),
     lines,
     creditUsed: totals.creditUsed,
     toAccount,
@@ -371,6 +468,125 @@ export async function saleCreate(
 }
 
 type SaleLine = CommandInput<"sale.create">["lines"][number];
+
+/**
+ * A line's class for the prescription rules: what this device's catalog and the shop say of the
+ * medicine now (stricter of the two), else what the line carries.
+ */
+function rxLineOf(
+  line: SaleLine,
+  medicines: Map<string, PharmacyProduct>,
+  facts: CatalogFacts,
+): RxLine {
+  const ph = medicines.get(line.productId);
+  return { ph: ph ? salePhSnapshot(ph, facts) : (line.ph ?? null) };
+}
+
+/** The pharmacy's policy and licence as saved on this device (read only when a sale needs them). */
+export async function pharmacyGate(db: StoreDB): Promise<PharmacyGate> {
+  const [policy, profile] = await Promise.all([
+    db.settings.get(PHARMACY_POLICY_SETTING_KEY),
+    db.settings.get(PHARMACY_PROFILE_SETTING_KEY),
+  ]);
+  return pharmacyGateOf(policy?.value, profile?.value);
+}
+
+/**
+ * The counter's pharmacy rules, checked on the device (online `prepare` checks the same; the server
+ * only flags a pushed sale):
+ *   - a class set to `require` needs the patient, doctor and reg. no. (CONFLICT:RX_REQUIRED), an
+ *     `ask` class the prescription or a reason; a narcotic also needs the shop's DNC licence
+ *     (CONFLICT:NARCOTIC_LICENCE);
+ *   - a narcotic's prescription is sold against once: a live sale on this device that used the same
+ *     prescription (its normalised key) blocks it (CONFLICT:RX_REUSED). A psychotropic's reuse only
+ *     warns (the counter shows it); a cancelled sale releases its prescription;
+ *   - a cashier (no `sale.priceOverride`) gives at most the allowed share of the bill: the most of
+ *     the cap, the shop's default and the customer's own share (CONFLICT:DISCOUNT_CAP: a manager's
+ *     PIN). Only in a pharmacy; a grocery cashier's discounts are as they always were.
+ */
+async function checkPharmacySale(
+  db: StoreDB,
+  ctx: LocalContext,
+  sale: {
+    saleId: string;
+    lines: readonly SaleLine[];
+    rxLines: readonly RxLine[];
+    billDiscount: number;
+    customerBp: number | null;
+    rx: RxBlock | undefined;
+  },
+): Promise<void> {
+  let gate: PharmacyGate | undefined;
+  const gateOf = async () => {
+    gate ??= await pharmacyGate(db);
+    return gate;
+  };
+
+  if (sale.rxLines.some((l) => l.ph)) {
+    const shop = await gateOf();
+    const need = rxNeed(sale.rxLines, shop.rx);
+    const problems = rxProblems(need, sale.rx, shop);
+    if (problems.includes("narcoticLicence"))
+      throw new ConflictError("NARCOTIC_LICENCE");
+    if (problems.length > 0) throw new ConflictError("RX_REQUIRED");
+    if (need.narcotic) {
+      const key = rxKeyOf(sale.rx);
+      if (key && (await rxUsedOnDevice(db, key, sale.saleId)))
+        if (rxReuseVerdict(need, true, sale.rx?.repeat) === "block")
+          throw new ConflictError("RX_REUSED");
+    }
+  }
+
+  if (!capApplies(ctx.role)) return;
+  const given = capCheck(sale.lines, sale.billDiscount, 0);
+  if (given.ok) return; // nothing given off
+  const type = await db.settings.get(BUSINESS_TYPE_SETTING_KEY);
+  if (businessTypeOf(type?.value) !== "pharmacy") return;
+  const shop = await gateOf();
+  const allowed = allowedDiscountBp({
+    cashierMaxDiscountBp: shop.cashierMaxDiscountBp,
+    defaultDiscountBp: shop.defaultDiscountBp,
+    customerBp: sale.customerBp,
+  });
+  if (!capCheck(sale.lines, sale.billDiscount, allowed).ok)
+    throw new ConflictError("DISCOUNT_CAP");
+}
+
+/**
+ * Whether another live sale on this device used this prescription (its reuse key): the records it
+ * holds (its own sales, and those pulled from the shop), less those whose sale was cancelled.
+ */
+export async function rxUsedOnDevice(
+  db: StoreDB,
+  key: string,
+  excludeSaleId?: string,
+): Promise<boolean> {
+  const records = await db.rxRecords.where("rxKey").equals(key).toArray();
+  if (records.length === 0) return false;
+  const sales = await db.sales.bulkGet(records.map((r) => r.saleId));
+  const voided = new Set(
+    sales.filter((s) => s?.status === "voided").map((s) => s?.id as string),
+  );
+  return (
+    rxReuses(key, records, { excludeSaleId, voidedSaleIds: voided }).length > 0
+  );
+}
+
+/**
+ * What the counter shows before Complete for a reused prescription (the same rule sale.create
+ * applies): a narcotic's is blocked, a psychotropic's warns with the "মাসিক / রিপিট" chip (none once
+ * ticked), anything else is fine.
+ */
+export async function rxReuseOnDevice(
+  db: StoreDB,
+  rx: RxBlock | null | undefined,
+  need: Pick<RxNeed, "narcotic" | "psychotropic">,
+): Promise<"ok" | "warn" | "block"> {
+  if (!need.narcotic && !need.psychotropic) return "ok";
+  const key = rxKeyOf(rx);
+  if (!key) return "ok";
+  return rxReuseVerdict(need, await rxUsedOnDevice(db, key), rx?.repeat);
+}
 
 /** The pharmacy records of the sale's products (none for a grocery sale: one empty lookup). */
 async function medicinesOf(
@@ -729,6 +945,8 @@ export async function saleVoid(
     version: sale.version + 1,
     updatedAt: now,
   });
+  // Its prescription is released (the registers strike it through; the server marks it too).
+  await db.rxRecords.update(rxRecordId(sale.id), { voided: true });
 
   // The extra this sale kept on the customer's account is a payment of its own: it is cancelled
   // here too when asked (the sale is already marked cancelled, so the payment may go).

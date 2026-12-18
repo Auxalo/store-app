@@ -4,6 +4,7 @@ import {
   Boxes,
   CalendarClock,
   ChartColumn,
+  ClipboardList,
   CreditCard,
   LayoutDashboard,
   type LucideIcon,
@@ -41,6 +42,7 @@ export type NavKey =
   | "expenses"
   | "payments"
   | "reports"
+  | "registers"
   | "sync"
   | "settings"
   | "customize"
@@ -178,6 +180,14 @@ export const navItems: readonly NavItem[] = [
     group: "money",
     phase: 7,
   },
+  {
+    key: "registers",
+    href: "/pharmacy/registers",
+    icon: ClipboardList,
+    group: "money",
+    phase: 10,
+    only: "pharmacy",
+  },
   { key: "sync", href: "/sync", icon: RefreshCw, group: "system", phase: 2 },
   {
     key: "settings",
@@ -223,6 +233,7 @@ const NAV_PERMISSION: Partial<Record<NavKey, Permission>> = {
   money: "report.view",
   expenses: "expense.manage",
   reports: "report.view",
+  registers: "report.view",
   settings: "settings.manage",
   customize: "product.edit",
   billing: "billing.manage",

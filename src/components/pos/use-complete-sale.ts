@@ -11,13 +11,15 @@ import { isOffline } from "@/data/errors";
 import { useCommand } from "@/data/hooks";
 import { useDataModeStore } from "@/data/mode-store";
 import { clockProblemNow, shopTodayNow } from "@/hooks/use-batches";
-import { useCashRounding } from "@/hooks/use-business-type";
+import { useBusinessType, useCashRounding } from "@/hooks/use-business-type";
 import { useTaxConfig } from "@/hooks/use-tax";
 import { type AllocationPart, MAX_LINE_ALLOCATIONS } from "@/lib/batches";
 import { newId } from "@/lib/ids";
 import { divRound } from "@/lib/money";
+import type { RxBlock, RxNeed } from "@/lib/rx";
 import { computeTotals, priceCut } from "@/lib/sale-math";
 import { cartRounding, cartTotals, taxedLines, useCart } from "@/stores/cart";
+import { useCounterUi } from "@/stores/counter-ui";
 import { allocateNow } from "./batch-allocation";
 
 /** Something the cashier must answer before a pharmacy sale can go through. */
@@ -28,10 +30,16 @@ export type CompletePending =
   | {
       kind: "price";
       lines: Array<{ key: string; name: string; from: number; to: number }>;
-    };
+    }
+  /** The Rx sheet (pharmacy): a prescription to give, a reason, or a reused one to confirm. */
+  | { kind: "rx"; need: RxNeed | null; problem?: string }
+  /** More discount than a cashier may give: a manager's PIN ("ম্যানেজারের পিন লাগবে"). */
+  | { kind: "cap"; given: number; limit: number };
 
 /** Refusals that mean "a manager must allow this" (the device's and the server's word for it). */
 const MANAGER_CODES = new Set(["NEEDS_MANAGER"]);
+/** Refusals about the prescription (pharmacy): the Rx sheet opens with the reason. */
+const RX_CODES = new Set(["RX_REQUIRED", "NARCOTIC_LICENCE", "RX_REUSED"]);
 
 /**
  * A line with more batches than one sale line may carry (20), as several lines of at most 20
@@ -68,13 +76,22 @@ function splitByBatches<L extends { qty: number; discount: number }>(
  * try reuses the same sale and operation ids, so a sale is never rung up twice. Shared by the
  * "Complete sale" button and its shortcut.
  */
-export function useCompleteSale(onSold: (saleId: string) => void) {
+export function useCompleteSale(
+  onSold: (saleId: string, patientName?: string) => void,
+) {
   const t = useTranslations();
   const run = useCommand();
   const refusal = useRefusalText();
   const cart = useCart();
   const saving = cart.saving;
   const { role } = useProfile();
+  const pharmacy = useBusinessType() === "pharmacy";
+  const pharmacyRef = useRef(pharmacy);
+  pharmacyRef.current = pharmacy;
+  // What the sheet was about (pharmacy). What the cashier last confirmed in it is kept with the
+  // cart (useCart rxConfirmed), so a manager's PIN switch, which remounts the counter, does not ask
+  // again; a new sale (clear) forgets it.
+  const lastNeed = useRef<RxNeed | null>(null);
   // Read when Complete is pressed (a manager who just took over counts at once).
   const roleRef = useRef(role);
   roleRef.current = role;
@@ -178,6 +195,45 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
         checkingRef.current = false;
       }
     }
+    // A pharmacy's own questions: the Rx sheet, then the cashier's discount cap. Its code loads
+    // only here, for a pharmacy; a grocery sale never reaches it.
+    let rx: RxBlock | undefined;
+    if (pharmacyRef.current) {
+      if (checkingRef.current) return;
+      checkingRef.current = true;
+      setChecking(true);
+      try {
+        const { pharmacyCompleteCheck } = await import(
+          "@/features/pharmacy/ui/counter/complete-check"
+        );
+        const now = useCart.getState();
+        const check = await pharmacyCompleteCheck({
+          lines: now.lines,
+          rx: now.rx,
+          billDiscount: now.discount,
+          role: roleRef.current,
+          mode:
+            useDataModeStore.getState().mode === "online"
+              ? "online"
+              : "offline",
+          customerBp: useCounterUi.getState().customerBp,
+          confirmed: now.rxConfirmed ?? null,
+        });
+        if (!check.ok) {
+          if (check.pending.kind === "rx")
+            lastNeed.current = check.pending.need;
+          setPending(check.pending);
+          return;
+        }
+        rx = check.rx;
+      } catch {
+        toast.error(t("common.somethingWrong"));
+        return;
+      } finally {
+        checkingRef.current = false;
+        setChecking(false);
+      }
+    }
     const state = useCart.getState();
     if (state.lines.length === 0 || state.saving) return;
     const credit = state.customerId && state.useCredit ? state.credit : 0;
@@ -262,6 +318,8 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
       notes: state.notes,
       rounding: roundedBy,
       taxInclusive: tax.inclusive,
+      // The prescription the counter captured (pharmacy); none for a grocery sale.
+      ...(rx ? { rx } : {}),
     };
     // Same cart as the last try: same ids. A changed cart is a different sale: new ids.
     const fingerprint = JSON.stringify(input);
@@ -280,16 +338,23 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
       );
       state.setSaving(false);
       state.clear();
-      onSold(attempt.saleId);
+      // The receipt of this sale prints the patient's name just typed (pharmacy), whoever sold it.
+      onSold(attempt.saleId, rx?.patient?.name?.trim() || undefined);
     } catch (error) {
       // Stock not entered yet that only a manager may sell: offer the switch, not an error.
-      if (MANAGER_CODES.has(refusalCode(error)))
-        setPending({ kind: "manager" });
+      const code = refusalCode(error);
+      if (MANAGER_CODES.has(code)) setPending({ kind: "manager" });
+      // Above the cashier's cap (the device's or the server's word): the manager's PIN.
+      else if (code === "DISCOUNT_CAP")
+        setPending({ kind: "cap", given: 0, limit: 0 });
+      // The prescription is missing, reused or the licence is not there: the sheet says why.
+      else if (RX_CODES.has(code))
+        setPending({ kind: "rx", need: lastNeed.current, problem: code });
       else toast.error(refusal(error));
     } finally {
       state.setSaving(false);
     }
-  }, [run, onSold, rounding, tax, refusal, checkBatches]);
+  }, [run, onSold, rounding, tax, refusal, checkBatches, t]);
 
   /** The cashier answered: higher prices accepted (the sale then goes on), or the question closed. */
   const answer = useCallback(
@@ -304,8 +369,22 @@ export function useCompleteSale(onSold: (saleId: string) => void) {
     [pending, complete],
   );
 
+  /**
+   * The cashier confirmed the Rx sheet (pharmacy): `key` says what was confirmed (see
+   * complete-check rxConfirmKey), and the sale goes on.
+   */
+  const confirmRx = useCallback(
+    (key: string) => {
+      useCart.getState().setRxConfirmed(key);
+      setPending(null);
+      void complete();
+    },
+    [complete],
+  );
+
   return {
     complete,
+    confirmRx,
     canComplete,
     saving: saving || checking,
     needsCustomer,

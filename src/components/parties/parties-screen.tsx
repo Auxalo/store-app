@@ -45,7 +45,9 @@ import {
 } from "@/data/hooks";
 import { useDataMode } from "@/data/mode-store";
 import type { Party, PartyKind } from "@/db/local/queries/customers";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useFormat } from "@/i18n/use-format";
+import { mayEditCustomerDiscount } from "@/lib/discount-cap";
 import { newId } from "@/lib/ids";
 import { parseMoney } from "@/lib/money";
 import { isValidPhone, normalizePhone } from "@/lib/phone";
@@ -60,6 +62,20 @@ const phone = text(30)
 const openingBalance = text(30)
   .refine((v) => v === "" || parseMoney(v) !== null, { error: "invalidNumber" })
   .optional();
+/** A pharmacy customer's own discount, as a percentage ("12" = 12%, at most 100). */
+const discount = text(10)
+  .refine(
+    (v) => {
+      if (v === "") return true;
+      const bp = parseMoney(v);
+      return bp !== null && bp >= 0 && bp <= 10_000;
+    },
+    { error: "invalidNumber" },
+  )
+  .optional();
+/** The discount box's text as basis points ("" = none). */
+const discountBpOf = (value: string | undefined) =>
+  value ? (parseMoney(value) ?? 0) : 0;
 const schemas = {
   customer: z.object({
     name: text(120).min(1, { error: "required" }),
@@ -67,6 +83,7 @@ const schemas = {
     address: text(200),
     notes: text(500),
     openingBalance,
+    discount,
   }),
   supplier: z.object({
     name: text(120).min(1, { error: "required" }),
@@ -125,6 +142,10 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
   );
   const rows = parties ?? [];
   const filtered = q !== "" || balance !== "all";
+  // A pharmacy customer's own discount: set by an owner or manager only.
+  const pharmacy = useBusinessType() === "pharmacy";
+  const discounts =
+    kind === "customer" && pharmacy && mayEditCustomerDiscount(role);
 
   if (!allowed)
     return (
@@ -136,9 +157,13 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
   async function save(values: FormValues) {
     try {
       if (editing === "new" || editing === null) {
-        const { openingBalance: opening, ...fields } = values;
+        const { openingBalance: opening, discount: share, ...fields } = values;
         const id = newId();
-        await run(`${kind}.create` as never, { id, ...fields } as never);
+        const bp = discounts ? discountBpOf(share) : 0;
+        await run(
+          `${kind}.create` as never,
+          { id, ...fields, ...(bp > 0 ? { discountBp: bp } : {}) } as never,
+        );
         const amount = opening ? (parseMoney(opening) ?? 0) : 0;
         if (amount !== 0)
           await run("party.openingBalance", {
@@ -150,11 +175,21 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
           });
       } else {
         const current = editing as unknown as Record<string, string>;
-        const changes = Object.fromEntries(
+        const changes: Record<string, string | number> = Object.fromEntries(
           Object.keys(values)
-            .filter((k) => k !== "openingBalance" && values[k] !== current[k])
+            .filter(
+              (k) =>
+                k !== "openingBalance" &&
+                k !== "discount" &&
+                values[k] !== current[k],
+            )
             .map((k) => [k, values[k]]),
         );
+        if (discounts) {
+          const bp = discountBpOf(values.discount);
+          const was = (editing as { discountBp?: number }).discountBp ?? 0;
+          if (bp !== was) changes.discountBp = bp;
+        }
         if (Object.keys(changes).length > 0)
           await run(
             `${kind}.update` as never,
@@ -312,6 +347,7 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
           <PartyForm
             key={editing === "new" ? "new" : editing.id}
             kind={kind}
+            discounts={discounts}
             party={editing === "new" ? undefined : editing}
             onSubmit={save}
             onCancel={() => setEditing(null)}
@@ -361,11 +397,14 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
 
 function PartyForm({
   kind,
+  discounts = false,
   party,
   onSubmit,
   onCancel,
 }: {
   kind: PartyKind;
+  /** Ask for the customer's own discount (a pharmacy; an owner or manager). */
+  discounts?: boolean;
   party?: Party;
   onSubmit: (v: FormValues) => Promise<void>;
   onCancel: () => void;
@@ -384,7 +423,18 @@ function PartyForm({
     formState: { errors, isSubmitting },
   } = useForm<FormValues>({
     resolver: zodResolver(schemas[kind]) as never,
-    defaultValues: Object.fromEntries(fields.map((k) => [k, current[k] ?? ""])),
+    defaultValues: {
+      ...Object.fromEntries(fields.map((k) => [k, current[k] ?? ""])),
+      ...(discounts
+        ? {
+            discount: (party as { discountBp?: number } | undefined)?.discountBp
+              ? String(
+                  ((party as { discountBp?: number }).discountBp ?? 0) / 100,
+                )
+              : "",
+          }
+        : {}),
+    },
   });
 
   return (
@@ -411,6 +461,22 @@ function PartyForm({
             <ValidationError error={errors[name] as never} />
           </Field>
         ))}
+        {discounts ? (
+          <Field data-invalid={!!errors.discount}>
+            <FieldLabel htmlFor="p-discount">
+              {t("customers.discount")}
+            </FieldLabel>
+            <Input
+              id="p-discount"
+              inputMode="decimal"
+              aria-invalid={!!errors.discount}
+              data-testid="customer-discount-input"
+              {...register("discount")}
+            />
+            <ValidationError error={errors.discount as never} />
+            <FieldDescription>{t("customers.discountHint")}</FieldDescription>
+          </Field>
+        ) : null}
         {asksOpening ? (
           <Field data-invalid={!!errors.openingBalance}>
             <FieldLabel htmlFor="p-openingBalance">

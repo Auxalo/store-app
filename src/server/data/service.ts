@@ -2,6 +2,7 @@ import type { Db, Document } from "mongodb";
 import type { ListParams, Resource } from "@/data/spec";
 import { pharmacyProductId } from "@/lib/catalog";
 import { DEFAULT_TIME_ZONE } from "@/lib/constants";
+import { rxRecordId, stripRxPatient } from "@/lib/rx";
 import { queryTokens } from "@/lib/search-fields";
 import type { WireChange, WireDoc } from "@/schemas/sync";
 import { caches } from "../cache";
@@ -34,12 +35,18 @@ export const COLLECTION: Record<Resource, string> = {
   stockMovements: "stockMovements",
   batches: "batches",
   pharmacyProducts: "pharmacyProducts",
+  rxRecords: "rxRecords",
 };
 
 export interface Viewer {
   storeId: string;
   /** May this person see what the shop paid for things (purchase prices, costs of sold goods)? */
   canSeeCost: boolean;
+  /**
+   * May this person see patients on prescriptions (RX_PATIENT_PERMISSION)? Absent: no (the
+   * prescriptions go out without their patient).
+   */
+  canSeePatients?: boolean;
   timeZone?: string;
 }
 
@@ -66,6 +73,8 @@ export function shape(
 ): WireDoc {
   const wire = toWire(doc as StoredDoc) as unknown as Record<string, unknown>;
   if (!viewer.canSeeCost) hideCost(resource, wire);
+  if (resource === "rxRecords" && !viewer.canSeePatients)
+    return stripRxPatient(wire) as unknown as WireDoc;
   if (!withLines && (resource === "sales" || resource === "purchases"))
     delete wire.items;
   return wire as unknown as WireDoc;
@@ -454,6 +463,15 @@ export async function getRecord(
     });
     if (ph) extra.pharmacyProducts = [shape("pharmacyProducts", ph, viewer)];
   }
+  // A sale with its prescription (the receipt prints the patient's name, for someone who may see
+  // it), as on the device. Only a sale that captured one reads it: nothing for any other sale.
+  if (resource === "sales" && doc.hasRx === true) {
+    const rx = await db.collection("rxRecords").findOne({
+      _id: rxRecordId(id) as never,
+      storeId: viewer.storeId,
+    });
+    if (rx) extra.rxRecords = [shape("rxRecords", rx, viewer)];
+  }
   return { record: shape(resource, doc, viewer, true), extra };
 }
 
@@ -464,10 +482,17 @@ export async function getRecord(
  */
 export function hideCostInChanges(
   changes: WireChange[],
-  viewer: Pick<Viewer, "canSeeCost">,
+  viewer: Pick<Viewer, "canSeeCost" | "canSeePatients">,
 ): WireChange[] {
-  if (viewer.canSeeCost) return changes;
+  // Prescriptions lose their patient for someone who may not see patients (as `shape()` does).
+  const hidePatients =
+    !viewer.canSeePatients &&
+    changes.some((change) => change.collection === "rxRecords");
+  if (viewer.canSeeCost && !hidePatients) return changes;
   return changes.map((change) => {
+    if (change.collection === "rxRecords" && hidePatients)
+      return { ...change, doc: stripRxPatient(change.doc as never) as never };
+    if (viewer.canSeeCost) return change;
     const doc = { ...(change.doc as unknown as Record<string, unknown>) };
     hideCost(change.collection, doc);
     return { ...change, doc: doc as never };

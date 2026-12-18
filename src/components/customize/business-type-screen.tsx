@@ -8,24 +8,28 @@ import { useState } from "react";
 import { toast } from "sonner";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
-import { MoneyField } from "@/components/pos/money-field";
 import { useRefusalText } from "@/components/shared/refusal-text";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
-import { useBusinessType, usePharmacyPolicy } from "@/hooks/use-business-type";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useSetting } from "@/hooks/use-setting";
 import { useSavedCurrency } from "@/hooks/use-shop-currency";
 import { useTaxConfig } from "@/hooks/use-tax";
 import {
   BUSINESS_TYPE_SETTING_KEY,
   type BusinessType,
-  PHARMACY_POLICY_SETTING_KEY,
   pharmacySwitchProblem,
 } from "@/lib/business-type";
 import { cn } from "@/lib/utils";
 
 // The retail → pharmacy steps (link products to the catalog, opening stock): pharmacy code,
 // loaded only when a shop becomes (or is) a pharmacy.
+const PharmacyPolicyForm = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/policy-screen").then(
+      (m) => m.PharmacyPolicyForm,
+    ),
+  { ssr: false },
+);
 const PharmacyWizard = dynamic(
   () =>
     import("@/features/pharmacy/ui/pharmacy-wizard").then(
@@ -184,101 +188,16 @@ export function BusinessTypeScreen() {
   );
 }
 
-/** The discount every medicine gets unless the product says "no discount" (a pharmacy only). */
+/**
+ * The pharmacy's rules (default discount, cashier cap, prescriptions, receipt): pharmacy code, the
+ * same form as the /pharmacy/policy page, loaded only for a pharmacy.
+ */
 function PharmacyPolicyCard({ mayChange }: { mayChange: boolean }) {
   const t = useTranslations("customize.businessType");
-  const policy = usePharmacyPolicy();
-  const setting = useSetting<Record<string, number | boolean> | null>(
-    PHARMACY_POLICY_SETTING_KEY,
-    null,
-  );
-  const refusal = useRefusalText();
-  // Basis points (500 = 5%); null while it has not been changed here.
-  const [draft, setDraft] = useState<number | null>(null);
-  const [saving, setSaving] = useState(false);
-  const shown = draft ?? policy.defaultDiscountBp;
-  const tooBig = shown > 10_000;
-
-  async function save() {
-    if (draft === null || tooBig) return;
-    setSaving(true);
-    try {
-      await setting.set({ ...policy, defaultDiscountBp: draft });
-      setDraft(null);
-      toast.success(t("saved"));
-    } catch (error) {
-      toast.error(refusal(error));
-    } finally {
-      setSaving(false);
-    }
-  }
-
-  async function setShowBatch(on: boolean) {
-    setSaving(true);
-    try {
-      await setting.set({ ...policy, receiptShowBatch: on });
-      toast.success(t("saved"));
-    } catch (error) {
-      toast.error(refusal(error));
-    } finally {
-      setSaving(false);
-    }
-  }
-
   return (
-    <section
-      className="flex flex-col gap-2 rounded-xl border bg-card p-4"
-      data-testid="pharmacy-policy"
-    >
+    <section className="flex flex-col gap-2">
       <h3 className="font-medium">{t("policyTitle")}</h3>
-      <label
-        htmlFor="default-discount"
-        className="text-sm text-muted-foreground"
-      >
-        {t("defaultDiscount")}
-      </label>
-      <div className="flex items-center gap-2">
-        {/* Basis points are hundredths of a percent, so the box reads "5" as 500 = 5%. */}
-        <MoneyField
-          id="default-discount"
-          value={shown}
-          onValue={(v) => setDraft(v ?? 0)}
-          disabled={!mayChange || saving}
-          aria-invalid={tooBig}
-          className="w-24"
-          data-testid="default-discount"
-        />
-        <span>%</span>
-        <Button
-          type="button"
-          size="sm"
-          disabled={!mayChange || saving || draft === null || tooBig}
-          onClick={() => void save()}
-        >
-          {t("save")}
-        </Button>
-      </div>
-      <p className="text-xs text-muted-foreground">
-        {t("defaultDiscountHint")}
-      </p>
-      <label
-        htmlFor="receipt-show-batch"
-        className="mt-2 flex items-center gap-3 text-sm"
-      >
-        <Switch
-          id="receipt-show-batch"
-          checked={policy.receiptShowBatch}
-          onCheckedChange={(on) => void setShowBatch(on)}
-          disabled={!mayChange || saving}
-          data-testid="receipt-show-batch"
-        />
-        <span className="min-w-0 flex-1">
-          <span className="block">{t("receiptShowBatch")}</span>
-          <span className="block text-xs text-muted-foreground">
-            {t("receiptShowBatchHint")}
-          </span>
-        </span>
-      </label>
+      <PharmacyPolicyForm mayChange={mayChange} />
       <Link
         href="/pharmacy/profile"
         className="mt-1 text-sm font-medium text-primary underline-offset-4 hover:underline"

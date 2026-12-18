@@ -122,32 +122,159 @@ export function effectiveCashRounding(shop: {
 /** The pharmacy's own rules. A synced shop setting; every key is optional. */
 export const PHARMACY_POLICY_SETTING_KEY = "pharmacy.policy";
 
+/**
+ * What the counter does for a controlled class (plan §8.5):
+ *   - record: no prompt; the sale is in the registers (an optional patient / doctor field);
+ *   - ask: a sheet at Complete that can be answered "প্রেসক্রিপশন নেই" with a reason (2 taps);
+ *   - require: the prescription's details must be given (patient, doctor, reg. no.).
+ */
+export const RX_LEVELS = ["record", "ask", "require"] as const;
+export type RxLevel = (typeof RX_LEVELS)[number];
+export const rxLevelRank = (level: RxLevel) => RX_LEVELS.indexOf(level);
+
+/** The prescription classes a shop sets a level for (plain `rx`, otc and unknown never prompt). */
+export const RX_POLICY_KINDS = [
+  "antibiotic",
+  "psychotropic",
+  "narcotic",
+] as const;
+export type RxPolicyKind = (typeof RX_POLICY_KINDS)[number];
+
 export interface PharmacyPolicy {
   /** Discount every line gets unless the product says otherwise, in basis points (500 = 5%). */
   defaultDiscountBp: number;
   /** Print the batch on the receipt (from Phase 1B). */
   receiptShowBatch: boolean;
+  /**
+   * The most a cashier may give off a bill on their own, in basis points of what the lines are
+   * listed at (src/lib/discount-cap.ts capCheck). Above it needs a manager's PIN.
+   */
+  cashierMaxDiscountBp: number;
+  /** The most any line of a company's medicines may get off, by catalog company id (bp). */
+  companyMaxDiscountBp: Record<string, number>;
+  /** What the counter asks for each controlled class. A narcotic is never below `require`. */
+  rx: Record<RxPolicyKind, RxLevel>;
+  /** Print a signature line on bills with an antibiotic (plan §18 Q6). */
+  receiptSignatureLine: boolean;
 }
+
+export const DEFAULT_RX_LEVELS: Readonly<Record<RxPolicyKind, RxLevel>> = {
+  antibiotic: "record",
+  psychotropic: "record",
+  narcotic: "require",
+};
 
 export const DEFAULT_PHARMACY_POLICY: PharmacyPolicy = {
   defaultDiscountBp: 0,
   receiptShowBatch: true,
+  cashierMaxDiscountBp: 1000,
+  companyMaxDiscountBp: {},
+  rx: { ...DEFAULT_RX_LEVELS },
+  receiptSignatureLine: true,
 };
+
+/** Most company caps a policy keeps (the schema refuses more). */
+export const MAX_COMPANY_CAPS = 500;
+
+const isBp = (value: unknown): value is number =>
+  typeof value === "number" &&
+  Number.isInteger(value) &&
+  value >= 0 &&
+  value <= 10_000;
+
+const isRxLevel = (value: unknown): value is RxLevel =>
+  RX_LEVELS.includes(value as RxLevel);
+
+/**
+ * The levels a saved value gives each class, a missing or broken one taking its default. A narcotic
+ * is always `require` (Narcotics Control Act: licence and prescription), whatever is saved.
+ */
+export function rxLevelsOf(value: unknown): Record<RxPolicyKind, RxLevel> {
+  const v =
+    value && typeof value === "object"
+      ? (value as Record<string, unknown>)
+      : {};
+  return {
+    antibiotic: isRxLevel(v.antibiotic)
+      ? v.antibiotic
+      : DEFAULT_RX_LEVELS.antibiotic,
+    psychotropic: isRxLevel(v.psychotropic)
+      ? v.psychotropic
+      : DEFAULT_RX_LEVELS.psychotropic,
+    narcotic: "require",
+  };
+}
 
 /** A saved value as a policy; anything missing or broken takes its default. */
 export function pharmacyPolicyOf(value: unknown): PharmacyPolicy {
   if (!value || typeof value !== "object") return DEFAULT_PHARMACY_POLICY;
-  const v = value as Partial<PharmacyPolicy>;
-  const bp = v.defaultDiscountBp;
+  const v = value as Partial<Record<keyof PharmacyPolicy, unknown>>;
+  const caps: Record<string, number> = {};
+  if (v.companyMaxDiscountBp && typeof v.companyMaxDiscountBp === "object")
+    for (const [companyId, bp] of Object.entries(v.companyMaxDiscountBp))
+      if (companyId && isBp(bp)) caps[companyId] = bp;
   return {
-    defaultDiscountBp:
-      typeof bp === "number" && Number.isInteger(bp) && bp >= 0 && bp <= 10_000
-        ? bp
-        : DEFAULT_PHARMACY_POLICY.defaultDiscountBp,
+    defaultDiscountBp: isBp(v.defaultDiscountBp)
+      ? v.defaultDiscountBp
+      : DEFAULT_PHARMACY_POLICY.defaultDiscountBp,
     receiptShowBatch:
       typeof v.receiptShowBatch === "boolean"
         ? v.receiptShowBatch
         : DEFAULT_PHARMACY_POLICY.receiptShowBatch,
+    cashierMaxDiscountBp: isBp(v.cashierMaxDiscountBp)
+      ? v.cashierMaxDiscountBp
+      : DEFAULT_PHARMACY_POLICY.cashierMaxDiscountBp,
+    companyMaxDiscountBp: caps,
+    rx: rxLevelsOf(v.rx),
+    receiptSignatureLine:
+      typeof v.receiptSignatureLine === "boolean"
+        ? v.receiptSignatureLine
+        : DEFAULT_PHARMACY_POLICY.receiptSignatureLine,
+  };
+}
+
+/**
+ * What the server keeps of the pharmacy's policy and licences on the store doc (and the cached
+ * shopGate), so checking a pushed sale costs no extra read (plan §3.1). Worked out from the two
+ * saved settings whenever either is set (`setting.set`), on the device and the server alike.
+ */
+export interface PharmacyGate {
+  cashierMaxDiscountBp: number;
+  defaultDiscountBp: number;
+  /** The shop has a narcotics (DNC) licence no. on its profile. */
+  dncLicence: boolean;
+  /** The levels per controlled class (a narcotic: always `require`). */
+  rx: Record<RxPolicyKind, RxLevel>;
+}
+
+export function pharmacyGateOf(
+  policyValue: unknown,
+  profileValue: unknown,
+): PharmacyGate {
+  const policy = pharmacyPolicyOf(policyValue);
+  return {
+    cashierMaxDiscountBp: policy.cashierMaxDiscountBp,
+    defaultDiscountBp: policy.defaultDiscountBp,
+    dncLicence: pharmacyProfileOf(profileValue).dncLicenceNo.trim() !== "",
+    rx: policy.rx,
+  };
+}
+
+/** A gate as stored (anything missing or broken: the defaults, no DNC licence). */
+export function pharmacyGateFrom(value: unknown): PharmacyGate {
+  const v =
+    value && typeof value === "object"
+      ? (value as Partial<Record<keyof PharmacyGate, unknown>>)
+      : {};
+  return {
+    cashierMaxDiscountBp: isBp(v.cashierMaxDiscountBp)
+      ? v.cashierMaxDiscountBp
+      : DEFAULT_PHARMACY_POLICY.cashierMaxDiscountBp,
+    defaultDiscountBp: isBp(v.defaultDiscountBp)
+      ? v.defaultDiscountBp
+      : DEFAULT_PHARMACY_POLICY.defaultDiscountBp,
+    dncLicence: v.dncLicence === true,
+    rx: rxLevelsOf(v.rx),
   };
 }
 

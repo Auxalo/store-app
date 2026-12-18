@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { can } from "@/auth/permissions";
+import { RX_PATIENT_PERMISSION } from "@/lib/rx";
 import { requireActor } from "@/server/actor-request";
 import { headOf, hideCostInChanges } from "@/server/data/service";
 import { getSyncDeps } from "@/server/deps";
@@ -36,7 +37,11 @@ export async function POST(request: Request) {
     const deps = await getSyncDeps();
     const result = await runOnlineCommand(deps, actor, body);
     // The records come back to the browser: leave out what this person may not see (costs).
-    const viewer = { canSeeCost: can(actor.role, "purchasePrice.view") };
+    // (costs, and the patients on prescriptions).
+    const viewer = {
+      canSeeCost: can(actor.role, "purchasePrice.view"),
+      canSeePatients: can(actor.role, RX_PATIENT_PERMISSION),
+    };
     const docs = result.docs
       ? hideCostInChanges(result.docs, viewer)
       : undefined;

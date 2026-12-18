@@ -3,6 +3,7 @@ import { z } from "zod";
 import { getSyncDeps } from "@/server/deps";
 import { requireDevice } from "@/server/device-request";
 import { errorResponse, HttpError } from "@/server/http";
+import { deviceCanSeePatients } from "@/server/patient-access";
 import { billingStamp } from "@/server/shop-status";
 import { handlePull, UpgradeRequiredError } from "@/server/sync/pull";
 
@@ -32,6 +33,9 @@ export async function GET(request: Request) {
         query.cursor,
         query.limit,
         query.v ?? "0.0.0",
+        // Prescriptions keep their patients only for someone who may see them (asked only when
+        // the page has any).
+        { canSeePatients: () => deviceCanSeePatients(db, request, device) },
       ),
       billingStamp(db, device.storeId),
     ]);

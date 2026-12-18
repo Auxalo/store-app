@@ -1,7 +1,9 @@
 import type { Db } from "mongodb";
 import type { BillingDoc, BillingStamp } from "@/billing/state";
+import type { PharmacyGate } from "@/lib/business-type";
 import { stampWithPlan } from "./billing-settings";
 import { caches } from "./cache";
+import { pharmacyGateOfStore } from "./pharmacy-gate";
 
 export type ShopStatus = "active" | "suspended";
 
@@ -9,6 +11,11 @@ export type ShopStatus = "active" | "suspended";
 export interface ShopGate {
   status: ShopStatus;
   billing: BillingDoc | null;
+  /**
+   * The pharmacy's mirrored policy and licences (plan §3.1: written onto the store by `setting.set`),
+   * null for a shop that is not a pharmacy. Read in the same lookup, so it costs nothing more.
+   */
+  pharmacy: PharmacyGate | null;
 }
 
 /**
@@ -18,16 +25,31 @@ export interface ShopGate {
 export async function shopGate(db: Db, storeId: string): Promise<ShopGate> {
   const gate = (await caches.gate.load(storeId, async () => {
     const store = await db
-      .collection<{ _id: string; status?: string; billing?: BillingDoc }>(
-        "stores",
-      )
-      .findOne({ _id: storeId }, { projection: { status: 1, billing: 1 } });
+      .collection<{
+        _id: string;
+        status?: string;
+        billing?: BillingDoc;
+        businessType?: string;
+        pharmacyGate?: unknown;
+      }>("stores")
+      .findOne(
+        { _id: storeId },
+        {
+          projection: {
+            status: 1,
+            billing: 1,
+            businessType: 1,
+            pharmacyGate: 1,
+          },
+        },
+      );
     return {
       status: store?.status === "suspended" ? "suspended" : "active",
       billing: store?.billing ?? null,
+      pharmacy: store ? pharmacyGateOfStore(store) : null,
     } satisfies ShopGate;
   })) as ShopGate | undefined;
-  return gate ?? { status: "active", billing: null };
+  return gate ?? { status: "active", billing: null, pharmacy: null };
 }
 
 /**

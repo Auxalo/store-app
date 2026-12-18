@@ -94,6 +94,11 @@ async function fill(shop: string, owner: string, tag: string) {
       customerName: "",
       tendered: 4000,
       paymentMethod: "cash",
+      // A prescription captured with it (pharmacy records travel in the backup too).
+      rx: {
+        patient: { name: `${tag} রোগী` },
+        doctor: { name: `${tag} Doctor`, regNo: "A-1" },
+      },
     }),
   );
   // A medicine kept in batches (the shop's batches travel in the backup too).
@@ -278,6 +283,7 @@ describe("backing up and restoring one shop", () => {
     // The grocery item and the medicine, with its batch.
     expect(result.counts.products).toBe(2);
     expect(result.counts.batches).toBe(1);
+    expect(result.counts.rxRecords).toBe(1);
     expect(
       await mongo.db
         .collection("stores")

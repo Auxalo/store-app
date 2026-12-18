@@ -7,6 +7,8 @@ import {
   ClipboardCheck,
   ClipboardList,
   Flag,
+  ShieldAlert,
+  UserCog,
 } from "lucide-react";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
@@ -15,8 +17,13 @@ import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useBatchReports, useShopToday } from "@/hooks/use-batches";
+import { usePharmacyProfile } from "@/hooks/use-pharmacy";
 import { useFormat } from "@/i18n/use-format";
 import { addDays } from "@/lib/expiry";
+import {
+  licenceReminders,
+  pharmacistChangeNotices,
+} from "@/lib/licence-reminders";
 import { cn } from "@/lib/utils";
 import {
   EXPIRY_CHECK_EVERY_DAYS,
@@ -48,9 +55,12 @@ export function PharmacyDashboardCards() {
   const owner = can(role, "settings.manage");
   if (!reports)
     return (
-      <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
-        <Skeleton className="h-20" />
-        <Skeleton className="h-20" />
+      <div className="flex flex-col gap-2">
+        <LicenceReminders today={today} />
+        <div className="grid grid-cols-2 gap-2 lg:grid-cols-3">
+          <Skeleton className="h-20" />
+          <Skeleton className="h-20" />
+        </div>
       </div>
     );
 
@@ -124,34 +134,104 @@ export function PharmacyDashboardCards() {
   });
 
   return (
-    <div
-      className="grid grid-cols-2 gap-2 lg:grid-cols-3"
-      data-testid="pharmacy-cards"
-    >
-      {cards.map((card) => (
-        <Link
-          key={card.key}
-          href={card.href}
-          className={cn(
-            "flex flex-col gap-1 rounded-xl border border-l-4 bg-card p-3 transition-colors hover:bg-muted/40",
-            card.tone === "bad"
-              ? "border-l-rose-500"
-              : card.tone === "warn"
-                ? "border-l-amber-500"
-                : "border-l-emerald-500",
-          )}
-          data-testid={`pharmacy-card-${card.key}`}
-        >
-          <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-            <card.icon className="size-3.5" aria-hidden />
-            {card.title}
-          </span>
-          <span className="text-xl font-bold tabular-nums">{card.value}</span>
-          {card.sub ? (
-            <span className="text-xs text-muted-foreground">{card.sub}</span>
-          ) : null}
-        </Link>
-      ))}
+    <div className="flex flex-col gap-2">
+      <LicenceReminders today={today} />
+      <div
+        className="grid grid-cols-2 gap-2 lg:grid-cols-3"
+        data-testid="pharmacy-cards"
+      >
+        {cards.map((card) => (
+          <Link
+            key={card.key}
+            href={card.href}
+            className={cn(
+              "flex flex-col gap-1 rounded-xl border border-l-4 bg-card p-3 transition-colors hover:bg-muted/40",
+              card.tone === "bad"
+                ? "border-l-rose-500"
+                : card.tone === "warn"
+                  ? "border-l-amber-500"
+                  : "border-l-emerald-500",
+            )}
+            data-testid={`pharmacy-card-${card.key}`}
+          >
+            <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
+              <card.icon className="size-3.5" aria-hidden />
+              {card.title}
+            </span>
+            <span className="text-xl font-bold tabular-nums">{card.value}</span>
+            {card.sub ? (
+              <span className="text-xs text-muted-foreground">{card.sub}</span>
+            ) : null}
+          </Link>
+        ))}
+      </div>
     </div>
+  );
+}
+
+/**
+ * The licence countdown (drug licence, DNC) at 90 / 60 / 30 / 7 days and after expiry, and a
+ * change of pharmacist to report to DGDA within 7 days (plan §11). From the shop's licences and
+ * pharmacists (a synced setting), so it works offline too.
+ */
+function LicenceReminders({ today }: { today: string }) {
+  const t = useTranslations("pharmacy.reminders");
+  const f = useFormat();
+  const profile = usePharmacyProfile();
+  const licences = licenceReminders(profile, today);
+  const changes = pharmacistChangeNotices(profile, today);
+  if (licences.length === 0 && changes.length === 0) return null;
+  const day = (ymd: string) => f.date(`${ymd}T12:00:00Z`);
+  return (
+    <ul className="flex flex-col gap-2" data-testid="pharmacy-reminders">
+      {licences.map((r) => (
+        <li key={r.licence}>
+          <Link
+            href="/pharmacy/profile"
+            className={cn(
+              "flex items-start gap-2 rounded-xl border p-3 text-sm transition-colors hover:bg-muted/40",
+              r.stage === "expired" || r.stage === 7
+                ? "border-rose-500/50 bg-rose-500/10"
+                : "border-amber-500/50 bg-amber-500/10",
+            )}
+            data-testid={`licence-reminder-${r.licence}`}
+          >
+            <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <span>
+              {r.stage === "expired"
+                ? t("expired", {
+                    licence: t(`licence.${r.licence}`),
+                    date: day(r.expiry),
+                  })
+                : t("expiresIn", {
+                    licence: t(`licence.${r.licence}`),
+                    days: f.integer(r.daysLeft),
+                    date: day(r.expiry),
+                  })}
+            </span>
+          </Link>
+        </li>
+      ))}
+      {changes.map((c) => (
+        <li key={`${c.name}:${c.change}:${c.date}`}>
+          <Link
+            href="/pharmacy/profile"
+            className="flex items-start gap-2 rounded-xl border border-amber-500/50 bg-amber-500/10 p-3 text-sm transition-colors hover:bg-muted/40"
+            data-testid="pharmacist-change"
+          >
+            <UserCog className="mt-0.5 size-4 shrink-0" aria-hidden />
+            <span>
+              {t(c.change === "joined" ? "joined" : "left", {
+                name: c.name,
+                date: day(c.date),
+              })}{" "}
+              <span className="font-medium">
+                {t("tellDgda", { date: day(c.reportBy) })}
+              </span>
+            </span>
+          </Link>
+        </li>
+      ))}
+    </ul>
   );
 }

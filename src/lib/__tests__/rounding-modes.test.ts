@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   cashRoundingSettingOf,
+  DEFAULT_PHARMACY_POLICY,
   defaultDiscountBp,
   effectiveCashRounding,
   pharmacyPolicyOf,
@@ -160,12 +161,17 @@ describe("pharmacy rules", () => {
 
   it("the default discount is capped by the product", () => {
     const policy = pharmacyPolicyOf({ defaultDiscountBp: 500 });
-    expect(policy).toEqual({ defaultDiscountBp: 500, receiptShowBatch: true });
+    expect(policy).toEqual({
+      ...DEFAULT_PHARMACY_POLICY,
+      defaultDiscountBp: 500,
+      receiptShowBatch: true,
+    });
     expect(defaultDiscountBp(policy, {})).toBe(500);
     expect(defaultDiscountBp(policy, { maxDiscountBp: null })).toBe(500);
     expect(defaultDiscountBp(policy, { maxDiscountBp: 0 })).toBe(0);
     expect(defaultDiscountBp(policy, { maxDiscountBp: 300 })).toBe(300);
-    expect(pharmacyPolicyOf("junk")).toEqual({
+    expect(pharmacyPolicyOf("junk")).toEqual(DEFAULT_PHARMACY_POLICY);
+    expect(DEFAULT_PHARMACY_POLICY).toMatchObject({
       defaultDiscountBp: 0,
       receiptShowBatch: true,
     });

@@ -6,6 +6,7 @@ import {
   RESOURCES,
   type Resource,
 } from "@/data/spec";
+import { RX_PATIENT_PERMISSION } from "@/lib/rx";
 import type { RequestActor } from "../actor-request";
 import { getSyncDeps } from "../deps";
 import { HttpError } from "../http";
@@ -51,6 +52,7 @@ export async function viewerFor(actor: RequestActor): Promise<Viewer> {
   return {
     storeId: actor.storeId,
     canSeeCost: can(actor.role, "purchasePrice.view"),
+    canSeePatients: can(actor.role, RX_PATIENT_PERMISSION),
     timeZone: await storeTimeZone(db, actor.storeId),
   };
 }

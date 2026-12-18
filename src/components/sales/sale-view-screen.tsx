@@ -1,6 +1,7 @@
 "use client";
 
 import { Ban, Undo2 } from "lucide-react";
+import dynamic from "next/dynamic";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -19,9 +20,20 @@ import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useRecord } from "@/data/hooks";
 import type { ReturnDoc, Sale, SaleItem } from "@/db/local/types";
+import { useBusinessType } from "@/hooks/use-business-type";
+import { rxPatientName } from "@/hooks/use-pharmacy";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { isFullyReturned, returnSplit } from "@/lib/refund";
+
+// "আগের মতো দিন" (a pharmacy): a new cart from this sale at today's prices.
+const RepeatSaleButton = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/repeat-bill").then(
+      (m) => m.RepeatSaleButton,
+    ),
+  { ssr: false },
+);
 
 interface ReturnRecord {
   id: string;
@@ -48,6 +60,7 @@ export function SaleViewScreen() {
   const id = useSearchParams().get("id") ?? "";
   const [voiding, setVoiding] = useState(false);
   const [returning, setReturning] = useState(false);
+  const pharmacy = useBusinessType() === "pharmacy";
 
   const loaded = useRecord("sales", id);
   if (loaded.status === "loading")
@@ -61,6 +74,8 @@ export function SaleViewScreen() {
       </p>
     );
   const sale = loaded.record as Sale;
+  // The patient's name its prescription captured (pharmacy; hidden from who may not see patients).
+  const patientName = rxPatientName(loaded.extra, role);
   const items = ((loaded.record as unknown as { items?: SaleItem[] }).items ??
     []) as SaleItem[];
 
@@ -89,12 +104,19 @@ export function SaleViewScreen() {
     <div className="mx-auto flex w-full max-w-md flex-col gap-3">
       <BackLink href="/sales" label={t("nav.sales")} />
       <div className="flex flex-wrap gap-2">
-        <PrintButton sale={sale} items={items} storeName={storeName ?? ""} />
+        <PrintButton
+          sale={sale}
+          items={items}
+          storeName={storeName ?? ""}
+          patientName={patientName}
+        />
         <ShareReceiptButton
           sale={sale}
           items={items}
           storeName={storeName ?? ""}
+          patientName={patientName}
         />
+        {pharmacy ? <RepeatSaleButton sale={sale} items={items} /> : null}
         {fullyReturned ? (
           <Badge variant="secondary" data-testid="fully-returned">
             {t("sales.fullyReturned")}
@@ -200,7 +222,12 @@ export function SaleViewScreen() {
         className="rounded-xl border bg-muted/30 p-2"
         data-testid="receipt-preview"
       >
-        <Receipt sale={sale} items={items} storeName={storeName ?? ""} />
+        <Receipt
+          sale={sale}
+          items={items}
+          storeName={storeName ?? ""}
+          patientName={patientName}
+        />
       </div>
 
       <ReturnList

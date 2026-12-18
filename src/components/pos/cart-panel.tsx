@@ -48,6 +48,29 @@ const LineCatalogRule = dynamic(
     ),
   { ssr: false },
 );
+// A pharmacy's cart parts: the inline "রোগী / ডাক্তার" field, what a line says (its note, the
+// course, selling at a loss, alternatives) and the bill's "% ছাড়" button.
+const CartRxField = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
+      (m) => m.CartRxField,
+    ),
+  { ssr: false },
+);
+const LineExtras = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
+      (m) => m.LineExtras,
+    ),
+  { ssr: false },
+);
+const BillPercentButton = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
+      (m) => m.BillPercentButton,
+    ),
+  { ssr: false },
+);
 
 /** Rounds the total up to the next note a customer would hand over (the currency's usual notes). */
 function suggestions(total: number, notes: readonly number[]): number[] {
@@ -315,6 +338,16 @@ export function CartPanel({
                 {pharmacy || line.discountBp !== undefined ? (
                   <LineDiscount line={line} disabled={saving} />
                 ) : null}
+                {pharmacy ? (
+                  <LineExtras
+                    line={line}
+                    short={
+                      line.stock !== undefined &&
+                      inCart(line.productId) > Math.max(line.stock, 0)
+                    }
+                    disabled={saving}
+                  />
+                ) : null}
                 {line.stock !== undefined &&
                 inCart(line.productId) > Math.max(line.stock, 0) ? (
                   <p
@@ -334,6 +367,7 @@ export function CartPanel({
       </div>
 
       <div className="flex flex-col gap-2 border-t pt-3">
+        {pharmacy && itemCount > 0 ? <CartRxField disabled={saving} /> : null}
         <Button
           variant="outline"
           className="justify-start"
@@ -366,8 +400,11 @@ export function CartPanel({
 
         <div className="grid grid-cols-2 gap-2">
           <div className="flex flex-col gap-1 text-xs text-muted-foreground">
-            <span>
-              {t("pos.discount")} ({f.symbol})
+            <span className="flex items-center justify-between gap-1">
+              <span>
+                {t("pos.discount")} ({f.symbol})
+              </span>
+              {pharmacy ? <BillPercentButton disabled={saving} /> : null}
             </span>
             <MoneyField
               aria-label={t("pos.discount")}

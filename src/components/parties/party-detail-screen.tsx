@@ -1,6 +1,7 @@
 "use client";
 
 import { ArrowLeft, Ban, HandCoins, Phone, Printer } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
@@ -29,6 +30,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useCommand, useRecord } from "@/data/hooks";
 import type { Party, PartyKind } from "@/db/local/queries/customers";
 import type { LedgerEntry } from "@/db/local/types";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { useFormat } from "@/i18n/use-format";
 import { newId } from "@/lib/ids";
@@ -48,6 +50,15 @@ const LINKS: Record<string, string> = {
 const RETURN_TYPES = ["sale_return", "purchase_return"];
 
 /** One customer or supplier: what they owe (or are owed), their full statement, and payments. */
+// "আগের মতো দিন" (a pharmacy): the customer's last bill again, at today's prices.
+const RepeatLastBillButton = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/repeat-bill").then(
+      (m) => m.RepeatLastBillButton,
+    ),
+  { ssr: false },
+);
+
 export function PartyDetailScreen({ kind }: { kind: PartyKind }) {
   const t = useTranslations();
   const f = useFormat();
@@ -60,6 +71,7 @@ export function PartyDetailScreen({ kind }: { kind: PartyKind }) {
   } | null>(null);
   const [cancellingReturn, setCancellingReturn] = useState<string | null>(null);
   const [slip, setSlip] = useState<PaymentSlipRequest | null>(null);
+  const pharmacy = useBusinessType() === "pharmacy";
 
   const loaded = useRecord(kind === "customer" ? "customers" : "suppliers", id);
   const party = loaded.record as Party | undefined;
@@ -86,6 +98,8 @@ export function PartyDetailScreen({ kind }: { kind: PartyKind }) {
   }
 
   const balance = party.balance;
+  // A pharmacy customer's own discount (set by an owner or manager).
+  const ownDiscountBp = (party as { discountBp?: number }).discountBp ?? 0;
   const status =
     balance === 0
       ? t("party.settled")
@@ -171,6 +185,19 @@ export function PartyDetailScreen({ kind }: { kind: PartyKind }) {
             <HandCoins aria-hidden />
             {kind === "customer" ? t("party.collect") : t("party.pay")}
           </Button>
+          {kind === "customer" && pharmacy ? (
+            <RepeatLastBillButton customerId={party.id} />
+          ) : null}
+          {kind === "customer" && pharmacy && ownDiscountBp > 0 ? (
+            <p
+              className="text-sm text-muted-foreground"
+              data-testid="customer-discount"
+            >
+              {t("customers.ownDiscount", {
+                value: f.number(ownDiscountBp / 100),
+              })}
+            </p>
+          ) : null}
           {kind === "customer" && lastPayment ? (
             <Button
               variant="outline"

@@ -1,0 +1,197 @@
+import { execFileSync } from "node:child_process";
+import { expect, type Page } from "@playwright/test";
+
+/**
+ * Shared steps for the Phase 2 pharmacy specs (pharmacy-rx, pharmacy-discounts). The earlier
+ * pharmacy specs keep their own copies; these are the same steps.
+ */
+
+const dbPort = Number(process.env.DEV_DB_PORT ?? 27018);
+
+/** Builds the fixture catalog into the tests' own database (the one playwright.config.ts uses). */
+export function loadFixtureCatalog() {
+  execFileSync(
+    process.execPath,
+    ["scripts/catalog-build.mjs", "--from", "scripts/catalog/fixtures"],
+    {
+      stdio: "pipe",
+      timeout: 180_000,
+      env: {
+        ...process.env,
+        MONGODB_URI:
+          process.env.E2E_MONGODB_URI ??
+          `mongodb://127.0.0.1:${dbPort}/?replicaSet=rs0`,
+        MONGODB_DB: process.env.E2E_MONGODB_DB ?? "store_app_e2e",
+      },
+    },
+  );
+}
+
+/** ASCII digits → Bangla digits (the app shows Bangla digits in Bangla). */
+export const bn = (text: string) =>
+  text.replace(/\d/g, (d) => "০১২৩৪৫৬৭৮৯"[Number(d)]);
+
+/** The owner makes this shop a pharmacy (Customize → shop type). */
+export async function becomePharmacy(page: Page) {
+  await page.goto("/customize/business-type");
+  const choice = page.getByTestId("business-type-pharmacy");
+  await expect(choice).toBeEnabled();
+  await choice.click();
+  await expect(choice).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByTestId("pharmacy-policy")).toBeVisible();
+}
+
+/** Waits until this device has the server's catalog. */
+export async function catalogDownloaded(page: Page) {
+  const res = await page.request.get("/api/catalog/manifest");
+  expect(res.ok()).toBe(true);
+  const { version } = (await res.json()) as { version: number };
+  await page.goto("/pharmacy/catalog");
+  const status = page.getByTestId("catalog-status");
+  await expect(status).toHaveAttribute("data-status", "ready", {
+    timeout: 60_000,
+  });
+  await expect(status).toContainText(bn(String(version)));
+}
+
+export type RxClassLabel =
+  | "ওটিসি"
+  | "প্রেসক্রিপশন"
+  | "অ্যান্টিবায়োটিক"
+  | "সাইকোট্রপিক"
+  | "নারকোটিক";
+
+/**
+ * A custom medicine counted in tablets with a strip of `strip`, its MRP for one strip and the
+ * purchase price of one tablet. Optionally a stricter class (the store's own override) or "never
+ * discounted". Returns its product id.
+ */
+export async function addMedicine(
+  page: Page,
+  m: {
+    name: string;
+    strip: string;
+    mrp: string;
+    cost: string;
+    rx?: RxClassLabel;
+    noDiscount?: boolean;
+  },
+): Promise<string> {
+  await page.goto("/products/new");
+  await page.getByLabel("পণ্যের নাম").fill(m.name);
+  await expect(page.getByTestId("pack-builder")).toBeVisible();
+  await page.getByTestId("f-stripSize").fill(m.strip);
+  await page.getByTestId("f-mrp").fill(m.mrp);
+  await page.getByTestId("mrp-for").click();
+  await page.getByRole("option", { name: "১ পাতা", exact: true }).click();
+  await page.locator("#f-purchasePrice").fill(m.cost);
+  await expect(page.getByTestId("track-batch")).toHaveAttribute(
+    "aria-checked",
+    "true",
+  );
+  if (m.noDiscount) {
+    await page.getByTestId("no-discount").click();
+    await expect(page.getByTestId("no-discount")).toHaveAttribute(
+      "aria-checked",
+      "true",
+    );
+  }
+  if (m.rx) {
+    await page.getByTestId("medicine-rx").click();
+    await page.getByRole("option", { name: m.rx, exact: true }).click();
+    await expect(page.getByTestId("medicine-rx")).toContainText(m.rx);
+  }
+  await page.getByRole("button", { name: "সংরক্ষণ" }).click();
+  await expect(page).toHaveURL(/\/products$/);
+  await page.getByTestId("product-row").filter({ hasText: m.name }).click();
+  await expect(page).toHaveURL(/\/products\/view\?id=/);
+  return new URL(page.url()).searchParams.get("id") as string;
+}
+
+/** "MM/YY" a year from now (a safe expiry for stock bought in a test). */
+export function expiryNextYear(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(new Date());
+  const year = Number(parts.find((p) => p.type === "year")?.value) + 1;
+  const month = parts.find((p) => p.type === "month")?.value as string;
+  return `${month}/${String(year % 100).padStart(2, "0")}`;
+}
+
+/** Buys stock on the pharmacy purchase grid: one row per medicine (qty in the grid's unit). */
+export async function buyStock(
+  page: Page,
+  rows: Array<{ medicine: string; qty: string; tp: string; batch: string }>,
+) {
+  await page.goto("/purchases/new");
+  await expect(page.getByTestId("pharmacy-grid")).toBeVisible();
+  for (const p of rows) {
+    await page.getByTestId("purchase-search").fill(p.medicine);
+    // The results follow the search: wait for this medicine's (not the last search's).
+    await page
+      .getByTestId("product-results")
+      .getByRole("button")
+      .filter({ hasText: p.medicine })
+      .first()
+      .click();
+    const row = page
+      .getByTestId("purchase-line")
+      .filter({ hasText: p.medicine })
+      .last();
+    await row.getByTestId("grid-qty").fill(p.qty);
+    await row.getByTestId("grid-tp").fill(p.tp);
+    await row.getByTestId("grid-expiry").fill(expiryNextYear());
+    await row.getByTestId("grid-batch").fill(p.batch);
+  }
+  await page.getByTestId("save-purchase").click();
+  await expect(page).toHaveURL(/\/purchases\/view\?id=/);
+}
+
+export async function tapPin(page: Page, pin: string) {
+  for (const digit of pin) await page.getByTestId(`pin-${digit}`).click();
+  await page.getByTestId("pin-submit").click();
+}
+
+export async function switchUser(page: Page) {
+  await page.getByRole("button", { name: "অ্যাকাউন্ট" }).click();
+  await page.getByTestId("switch-user").click();
+  await expect(page.getByTestId("lock-screen")).toBeVisible();
+}
+
+/** Unlocks the counter as `name` with their PIN. */
+export async function unlockAs(page: Page, name: string, pin: string) {
+  await expect(page.getByTestId("lock-screen")).toBeVisible();
+  await page.getByTestId("lock-user").filter({ hasText: name }).click();
+  await tapPin(page, pin);
+  await expect(page.getByTestId("lock-screen")).toHaveCount(0, {
+    timeout: 20_000,
+  });
+}
+
+/**
+ * The owner sets their own PIN on the staff screen they are on (no reload: once anyone at the
+ * counter has a PIN, loading an owner's page asks who is working).
+ */
+export async function setOwnerPin(page: Page, pin: string) {
+  await expect(page).toHaveURL(/\/settings\/staff$/);
+  await page
+    .getByTestId("staff-row")
+    .filter({ hasText: "মালিক" })
+    .getByTestId("staff-pin")
+    .click();
+  await page.getByTestId("pin-input").fill(pin);
+  await page.getByTestId("pin-confirm").fill(pin);
+  await page.getByTestId("save-pin").click();
+  await expect(page.getByTestId("pin-input")).toHaveCount(0);
+}
+
+/** The bill's "% ছাড়" button: the same share on every line that may take one. */
+export async function billPercent(page: Page, percent: string) {
+  const cart = page.getByTestId("cart-panel");
+  await cart.getByTestId("bill-percent").click();
+  await page.getByTestId("bill-percent-value").fill(percent);
+  await page.getByTestId("bill-percent-apply").click();
+  await expect(page.getByTestId("bill-percent-value")).toHaveCount(0);
+}

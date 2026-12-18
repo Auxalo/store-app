@@ -21,6 +21,7 @@ import {
   stockQty,
 } from "@/lib/packs";
 import { lineTotal } from "@/lib/qty";
+import type { RxBlock } from "@/lib/rx";
 import { computeTotals, roundingFor } from "@/lib/sale-math";
 import { NO_TAX_CONFIG, type TaxConfig, taxForProduct } from "@/lib/tax";
 import type { UnitCode } from "@/lib/units";
@@ -58,8 +59,11 @@ export interface CartLine {
    * worked out from it whenever the quantity, unit or price changes. Absent = a fixed `discount`.
    */
   discountBp?: number;
-  /** Where that share came from: the shop's default discount, or typed in by the cashier. */
-  discountSource?: "default" | "manual";
+  /**
+   * Where that share came from: the shop's default discount, the customer's own discount (pharmacy,
+   * set by an owner or manager; both follow the shop's rules as they change), or the cashier.
+   */
+  discountSource?: "default" | "customer" | "manual";
   /** The product's own limit on its discount (0 = never discounted; absent = none). */
   maxDiscountBp?: number;
   // Batches (pharmacy). All absent on a line of a product that does not keep batches.
@@ -73,6 +77,8 @@ export interface CartLine {
   alloc?: LineAllocNotice;
   /** A higher price the line would now have (its batches' MRP went up): asked at Complete. */
   priceUp?: number;
+  /** A note printed under the line ("Napa-র বদলে": sold in place of another medicine). */
+  lineNote?: string;
 }
 
 /** What an allocation says about a line on screen. */
@@ -171,6 +177,15 @@ export interface AddOptions {
   factor?: number;
   /** The default discount for this product, in basis points (0 = none). */
   discountBp?: number;
+  /** A note for the line (an alternative: "Napa-র বদলে"); a line with a note is never merged. */
+  lineNote?: string;
+}
+
+/** A line's share set by the shop's rules or the bill's "% ছাড়" button (see setLineShares). */
+export interface LineShare {
+  key: string;
+  bp: number;
+  source: "default" | "customer" | "manual";
 }
 
 interface CartContents {
@@ -189,6 +204,16 @@ interface CartContents {
   keepExtra: boolean;
   paymentMethod: PaymentMethod;
   notes: string;
+  /**
+   * The prescription captured at the counter (pharmacy: the inline "রোগী / ডাক্তার" field or the
+   * Rx sheet), sent with the sale as its `rx` block. Null: none.
+   */
+  rx?: RxBlock | null;
+  /**
+   * What the cashier last confirmed in the Rx sheet for this bill (complete-check rxConfirmKey):
+   * kept with the cart, so a manager's PIN switch does not ask again. Null: nothing yet.
+   */
+  rxConfirmed?: string | null;
 }
 
 export interface HeldCart extends CartContents {
@@ -220,6 +245,15 @@ interface CartState extends CartContents {
   setLevel: (key: string, factor: number) => void;
   /** The cashier's own discount on a line, as a share in basis points. */
   setLineDiscountBp: (key: string, bp: number) => void;
+  /**
+   * Sets lines' shares exactly as given (already within each line's caps): the shop's default or
+   * the customer's own discount as the rules say now, or the bill's "% ছাড়" button.
+   */
+  setLineShares: (shares: LineShare[]) => void;
+  /** The prescription captured for this bill (null: none). */
+  setRx: (rx: RxBlock | null) => void;
+  /** The cashier confirmed the Rx sheet (complete-check rxConfirmKey). */
+  setRxConfirmed: (key: string | null) => void;
   /** Sells the line from this batch (null: first expiry first again). */
   setPin: (key: string, batchId: string | null) => void;
   /**
@@ -257,6 +291,8 @@ const empty: CartContents = {
   keepExtra: false,
   paymentMethod: "cash",
   notes: "",
+  rx: null,
+  rxConfirmed: null,
 };
 
 const contentsOf = (s: CartContents): CartContents => ({
@@ -270,6 +306,8 @@ const contentsOf = (s: CartContents): CartContents => ({
   keepExtra: s.keepExtra,
   paymentMethod: s.paymentMethod,
   notes: s.notes,
+  rx: s.rx ?? null,
+  rxConfirmed: s.rxConfirmed ?? null,
 });
 
 /** The cart is kept in the device database, so a reload, crash or power cut never loses it. */
@@ -308,6 +346,7 @@ export const useCart = create<CartState>()(
           const factor = level.base;
           const listPrice = listPriceFor(product, factor);
           const bp = Math.max(0, options.discountBp ?? 0);
+          const note = (options.lineNote ?? "").trim();
           // Tapping the same product again adds to its line when that line is in the same unit and
           // was not repriced or given a discount of its own (the default discount does not count).
           const same = s.lines.find(
@@ -316,6 +355,7 @@ export const useCart = create<CartState>()(
               l.unit === level.unit &&
               (l.factor ?? 1) === factor &&
               !l.pinnedBatchId &&
+              (l.lineNote ?? "") === note &&
               // A line priced from its batches may sit below the product's own price: not repriced
               // by the cashier is what counts.
               (l.trackBatch
@@ -323,7 +363,9 @@ export const useCart = create<CartState>()(
                 : l.unitPrice === listPrice) &&
               (l.discountBp === undefined
                 ? l.discount === 0 && bp === 0
-                : l.discountSource === "default" && l.discountBp === bp),
+                : // The shop's rules set it (they are applied again after the add).
+                  l.discountSource === "customer" ||
+                  (l.discountSource === "default" && l.discountBp === bp)),
           );
           // It moves to the end (the newest), which the cart shows at the top.
           if (same)
@@ -364,6 +406,7 @@ export const useCart = create<CartState>()(
               ? { discountBp: bp, discountSource: "default" as const }
               : {}),
             ...(product.trackBatch ? { trackBatch: true as const } : {}),
+            ...(note ? { lineNote: note } : {}),
           };
           return { lines: [...s.lines, withDiscount(line)] };
         }),
@@ -426,6 +469,33 @@ export const useCart = create<CartState>()(
                 }),
               },
         ),
+      setLineShares: (shares) =>
+        set((s) => {
+          if (s.saving || shares.length === 0) return {};
+          const byKey = new Map(shares.map((x) => [x.key, x]));
+          let changed = false;
+          const lines = s.lines.map((l) => {
+            const share = byKey.get(l.key);
+            if (!share) return l;
+            const bp = Math.min(Math.max(0, Math.round(share.bp)), 10_000);
+            if (
+              (l.discountBp ?? 0) === bp &&
+              (l.discountSource ?? "default") === share.source &&
+              (l.discountBp !== undefined || bp === 0)
+            )
+              return l;
+            changed = true;
+            return withDiscount({
+              ...l,
+              discountBp: bp,
+              discountSource: share.source,
+            });
+          });
+          return changed ? { lines } : {};
+        }),
+      setRx: (rx) => set((s) => (s.saving ? {} : { rx })),
+      setRxConfirmed: (rxConfirmed) =>
+        set((s) => (s.saving ? {} : { rxConfirmed })),
       setPin: (key, batchId) =>
         set((s) =>
           s.saving

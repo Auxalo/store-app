@@ -15,6 +15,11 @@ import {
   purchasePriceChanges,
   purchaseStockIn,
 } from "./purchase-effects";
+import {
+  deviceMaySeePatients,
+  noteHiddenPatient,
+  rxRecordOnDevice,
+} from "./rx-patients";
 import type { Batch, OutboxOp, OutboxStatus, StockMovement } from "./types";
 
 /** Operations whose effect the device still shows but the server has not confirmed. */
@@ -519,7 +524,12 @@ export async function applyServerDocs(
         (doc, op) => overlay(doc, op),
         incoming as Doc,
       );
-    const record = withLocalFields(collection, merged);
+    let record = withLocalFields(collection, merged);
+    if (collection === "rxRecords") {
+      // Patients follow the person working on this device now (src/db/local/rx-patients.ts).
+      record = rxRecordOnDevice(record, local, deviceMaySeePatients());
+      if (record.patientHidden) await noteHiddenPatient(db);
+    }
     if (collection === "sales") {
       // The server keeps a sale's lines inside the sale; on the device they are their own table.
       const { items, ...sale } = record as Doc & {

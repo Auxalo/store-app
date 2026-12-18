@@ -58,11 +58,14 @@ export function ShareReceiptButton({
   items,
   storeName,
   className,
+  patientName,
 }: {
   sale: Sale;
   items: SaleItem[];
   storeName: string;
   className?: string;
+  /** The patient's name a pharmacy sale's prescription captured. */
+  patientName?: string;
 }) {
   const t = useTranslations("receipt");
   const tu = useUnits().name;
@@ -95,6 +98,7 @@ export function ShareReceiptButton({
       );
       const batch = pharmacy.batchLine(item);
       if (batch) lines.push(`  ${batch}`);
+      for (const note of pharmacy.lineNotes(item)) lines.push(`  ${note}`);
     }
     lines.push("--------------------");
     if (sale.discount > 0)
@@ -127,6 +131,9 @@ export function ShareReceiptButton({
       if (after < 0)
         lines.push(`${t("advance")}: ${f.money(-after, "always")}`);
     }
+    // The patient's name, and the signature line on an antibiotic bill (pharmacy).
+    const extra = pharmacy.footer(items, patientName);
+    if (extra.length > 0) lines.push("", ...extra);
     // MRPs include VAT: a sale priced from them says so (read from the sale, not the shop's kind now).
     if (saysPricesIncludeVat(sale, items))
       lines.push("", t("pricesIncludeVat"));
