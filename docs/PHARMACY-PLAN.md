@@ -1220,6 +1220,7 @@ this.version(8).stores({
     - **Add a purchase-budget test** (none exists): ≤ current + 2.
     - Assign batch `syncSeq` before the product's in each handler.
 13. **Security.** `actorIsProven` skips proof for cashiers on the assumption that "a cashier can only sell". `medicine.quickAdd` and `shortList.*` widen that assumption. They are low-value writes; record this in the security notes, and rate-limit quick-add to 50 per day per actor.
+    - **Recorded (Phase 3).** A pushed cashier op of `shortList.add` / `shortList.update` / `shortList.close` is accepted without proof of the actor, like a sale. What a stolen device could write is short-list rows (at most `SHORT_LIST_DAILY_LIMIT` = 100 a day per person, `RATE_LIMITED` beyond), their status, and an advance, which is the same customer payment `payment.collect` (already sale.create) allows. Every id a row names (product, customer, sale, purchase) must be the shop's own. Noted at `actorIsProven` in `src/server/sync/push.ts` and in `src/server/commands/short-list.ts`.
 
 ---
 

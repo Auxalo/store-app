@@ -1,5 +1,6 @@
 "use client";
 
+import { ClipboardPen } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { can } from "@/auth/permissions";
@@ -33,6 +34,8 @@ export function AlternativesSheet() {
   const mode = useDataMode() === "online" ? "online" : "offline";
   const lineKey = useCounterUi((s) => s.altFor);
   const close = useCounterUi((s) => s.closeAlt);
+  const openShortList = useCounterUi((s) => s.openShortList);
+  const medicines = useCounterUi((s) => s.medicines);
   const customerBp = useCounterUi((s) => s.customerBp);
   const policy = usePharmacyPolicy();
   const line = useCart((s) => s.lines.find((l) => l.key === lineKey));
@@ -170,6 +173,26 @@ export function AlternativesSheet() {
             })}
           </ul>
         )}
+        {line ? (
+          // "কোথাও নেই": no alternative will do; the customer's ask goes on the short list.
+          <Button
+            variant={list?.length === 0 ? "default" : "outline"}
+            onClick={() => {
+              const cart = useCart.getState();
+              openShortList({
+                name: line.productName,
+                productId: line.productId,
+                companyId: medicines.get(line.productId)?.companyId ?? null,
+                customerId: cart.customerId,
+                customerName: cart.customerName,
+              });
+            }}
+            data-testid="alternatives-nowhere"
+          >
+            <ClipboardPen aria-hidden />
+            {t("nowhere")}
+          </Button>
+        ) : null}
         <Button variant="outline" onClick={close}>
           {t("close")}
         </Button>

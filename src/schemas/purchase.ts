@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { MAX_FACTOR, stockQty } from "@/lib/packs";
-import { purchaseTotals } from "@/lib/purchase-math";
+import { isBonusLine, purchaseTotals } from "@/lib/purchase-math";
 import { batchIdSchema } from "./batch";
 import { idSchema } from "./common";
 import { paymentMethodCodeSchema } from "./payment-method";
@@ -58,6 +58,11 @@ export const purchaseLineInput = z
     batchId: batchIdSchema.nullable().default(null),
     /** The box size on this invoice, when it differs from the product's box. */
     boxBase: z.number().int().min(2).max(MAX_FACTOR).optional(),
+    /**
+     * A cross-product bonus ("10 boxes of X, 1 box of Y free"): on the free-only line, the index of
+     * the paid line it came with (plan §7.1). Checked against the other lines by the purchase.
+     */
+    bonusForLine: z.number().int().min(0).max(199).nullable().optional(),
   })
   .refine((l) => l.qty + l.freeQty > 0, {
     path: ["qty"],
@@ -119,26 +124,53 @@ const purchaseBase = z.object({
   updateCosts: z.boolean().default(true),
   /** Pools turned into old-stock batches before this purchase comes in (pharmacy). */
   poolToBatch: z.array(poolToBatchSchema).max(200).optional(),
+  // Phase 3 (plan §7.1). All optional, so a purchase without them (every older one, every grocery
+  // one) reads and totals exactly as before: absent = 0 / no due date / off.
+  /**
+   * Poisha on the invoice beyond the lines (VAT, transport): owed to the supplier and spread over
+   * the lines' landed cost by value (src/lib/purchase-math.ts landedCosts).
+   */
+  extraCost: money.optional(),
+  /** The day the supplier expects to be paid (credit days), "YYYY-MM-DD"; not before `date`. */
+  dueDate: z.iso.date().nullable().optional(),
+  /** Cross-product bonus: share each paid line's cost with its free lines (`bonusForLine`). */
+  moveBonusValue: z.boolean().optional(),
 });
 
-const needsSupplierForDue = (
+const checkPurchase = (
   p: z.infer<typeof purchaseBase>,
   ctx: z.RefinementCtx,
 ) => {
-  const { due } = purchaseTotals(p.lines, p.discount, p.paid);
+  const { due } = purchaseTotals(p.lines, p.discount, p.paid, p.extraCost ?? 0);
   if ((due > 0 || p.toAccount > 0) && !p.supplierId)
     ctx.addIssue({
       code: "custom",
       path: ["supplierId"],
       message: "supplierForDue",
     });
+  if (p.dueDate && p.dueDate < p.date)
+    ctx.addIssue({
+      code: "custom",
+      path: ["dueDate"],
+      message: "dueBeforeDate",
+    });
+  // A bonus line is free-only and names another line of this purchase that is paid for (and is
+  // not itself a bonus).
+  p.lines.forEach((l, i) => {
+    if (l.bonusForLine === null || l.bonusForLine === undefined) return;
+    if (!isBonusLine(p.lines, i))
+      ctx.addIssue({
+        code: "custom",
+        path: ["lines", i, "bonusForLine"],
+        message: "invalidBonusLine",
+      });
+  });
 };
 
-export const purchaseCreateInput =
-  purchaseBase.superRefine(needsSupplierForDue);
+export const purchaseCreateInput = purchaseBase.superRefine(checkPurchase);
 export const purchaseCreatePayload = purchaseBase
   .extend({ purchaseNo: z.string().min(1).max(40) })
-  .superRefine(needsSupplierForDue);
+  .superRefine(checkPurchase);
 
 /**
  * Cancels a purchase entered by mistake: its goods leave stock, what it put on the supplier's

@@ -150,17 +150,41 @@ export const batchChangesSchema = z
   .partial()
   .refine((changes) => Object.keys(changes).length > 0, { error: "required" });
 
-export const batchUpdateInput = z.object({
+const batchUpdateBase = z.object({
   batchId: batchIdSchema,
   productId: idSchema,
   changes: batchChangesSchema,
   /** Why (required by the screen for an MRP raise). */
   reason: text(200).default(""),
+  /**
+   * A manager's MRP fix (plan §9.6, Phase 3): raising the MRP within 24 h of the purchase that
+   * created the batch, with a reason (src/lib/batch-checks.ts mrpRaiseVerdict; the handlers check
+   * the time against the creating purchase). Absent on everything else.
+   */
+  mrpFix: z.boolean().optional(),
 });
+
+/** An MRP fix names a new MRP and says why. */
+const mrpFixComplete = (
+  u: z.infer<typeof batchUpdateBase>,
+  ctx: z.RefinementCtx,
+) => {
+  if (!u.mrpFix) return;
+  if (u.changes.mrp === undefined && u.changes.mrpPer === undefined)
+    ctx.addIssue({
+      code: "custom",
+      path: ["changes", "mrp"],
+      message: "required",
+    });
+  if (!u.reason)
+    ctx.addIssue({ code: "custom", path: ["reason"], message: "required" });
+};
+
+export const batchUpdateInput = batchUpdateBase.superRefine(mrpFixComplete);
 /** The device adds the version it edited, like a product edit. */
-export const batchUpdatePayload = batchUpdateInput.extend({
-  baseVersion: z.number().int().min(0),
-});
+export const batchUpdatePayload = batchUpdateBase
+  .extend({ baseVersion: z.number().int().min(0) })
+  .superRefine(mrpFixComplete);
 
 // ---------------------------------------------------------------------------------------------
 // batch.transfer / batch.merge: stock (and its cost) from one batch to another

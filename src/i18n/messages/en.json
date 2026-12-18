@@ -28,7 +28,9 @@
     "customize": "Customize",
     "productsPharmacy": "Medicines & products",
     "expiry": "Expiry",
-    "registers": "Registers"
+    "registers": "Registers",
+    "orders": "Today's order",
+    "shortList": "Short list"
   },
   "navGroups": {
     "main": "Main",
@@ -157,7 +159,9 @@
     "pharmacyNeedsInclusiveTax": "A pharmacy's prices include VAT (as the MRP does). Set tax to be included in prices first.",
     "allocationSum": "The batches do not add up to the quantity.",
     "sameBatch": "Choose a different batch.",
-    "invalidBatch": "That batch does not belong here."
+    "invalidBatch": "That batch does not belong here.",
+    "dueBeforeDate": "The pay-by date can't be before the purchase date.",
+    "invalidBonusLine": "A free item must be linked to another item that is paid for."
   },
   "placeholder": {
     "title": "{page}",
@@ -298,7 +302,10 @@
       "NARCOTIC_LICENCE": "Narcotics cannot be sold without the shop's narcotics licence.",
       "RX_REQUIRED": "This medicine needs the prescription's details.",
       "RX_REUSED": "This prescription has already been used for a narcotic sale.",
-      "DISCOUNT_CAP": "More discount than a cashier may give: a manager's PIN is needed."
+      "DISCOUNT_CAP": "More discount than a cashier may give: a manager's PIN is needed.",
+      "SHORT_LIST_STATUS": "That row was already moved on (perhaps on another phone).",
+      "NO_ADVANCE": "That row has no advance.",
+      "ADVANCE_USED": "That advance was already used on a sale."
     }
   },
   "categories": {
@@ -909,7 +916,12 @@
     "quickNameRequired": "Write the product's name.",
     "quickPricesRequired": "Enter both prices, above 0.",
     "quickBarcodeTaken": "Another product already has this barcode.",
-    "quickSaved": "“{name}” added to your products"
+    "quickSaved": "“{name}” added to your products",
+    "extraCost": "VAT / transport",
+    "payBy": "Pay by",
+    "dueIn": "{count, plural, one {{n} day until due} other {{n} days until due}}",
+    "dueToday": "Due today",
+    "overdueBy": "{count, plural, one {{n} day overdue} other {{n} days overdue}}"
   },
   "expenses": {
     "add": "Add expense",
@@ -1985,7 +1997,8 @@
       },
       "reasonRequired": "Reason (required)",
       "note": "Note",
-      "saved": "Saved"
+      "saved": "Saved",
+      "mrpFixManager": "As a manager you may fix the MRP within 24 hours of the purchase that brought this batch in. Write why."
     },
     "expiry": {
       "title": "Expiry",
@@ -2126,7 +2139,32 @@
       "boxOfBase": "Box = {n}",
       "boxSize": "Box on this invoice:",
       "stripDiffers": "Different strip size? Add it as a separate medicine.",
-      "fixRows": "Some rows need fixing (marked in red)."
+      "fixRows": "Some rows need fixing (marked in red).",
+      "tpModes": {
+        "tp": "TP",
+        "tpVat": "TP+VAT",
+        "mrpLess": "MRP−%"
+      },
+      "tpModeLabel": "TP typed as {mode}: tap to change",
+      "tpModeHint": "How this invoice prints the TP: TP, TP + VAT, or MRP less commission. Remembered for the supplier.",
+      "tpBeforeVat": "TP before VAT",
+      "unitMrp": "MRP of a {unit}",
+      "tpPlusVat": "TP {value} (+{rate}%)",
+      "tpLessCommission": "TP {value} (−{rate}%)",
+      "vatRate": "VAT",
+      "commissionRate": "Commission",
+      "ratesHint": "From the supplier; a change is remembered for them.",
+      "extraCost": "VAT / transport on the invoice ({currency})",
+      "extraCostHint": "Owed to the supplier and spread over the items' cost.",
+      "creditDays": "Credit days",
+      "payBy": "Pay by",
+      "dueBeforeDate": "The pay-by date can't be before the purchase date.",
+      "bonusFor": "Free with",
+      "bonusNone": "Not linked",
+      "moveBonus": "Share the paid items' cost with the free items that came with them",
+      "moveBonusHint": "Off: free items come in at no cost (the paid item carries it all).",
+      "didYouMean": "Batch {batch} is new for this medicine. Did you mean:",
+      "newBatchOk": "No, it's a new batch"
     },
     "paste": {
       "title": "Paste opening stock",
@@ -2462,7 +2500,8 @@
       "repeatFailed": "Could not repeat the bill. Try again.",
       "repeat": "Repeat this bill",
       "repeatLast": "Repeat last bill ({invoice})",
-      "repeatNothing": "None of this bill's items can be sold now."
+      "repeatNothing": "None of this bill's items can be sold now.",
+      "nowhere": "Not anywhere: add to short list"
     },
     "registers": {
       "title": "Registers",
@@ -2608,6 +2647,106 @@
       "accept": "Accept",
       "dismiss": "Hide",
       "accepted": "Updated"
+    },
+    "shortList": {
+      "title": "Short list",
+      "add": "Add to short list",
+      "addQuery": "Add “{q}” to the short list",
+      "addTitle": "Add to short list",
+      "addHint": "Something a customer asked for that the shop doesn't have.",
+      "item": "Item",
+      "itemPlaceholder": "Medicine or item name",
+      "linked": "Shop product: {name}",
+      "unlink": "Not this product",
+      "fromCatalog": "From the medicine list (not in the shop yet).",
+      "qty": "How many",
+      "qtyPlaceholder": "e.g. 2 strips",
+      "qtyRead": "Counted as {qty}",
+      "customer": "Customer",
+      "noCustomer": "No customer",
+      "clearCustomer": "Remove customer",
+      "phone": "Customer's mobile (optional)",
+      "advance": "Advance",
+      "advanceHint": "Kept as the customer's credit and used when they buy this item.",
+      "advanceNeedsCustomer": "Choose the customer to take an advance.",
+      "method": "Paid by",
+      "note": "Note",
+      "added": "Added to the short list.",
+      "addedWithAdvance": "Added to the short list. Advance {value} is on the customer's account.",
+      "screenHint": "What customers asked for. Mark a row ordered when you order it; a purchase of the product closes it.",
+      "todaysOrder": "Today's order",
+      "filter": "Show",
+      "filters": {
+        "wanted": "Still wanted",
+        "open": "Open",
+        "ordered": "Ordered",
+        "done": "Done",
+        "all": "All"
+      },
+      "status": {
+        "open": "Open",
+        "ordered": "Ordered",
+        "done": "Done"
+      },
+      "advancesWaiting": "Advances waiting for their item: {value}",
+      "empty": "Nothing on the short list.",
+      "advanceBadge": "Advance {value}",
+      "advanceUsed": "Advance {value} used on a sale",
+      "closedByPurchase": "Closed by a purchase",
+      "markOrdered": "Ordered",
+      "markOpen": "Back to open",
+      "markDone": "Done",
+      "advanceInCart": "Of this, {value} is a short-list advance ({names})."
+    },
+    "orders": {
+      "title": "Today's order",
+      "items": "{count, plural, one {{n} item} other {{n} items}}",
+      "shortList": "Short list",
+      "hint": "Low stock (one brand per generic is enough) and what customers asked for, by company, in boxes.",
+      "empty": "Nothing to order today.",
+      "whatsapp": "WhatsApp",
+      "share": "Share",
+      "copy": "Copy",
+      "copied": "Copied.",
+      "copyFailed": "Couldn't copy. Select the text and copy it.",
+      "print": "Print",
+      "otherCompanies": "Other",
+      "suppliers": "From: {names}",
+      "noSupplier": "No supplier set for this company yet (add it on the supplier's page).",
+      "unknownCompany": "Company not known",
+      "markOrdered": "Mark the asked-for items ordered ({n})",
+      "markedOrdered": "Marked as ordered.",
+      "lowStock": "Low stock",
+      "askedFor": "Asked for",
+      "boxes": "{count, plural, one {{n} box} other {{n} boxes}}",
+      "askQty": "Quantity to say"
+    },
+    "supplier": {
+      "title": "Purchasing",
+      "hint": "How this supplier's invoices print the TP, and which companies they bring (for today's order).",
+      "tpMode": "TP typed as",
+      "tpModes": {
+        "tp": "TP as printed",
+        "tpVat": "TP + VAT %",
+        "mrpLess": "MRP less commission %"
+      },
+      "vat": "VAT % on TP",
+      "commission": "Commission % off MRP",
+      "badPercent": "Enter a percent from {min} to {max}.",
+      "companies": "Companies they bring",
+      "findCompany": "Find a company",
+      "noCompanies": "Download the medicine list first to choose companies.",
+      "removeCompany": "Remove company",
+      "tooManyCompanies": "At most {n} companies.",
+      "save": "Save",
+      "saved": "Saved.",
+      "dues": "Payments due",
+      "noDues": "Nothing owed to this supplier.",
+      "noDueDate": "No pay-by date",
+      "purchase": "Purchase {no}",
+      "duesTitle": "Payments due to suppliers",
+      "overdueTotal": "Overdue: {value}",
+      "dueSoonTotal": "Due within 7 days: {value}"
     }
   }
 }

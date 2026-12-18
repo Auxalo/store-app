@@ -52,6 +52,7 @@ import {
   saleReturnCreate,
 } from "./purchasing";
 import { saleCreate, saleVoid } from "./sales";
+import { shortListAdd, shortListClose, shortListUpdate } from "./short-list";
 import type { ApplyResult, ServerCtx, ServerHandler } from "./types";
 import { unitSave } from "./units";
 
@@ -205,6 +206,11 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
   "purchaseReturn.create": (ctx, payload) => purchaseReturnCreate(ctx, payload),
   "return.void": (ctx, payload) => returnVoid(ctx, payload),
   "purchase.void": (ctx, payload) => purchaseVoid(ctx, payload),
+
+  // The short list (pharmacy, src/server/commands/short-list.ts): opened to cashiers, rate-limited.
+  "shortList.add": (ctx, payload) => shortListAdd(ctx, payload),
+  "shortList.update": (ctx, payload) => shortListUpdate(ctx, payload),
+  "shortList.close": (ctx, payload) => shortListClose(ctx, payload),
 
   "unit.save": (ctx, payload) => unitSave(ctx, payload),
   "paymentMethod.save": (ctx, payload) => paymentMethodSave(ctx, payload),

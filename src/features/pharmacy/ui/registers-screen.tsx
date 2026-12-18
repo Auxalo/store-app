@@ -194,7 +194,7 @@ export function RegistersScreen() {
       <RangePicker value={range} onChange={setRange} />
       {valid ? null : (
         <p className="text-sm text-destructive" role="alert">
-          {t("tooLong", { days: MAX_DAYS[tab] })}
+          {t("tooLong", { days: f.integer(MAX_DAYS[tab]) })}
         </p>
       )}
       {tab === "controlled" ? (

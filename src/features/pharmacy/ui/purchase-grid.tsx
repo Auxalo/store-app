@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   ClipboardPaste,
   Copy,
+  Gift,
   Info,
   PackagePlus,
   PackageSearch,
@@ -42,11 +43,20 @@ import type { Batch, Product } from "@/db/local/types";
 import { useBatchesOf, useExpiryText, useShopToday } from "@/hooks/use-batches";
 import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { batchNoSuggestions } from "@/lib/batch-checks";
 import { batchIdFor, oldStockKey } from "@/lib/batches";
 import { formatExpiry } from "@/lib/expiry";
 import { newId } from "@/lib/ids";
 import { levelsOf } from "@/lib/packs";
 import { lineTotal } from "@/lib/qty";
+import {
+  MAX_COMMISSION_BP,
+  MAX_VAT_BP,
+  type SupplierTpDefaults,
+  type TpMode,
+  tpModeOf,
+  tpModeRate,
+} from "@/lib/tp-modes";
 import { cn } from "@/lib/utils";
 import {
   boxLevelOf,
@@ -63,6 +73,17 @@ import {
 } from "../core/purchase-rows";
 import { OpeningPasteDialog } from "./opening-paste";
 import { CatalogResults } from "./pos-catalog";
+import {
+  bonusIndexes,
+  effectiveRow,
+  followFactor,
+  type GridRowUi,
+  isFreeOnly,
+  lineMrpOf,
+  nextTpMode,
+  switchTpMode,
+  type TpRates,
+} from "./purchase-grid-rows";
 
 export type GridMode = "purchase" | "opening";
 
@@ -75,7 +96,29 @@ export interface GridDraft {
   openingLines: Array<ReturnType<typeof openingLineOf>>;
   /** Pools turned into old-stock batches by the purchase with this id (plan N12). */
   poolToBatch: (purchaseId: string) => ReturnType<typeof poolConversionsFor>;
+  /** Cross-product bonus: share each paid line's cost with its free lines (only with bonus lines). */
+  moveBonusValue: boolean;
+  /** The TP cell's mode and rates now (remembered for the supplier when the purchase is saved). */
+  tp: TpRates & { mode: TpMode };
 }
+
+/** A row of the grid as it is first added (TP typed in the purchase's current mode). */
+const uiRow = (row: GridRow, tpMode: TpMode): GridRowUi => ({
+  ...row,
+  tpMode,
+  tpTyped: null,
+  bonusFor: null,
+  batchNoOk: false,
+});
+
+/** The batches "did you mean" compares a typed batch no. with (not merged ones). */
+const suggestionsFor = (row: GridRowUi, batches: readonly Batch[]) =>
+  row.product.trackBatch && row.batchNo.trim() !== "" && !row.batchNoOk
+    ? batchNoSuggestions(
+        row.batchNo,
+        batches.filter((b) => b.status !== "merged"),
+      )
+    : [];
 
 /**
  * The pharmacy purchase grid (plan §7.4), and its opening-stock mode (§7.5). Typed row by row in the
@@ -86,9 +129,12 @@ export interface GridDraft {
 export function PurchaseGrid({
   mode,
   onDraft,
+  supplier = null,
 }: {
   mode: GridMode;
   onDraft: (draft: GridDraft) => void;
+  /** The purchase's supplier: the TP mode and rates it remembers (plan §7.3). */
+  supplier?: (SupplierTpDefaults & { id: string }) | null;
 }) {
   const t = useTranslations("pharmacy.purchase");
   const tp = useTranslations("purchases");
@@ -96,7 +142,25 @@ export function PurchaseGrid({
   const f = useFormat();
   const lookup = useProductLookup();
   const today = useShopToday();
-  const [rows, setRows] = useState<GridRow[]>([]);
+  const [rows, setRows] = useState<GridRowUi[]>([]);
+  // The TP mode new rows start in, and the VAT / commission they use: the supplier's, until changed.
+  const [tpMode, setTpMode] = useState<TpMode>(() => tpModeOf(supplier));
+  const [rates, setRates] = useState<TpRates>(() => ratesOf(supplier));
+  const [moveBonus, setMoveBonus] = useState(false);
+  const supplierId = supplier?.id ?? null;
+  const supplierRef = useRef(supplier);
+  supplierRef.current = supplier;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: only when the supplier changes
+  useEffect(() => {
+    setTpMode(tpModeOf(supplierRef.current));
+    setRates(ratesOf(supplierRef.current));
+  }, [supplierId]);
+  const purchaseMode = mode === "purchase";
+  // Each row's TP as its mode works it out (the core reads `unitCost`).
+  const costed = useMemo(
+    () => (purchaseMode ? rows.map((r) => effectiveRow(r, rates)) : rows),
+    [rows, rates, purchaseMode],
+  );
   const [query, setQuery] = useState("");
   const [deferred] = useDebounceValue(query.trim(), 200);
   const [quickOpen, setQuickOpen] = useState(false);
@@ -135,24 +199,43 @@ export function PurchaseGrid({
   const checks = useMemo(
     () =>
       new Map<string, RowCheck>(
-        rows.map((r) => [
+        costed.map((r) => [
           r.key,
           checkRow(r, mode, today, batchesOf(r.product.id)),
         ]),
       ),
-    [rows, mode, today, batchesOf],
+    [costed, mode, today, batchesOf],
   );
+  // A batch no. close to one this medicine already has ("did you mean"), still to be answered.
+  const unanswered = useMemo(
+    () =>
+      rows.filter((r) => suggestionsFor(r, batchesOf(r.product.id)).length > 0)
+        .length,
+    [rows, batchesOf],
+  );
+  const bonuses = useMemo(
+    () => (purchaseMode ? bonusIndexes(rows) : rows.map(() => null)),
+    [rows, purchaseMode],
+  );
+  const hasBonus = bonuses.some((b) => b !== null);
 
   // The screen saves from what the grid says: lines ready to send and whether anything is wrong.
   useEffect(() => {
-    const list = rows.map((r) => ({ r, c: checks.get(r.key) as RowCheck }));
+    const list = costed.map((r) => ({ r, c: checks.get(r.key) as RowCheck }));
     onDraft({
       rows: rows.length,
       blocking:
         list.filter(({ c }) => c.blocking).length +
+        unanswered +
         // Batches still loading: the old-stock rule and the batch checks need them.
         (productIds.length > 0 && !batches ? 1 : 0),
-      purchaseLines: list.map(({ r, c }) => purchaseLineOf(storeId, r, c)),
+      purchaseLines: list.map(({ r, c }, i) => {
+        const line = purchaseLineOf(storeId, r, c);
+        const bonusForLine = bonuses[i];
+        return bonusForLine !== null && bonusForLine !== undefined
+          ? { ...line, bonusForLine }
+          : line;
+      }),
       openingLines: list.map(({ r, c }) => openingLineOf(storeId, r, c)),
       poolToBatch: (purchaseId) =>
         poolConversionsFor(
@@ -161,15 +244,44 @@ export function PurchaseGrid({
           (productId) =>
             batchIdFor(storeId, productId, oldStockKey(purchaseId)),
         ),
+      moveBonusValue: purchaseMode && hasBonus && moveBonus,
+      tp: { mode: tpMode, ...rates },
     });
-  }, [rows, checks, storeId, batches, productIds, onDraft]);
+  }, [
+    rows,
+    costed,
+    checks,
+    storeId,
+    batches,
+    productIds,
+    onDraft,
+    unanswered,
+    bonuses,
+    hasBonus,
+    moveBonus,
+    purchaseMode,
+    tpMode,
+    rates,
+  ]);
 
-  const update = (key: string, patch: Partial<GridRow>) =>
-    setRows((rs) => rs.map((r) => (r.key === key ? { ...r, ...patch } : r)));
+  const update = (key: string, patch: Partial<GridRowUi>) =>
+    setRows((rs) =>
+      rs.map((r) => (r.key === key ? { ...r, ...followFactor(r, patch) } : r)),
+    );
+
+  /** The chip on a row's TP cell: its next mode, which new rows then start in too. */
+  const cycleTpMode = (row: GridRowUi) => {
+    const next = nextTpMode(row.tpMode);
+    update(row.key, switchTpMode(row, next, rates));
+    setTpMode(next);
+  };
 
   const addProduct = (p: Product) => {
     const key = newId();
-    setRows((rs) => [...rs, newRow(key, p, mode)]);
+    setRows((rs) => [
+      ...rs,
+      uiRow(newRow(key, p, mode), purchaseMode ? tpMode : "tp"),
+    ]);
     setQuery("");
     // Straight on to the row's first field.
     requestAnimationFrame(() =>
@@ -285,16 +397,28 @@ export function PurchaseGrid({
         <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden />
         <span>{mode === "opening" ? t("openingHint") : t("gridHint")}</span>
       </p>
+      {purchaseMode ? (
+        <TpRatesBar
+          mode={tpMode}
+          rows={rows}
+          rates={rates}
+          onRates={setRates}
+        />
+      ) : null}
 
       <ul className="flex flex-col gap-2" data-testid="purchase-lines">
-        {rows.map((row) => (
+        {rows.map((row, i) => (
           <GridRowView
             key={row.key}
             row={row}
+            cost={costed[i]?.unitCost ?? null}
+            rates={rates}
+            paidRows={rows.filter((r) => r.key !== row.key && r.qty > 0)}
             mode={mode}
             check={checks.get(row.key) as RowCheck}
             batches={batchesOf(row.product.id)}
             onChange={(patch) => update(row.key, patch)}
+            onTpMode={() => cycleTpMode(row)}
             onRemove={() =>
               setRows((rs) => rs.filter((r) => r.key !== row.key))
             }
@@ -303,6 +427,27 @@ export function PurchaseGrid({
           />
         ))}
       </ul>
+
+      {hasBonus ? (
+        <label
+          htmlFor="move-bonus"
+          className="flex items-start gap-2 rounded-lg border p-2 text-sm"
+          data-testid="move-bonus"
+        >
+          <Checkbox
+            id="move-bonus"
+            checked={moveBonus}
+            onCheckedChange={(v) => setMoveBonus(v === true)}
+            data-testid="move-bonus-check"
+          />
+          <span className="min-w-0 flex-1">
+            {t("moveBonus")}
+            <span className="block text-xs text-muted-foreground">
+              {t("moveBonusHint")}
+            </span>
+          </span>
+        </label>
+      ) : null}
 
       <div className="flex flex-col gap-2">
         <div className="relative">
@@ -404,7 +549,9 @@ export function PurchaseGrid({
           open={pasteOpen}
           onOpenChange={setPasteOpen}
           today={today}
-          onRows={(added) => setRows((rs) => [...rs, ...added])}
+          onRows={(added) =>
+            setRows((rs) => [...rs, ...added.map((r) => uiRow(r, "tp"))])
+          }
         />
       ) : null}
     </section>
@@ -413,19 +560,29 @@ export function PurchaseGrid({
 
 function GridRowView({
   row,
+  cost,
+  rates,
+  paidRows,
   mode,
   check,
   batches,
   onChange,
+  onTpMode,
   onRemove,
   onKey,
   onCopy,
 }: {
-  row: GridRow;
+  row: GridRowUi;
+  /** The row's TP as its mode works it out. */
+  cost: number | null;
+  rates: TpRates;
+  /** The other rows that are paid for (a free-only row may be their bonus). */
+  paidRows: GridRowUi[];
   mode: GridMode;
   check: RowCheck;
   batches: Batch[];
-  onChange: (patch: Partial<GridRow>) => void;
+  onChange: (patch: Partial<GridRowUi>) => void;
+  onTpMode: () => void;
   onRemove: () => void;
   onKey: (e: KeyboardEvent<HTMLElement>) => void;
   onCopy: () => void;
@@ -449,14 +606,39 @@ function GridRowView({
     "data-grid-field": true,
     onKeyDown: onKey,
   } as const;
-  const gross = lineTotal(row.unitCost ?? 0, row.qty);
+  const gross = lineTotal(cost ?? 0, row.qty);
   const base = (row.qty + (purchase ? row.freeQty : 0)) * row.factor;
+  const suggestions = suggestionsFor(row, batches);
+  const levelUnit = unitName(unitOfRow(row));
+  const tpLabel = !purchase
+    ? t("costOptional")
+    : row.tpMode === "tpVat"
+      ? t("tpBeforeVat")
+      : row.tpMode === "mrpLess"
+        ? t("unitMrp", { unit: levelUnit })
+        : t("tp");
+  const tpValue =
+    row.tpMode === "tpVat"
+      ? row.tpTyped
+      : row.tpMode === "mrpLess"
+        ? lineMrpOf(row)
+        : row.unitCost;
+  const onTpValue = (v: number | null) => {
+    if (row.tpMode === "tpVat") onChange({ tpTyped: v });
+    // Mode (c) types the MRP of the row's level: it is the row's MRP, printed per that level.
+    else if (row.tpMode === "mrpLess")
+      onChange({ mrp: v, mrpPer: row.factor, mrpConfirmed: false });
+    else onChange({ unitCost: v });
+  };
+  const rate = row.tpMode === "tpVat" ? rates.vatBp : rates.commissionBp;
 
   return (
     <li
       className={cn(
         "rounded-xl border bg-card p-2.5",
-        check.blocking && "border-destructive/50",
+        // An unanswered "did you mean" also holds Save back: the row is marked like any other the
+        // footer asks to fix.
+        (check.blocking || suggestions.length > 0) && "border-destructive/50",
       )}
       data-row={row.key}
       data-testid="purchase-line"
@@ -548,18 +730,43 @@ function GridRowView({
           </Labelled>
         ) : null}
         <Labelled
-          label={purchase ? t("tp") : t("costOptional")}
+          label={tpLabel}
           problem={check.costMissing ? tp("costRequired") : undefined}
         >
-          <MoneyField
-            {...field}
-            aria-label={purchase ? t("tp") : t("costOptional")}
-            className="h-9 text-end"
-            value={row.unitCost}
-            onValue={(v) => onChange({ unitCost: v })}
-            aria-invalid={check.costMissing}
-            data-testid="grid-tp"
-          />
+          <div className="flex gap-1">
+            {purchase ? (
+              <button
+                type="button"
+                onClick={onTpMode}
+                className="h-9 shrink-0 rounded-md border px-1.5 text-[11px] font-medium hover:bg-muted"
+                title={t("tpModeHint")}
+                aria-label={t("tpModeLabel", {
+                  mode: t(`tpModes.${row.tpMode}`),
+                })}
+                data-testid="grid-tp-mode"
+                data-mode={row.tpMode}
+              >
+                {t(`tpModes.${row.tpMode}`)}
+              </button>
+            ) : null}
+            <MoneyField
+              {...field}
+              aria-label={tpLabel}
+              className="h-9 min-w-0 text-end"
+              value={tpValue}
+              onValue={onTpValue}
+              aria-invalid={check.costMissing}
+              data-testid="grid-tp"
+            />
+          </div>
+          {purchase && row.tpMode !== "tp" && cost !== null ? (
+            <span data-testid="grid-tp-computed">
+              {t(row.tpMode === "tpVat" ? "tpPlusVat" : "tpLessCommission", {
+                value: f.money(cost),
+                rate: f.number(rate / 100),
+              })}
+            </span>
+          ) : null}
         </Labelled>
         {purchase ? (
           <Labelled
@@ -640,6 +847,7 @@ function GridRowView({
                     onChange({
                       batchNo: e.target.value.toUpperCase(),
                       expiryConfirmed: false,
+                      batchNoOk: false,
                     })
                   }
                   data-testid="grid-batch"
@@ -722,6 +930,86 @@ function GridRowView({
           onNo={() => onChange({ expiryConfirmed: true })}
         />
       ) : null}
+      {suggestions.length > 0 ? (
+        <div
+          className="mt-2 flex flex-wrap items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-2 text-xs"
+          data-testid="batch-did-you-mean"
+        >
+          <AlertTriangle
+            className="size-4 shrink-0 text-amber-600"
+            aria-hidden
+          />
+          <span className="min-w-0 flex-1">
+            {t("didYouMean", { batch: row.batchNo.trim().toUpperCase() })}
+          </span>
+          {suggestions.map(({ batch }) => (
+            <Button
+              key={batch.id}
+              type="button"
+              size="sm"
+              variant="outline"
+              className="font-mono"
+              onClick={() =>
+                onChange({
+                  batchNo: batch.batchNo,
+                  expiryText: row.expiryText || formatExpiry(batch.expiry),
+                  noExpiry: row.expiryText
+                    ? row.noExpiry
+                    : batch.expiry >= "9999-12-31",
+                  expiryConfirmed: false,
+                })
+              }
+              data-testid="batch-suggestion"
+            >
+              {batch.batchNo} · {expiryText(batch.expiry)}
+            </Button>
+          ))}
+          <Button
+            type="button"
+            size="sm"
+            variant="ghost"
+            onClick={() => onChange({ batchNoOk: true })}
+            data-testid="batch-new-ok"
+          >
+            {t("newBatchOk")}
+          </Button>
+        </div>
+      ) : null}
+      {purchase && isFreeOnly(row) && paidRows.length > 0 ? (
+        <div
+          className="mt-2 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+          data-testid="grid-bonus"
+        >
+          <Gift className="size-4 shrink-0 text-primary" aria-hidden />
+          <span>{t("bonusFor")}</span>
+          <Select
+            value={
+              row.bonusFor && paidRows.some((r) => r.key === row.bonusFor)
+                ? row.bonusFor
+                : "none"
+            }
+            onValueChange={(v) =>
+              onChange({ bonusFor: v === "none" ? null : v })
+            }
+          >
+            <SelectTrigger
+              className="h-8 w-auto max-w-full text-xs"
+              aria-label={t("bonusFor")}
+              data-testid="grid-bonus-for"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="none">{t("bonusNone")}</SelectItem>
+              {paidRows.map((r) => (
+                <SelectItem key={r.key} value={r.key}>
+                  {r.product.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      ) : null}
       {check.mrpFar && last?.mrp ? (
         <Question
           testId="mrp-far"
@@ -752,6 +1040,81 @@ function GridRowView({
         </p>
       ) : null}
     </li>
+  );
+}
+
+/** The VAT and commission a purchase's TP modes use (the supplier's, or none). */
+function ratesOf(supplier: SupplierTpDefaults | null | undefined): TpRates {
+  return {
+    vatBp: tpModeRate("tpVat", supplier),
+    commissionBp: tpModeRate("mrpLess", supplier),
+  };
+}
+
+/**
+ * The VAT % (mode b) and commission % (mode c) this purchase's TP cells use, shown once a row (or
+ * the mode new rows start in) needs one: the supplier's own, changed here for this invoice (and
+ * remembered for the supplier when it is saved).
+ */
+function TpRatesBar({
+  mode,
+  rows,
+  rates,
+  onRates,
+}: {
+  mode: TpMode;
+  rows: GridRowUi[];
+  rates: TpRates;
+  onRates: (rates: TpRates) => void;
+}) {
+  const t = useTranslations("pharmacy.purchase");
+  const uses = (m: TpMode) => mode === m || rows.some((r) => r.tpMode === m);
+  const vat = uses("tpVat");
+  const commission = uses("mrpLess");
+  if (!vat && !commission) return null;
+  return (
+    <div
+      className="flex flex-wrap items-center gap-3 rounded-lg border p-2 text-xs"
+      data-testid="tp-rates"
+    >
+      {vat ? (
+        <label htmlFor="tp-vat-rate" className="flex items-center gap-1.5">
+          {t("vatRate")}
+          <MoneyField
+            id="tp-vat-rate"
+            className="h-8 w-20 text-end"
+            value={rates.vatBp}
+            onValue={(v) =>
+              onRates({ ...rates, vatBp: Math.min(v ?? 0, MAX_VAT_BP) })
+            }
+            data-testid="tp-vat-rate"
+          />
+          %
+        </label>
+      ) : null}
+      {commission ? (
+        <label
+          htmlFor="tp-commission-rate"
+          className="flex items-center gap-1.5"
+        >
+          {t("commissionRate")}
+          <MoneyField
+            id="tp-commission-rate"
+            className="h-8 w-20 text-end"
+            value={rates.commissionBp}
+            onValue={(v) =>
+              onRates({
+                ...rates,
+                commissionBp: Math.min(v ?? 0, MAX_COMMISSION_BP),
+              })
+            }
+            data-testid="tp-commission-rate"
+          />
+          %
+        </label>
+      ) : null}
+      <span className="text-muted-foreground">{t("ratesHint")}</span>
+    </div>
   );
 }
 

@@ -109,6 +109,9 @@ async function actorIsProven(
   signedAt: string,
 ): Promise<boolean> {
   // A cashier can do nothing but sell (checked above), and a forged sale only misnames who sold.
+  // Known widenings of "only sell" (sale.create), all low-value writes with a per-person daily cap:
+  // `medicine.quickAdd` (a product marked for review, 50 a day) and `shortList.*` (short-list rows,
+  // 100 a day; an advance is the same customer payment `payment.collect` already allows).
   if (actor.role === "cashier") return true;
   const signed = { ...op, createdAt: signedAt };
   // Signed with the key the server gave this person on this device (password or online PIN).

@@ -14,6 +14,7 @@ import { customerBpOf, lineDefaultBp } from "@/lib/discount-cap";
 import { type LineShare, useCart } from "@/stores/cart";
 import { useCounterUi } from "@/stores/counter-ui";
 import { type RepeatRequest, useRepeatBill } from "@/stores/repeat-bill";
+import { ShortListAddDialog } from "../short-list-add";
 import { AlternativesSheet } from "./alternatives-sheet";
 import { loadCartMedicines } from "./medicines";
 import { RxSheet } from "./rx-sheet";
@@ -34,7 +35,7 @@ function focusedLineKey(): string | null {
  * The pharmacy's part of the counter (loaded only for a pharmacy): it learns what the cart's
  * medicines are (class, company, course), keeps each line's default discount as the shop's rules
  * and the customer's own discount say, takes a "আগের মতো দিন" request, and holds the Rx sheet (F8,
- * and at Complete) and the alternatives sheet (Alt+A).
+ * and at Complete) the alternatives sheet (Alt+A) and "ঘাটতিতে যোগ" (add to the short list).
  */
 export function PharmacyCounter({
   pending,
@@ -58,6 +59,8 @@ export function PharmacyCounter({
   const closeRx = useCounterUi((s) => s.closeRx);
   const openRx = useCounterUi((s) => s.openRx);
   const openAlt = useCounterUi((s) => s.openAlt);
+  const shortListFor = useCounterUi((s) => s.shortListFor);
+  const closeShortList = useCounterUi((s) => s.closeShortList);
 
   // The cart's medicines, read again when its products change.
   const idsKey = useMemo(
@@ -147,6 +150,7 @@ export function PharmacyCounter({
         }}
       />
       <AlternativesSheet />
+      <ShortListAddDialog prefill={shortListFor} onClose={closeShortList} />
     </>
   );
 }

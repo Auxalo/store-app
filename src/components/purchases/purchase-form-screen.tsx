@@ -46,14 +46,21 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useCommand, useList, useProductLookup, useRecord } from "@/data/hooks";
-import type { Product } from "@/db/local/types";
+import { useDataMode } from "@/data/mode-store";
+import type { Product, Supplier } from "@/db/local/types";
 import type { GridDraft } from "@/features/pharmacy/ui/purchase-grid";
 import { useKnownBusinessType } from "@/hooks/use-business-type";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { newId } from "@/lib/ids";
+import {
+  daysUntilDue,
+  dueDateAfter,
+  parseCreditDays,
+} from "@/lib/purchase-math";
 import { lineAmount } from "@/lib/sale-math";
+import { tpModeOf } from "@/lib/tp-modes";
 import { cn } from "@/lib/utils";
 import { purchaseTotals } from "@/schemas/purchase";
 import type { PaymentMethod } from "@/schemas/sale";
@@ -123,6 +130,13 @@ export function PurchaseFormScreen() {
       setOpening(true);
   }, []);
   const [draft, setDraft] = useState<GridDraft | null>(null);
+  const dataMode = useDataMode() === "online" ? "online" : "offline";
+  // A pharmacy invoice's VAT / transport (spread over the items' cost) and its pay-by date.
+  const [extraCost, setExtraCost] = useState<number | null>(null);
+  const [dueDate, setDueDate] = useState("");
+  // Credit days as typed: the pay-by date follows the invoice date when that changes. Null when
+  // the pay-by date was picked itself (or there is none).
+  const [creditDays, setCreditDays] = useState<number | null>(null);
   const onDraft = useCallback((d: GridDraft) => setDraft(d), []);
   const openingMode = pharmacy && opening;
   // Purchase and opening stock are different grids: switching with rows typed asks first.
@@ -159,14 +173,30 @@ export function PurchaseFormScreen() {
             })),
         discount ?? 0,
         paid ?? Number.MAX_SAFE_INTEGER,
+        pharmacy ? (extraCost ?? 0) : 0,
       ),
-    [pharmacy, draft, lines, discount, paid],
+    [pharmacy, draft, lines, discount, paid, extraCost],
   );
   const needsSupplier = !openingMode && totals.due > 0 && !supplier.id;
   // Paid beyond the total: with a supplier chosen, the extra can stay on their account (it comes
   // off what we owe first, and the rest is an advance with them). Ticked by default.
   const [keepExtra, setKeepExtra] = useState(true);
   const supplierRecord = useRecord("suppliers", supplier.id);
+  const supplierDoc = supplierRecord.record as Supplier | undefined;
+  // What the grid's TP cells start from: the supplier's remembered mode and rates.
+  const tpSupplier = useMemo(
+    () =>
+      supplierDoc
+        ? {
+            id: supplierDoc.id,
+            tpMode: supplierDoc.tpMode,
+            vatBp: supplierDoc.vatBp,
+            commissionBp: supplierDoc.commissionBp,
+          }
+        : null,
+    [supplierDoc],
+  );
+  const dueTooEarly = pharmacy && !openingMode && !!dueDate && dueDate < date;
   const owedToSupplier = Math.max(
     0,
     (supplierRecord.record as { balance?: number } | undefined)?.balance ?? 0,
@@ -185,6 +215,7 @@ export function PurchaseFormScreen() {
     !needsSupplier &&
     !costMissing &&
     !discountTooBig &&
+    !dueTooEarly &&
     !saving;
 
   if (!can(role, "purchase.manage"))
@@ -244,7 +275,11 @@ export function PurchaseFormScreen() {
           notes,
           updateCosts,
           ...(pools.length > 0 ? { poolToBatch: pools } : {}),
+          ...((extraCost ?? 0) > 0 ? { extraCost: extraCost ?? 0 } : {}),
+          ...(dueDate ? { dueDate } : {}),
+          ...(draft.moveBonusValue ? { moveBonusValue: true } : {}),
         });
+        await afterPharmacyPurchase(id, draft);
         router.push(`/purchases/view?id=${id}`);
         return;
       }
@@ -275,6 +310,41 @@ export function PurchaseFormScreen() {
       toast.error(pharmacy ? refusal(error) : t("common.somethingWrong"));
       setSaving(false);
     }
+  }
+
+  /**
+   * After a pharmacy purchase (best effort, the purchase is saved): the short-list rows for what it
+   * brought in are closed (the server closes them itself; on the device the screen does), and the
+   * supplier remembers how this invoice's TP was typed.
+   */
+  async function afterPharmacyPurchase(purchaseId: string, d: GridDraft) {
+    try {
+      const { shortListIdsClosedBy } = await import("@/data/ordering");
+      const ids = await shortListIdsClosedBy(
+        dataMode,
+        d.purchaseLines.map((l) => l.productId),
+      );
+      if (ids.length > 0)
+        await run("shortList.close", { ids: ids.slice(0, 200), purchaseId });
+    } catch {
+      // The rows can still be closed by hand on the short list.
+    }
+    if (!supplierDoc) return;
+    const changes: {
+      tpMode?: GridDraft["tp"]["mode"];
+      vatBp?: number;
+      commissionBp?: number;
+    } = {};
+    if (d.tp.mode !== tpModeOf(supplierDoc)) changes.tpMode = d.tp.mode;
+    if (d.tp.vatBp !== (supplierDoc.vatBp ?? 0)) changes.vatBp = d.tp.vatBp;
+    if (d.tp.commissionBp !== (supplierDoc.commissionBp ?? 0))
+      changes.commissionBp = d.tp.commissionBp;
+    if (Object.keys(changes).length === 0) return;
+    await run(
+      "supplier.update",
+      { id: supplierDoc.id, changes },
+      { baseVersion: supplierDoc.version },
+    ).catch(() => undefined);
   }
 
   const name = (p: Product) => p.name;
@@ -386,7 +456,12 @@ export function PurchaseFormScreen() {
                 id="purchase-date"
                 type="date"
                 value={date}
-                onChange={(e) => setDate(e.target.value)}
+                onChange={(e) => {
+                  setDate(e.target.value);
+                  // Typed credit days stay the same: the pay-by date moves with the invoice.
+                  if (creditDays !== null && e.target.value)
+                    setDueDate(dueDateAfter(e.target.value, creditDays));
+                }}
                 data-testid="purchase-date"
               />
             </div>
@@ -416,6 +491,7 @@ export function PurchaseFormScreen() {
           key={openingMode ? "opening" : "purchase"}
           mode={openingMode ? "opening" : "purchase"}
           onDraft={onDraft}
+          supplier={tpSupplier}
         />
       ) : (
         <section
@@ -702,6 +778,70 @@ export function PurchaseFormScreen() {
               />
             </div>
           </div>
+          {pharmacy ? (
+            <div className="grid grid-cols-2 gap-3">
+              <div className="col-span-2 flex flex-col gap-1 text-xs text-muted-foreground">
+                <span>
+                  {t("pharmacy.purchase.extraCost", { currency: f.symbol })}
+                </span>
+                <MoneyField
+                  value={extraCost}
+                  onValue={setExtraCost}
+                  aria-label={t("purchases.extraCost")}
+                  data-testid="purchase-extra-cost"
+                />
+                <span>{t("pharmacy.purchase.extraCostHint")}</span>
+              </div>
+              <label
+                htmlFor="purchase-credit-days"
+                className="flex flex-col gap-1 text-xs text-muted-foreground"
+              >
+                {t("pharmacy.purchase.creditDays")}
+                <Input
+                  id="purchase-credit-days"
+                  inputMode="numeric"
+                  value={(() => {
+                    const days =
+                      creditDays ??
+                      (dueDate
+                        ? Math.max(0, daysUntilDue(dueDate, date) ?? 0)
+                        : null);
+                    return days === null ? "" : f.integer(days);
+                  })()}
+                  onChange={(e) => {
+                    // Bangla digits count (a Bangla keyboard types them).
+                    const days = parseCreditDays(e.target.value);
+                    setCreditDays(days);
+                    setDueDate(days === null ? "" : dueDateAfter(date, days));
+                  }}
+                  data-testid="purchase-credit-days"
+                />
+              </label>
+              <label
+                htmlFor="purchase-due-date"
+                className="flex flex-col gap-1 text-xs text-muted-foreground"
+              >
+                {t("pharmacy.purchase.payBy")}
+                <Input
+                  id="purchase-due-date"
+                  type="date"
+                  value={dueDate}
+                  min={date}
+                  onChange={(e) => {
+                    setDueDate(e.target.value);
+                    setCreditDays(null);
+                  }}
+                  aria-invalid={dueTooEarly}
+                  data-testid="purchase-due-date"
+                />
+              </label>
+              {dueTooEarly ? (
+                <p className="col-span-2 text-xs text-destructive" role="alert">
+                  {t("pharmacy.purchase.dueBeforeDate")}
+                </p>
+              ) : null}
+            </div>
+          ) : null}
           {supplier.id && extra > 0 ? (
             <div
               className="flex items-start gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2 text-sm"
@@ -779,6 +919,11 @@ export function PurchaseFormScreen() {
                 −{f.money(totals.discount)}
               </Row>
             ) : null}
+            {pharmacy && (extraCost ?? 0) > 0 ? (
+              <Row label={t("purchases.extraCost")} testId="purchase-extra">
+                +{f.money(extraCost ?? 0)}
+              </Row>
+            ) : null}
             <div className="flex items-center justify-between text-lg font-semibold">
               <dt>{t("purchases.total")}</dt>
               <dd data-testid="purchase-total">{f.money(totals.total)}</dd>
@@ -787,6 +932,9 @@ export function PurchaseFormScreen() {
               <Row label={t("purchases.due")} strong testId="purchase-due">
                 {f.money(totals.due)}
               </Row>
+            ) : null}
+            {pharmacy && dueDate && totals.due > 0 ? (
+              <Row label={t("purchases.payBy")}>{f.date(dueDate)}</Row>
             ) : null}
           </dl>
           {needsSupplier ? (

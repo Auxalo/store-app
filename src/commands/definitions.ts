@@ -3,6 +3,7 @@ import type { Permission } from "@/auth/permissions";
 import { pharmacyProductId } from "@/lib/catalog";
 import { methodSettingKey } from "@/lib/payment-methods";
 import { rxRecordId } from "@/lib/rx";
+import { shortListAdvanceId } from "@/lib/short-list";
 import { unitSettingKey } from "@/lib/units";
 import {
   batchMergeInput,
@@ -90,6 +91,14 @@ import {
 } from "@/schemas/sale";
 import { settingSetInput, settingSetPayload } from "@/schemas/setting";
 import {
+  shortListAddInput,
+  shortListAddPayload,
+  shortListCloseInput,
+  shortListClosePayload,
+  shortListUpdateInput,
+  shortListUpdatePayload,
+} from "@/schemas/short-list";
+import {
   supplierCreateInput,
   supplierCreatePayload,
   supplierDeleteInput,
@@ -129,6 +138,9 @@ export const SYNC_COLLECTIONS = [
   // Prescriptions captured with sales (`${saleId}:rx`, written inside `sale.create`). Pulled only
   // by shops that have any; a person who may not see patients gets them stripped (src/lib/rx.ts).
   "rxRecords",
+  // The short list ("ঘাটতি খাতা"). Pulled only by shops that have any pharmacy data
+  // (stores.hasPharmacyData), like the other pharmacy collections.
+  "shortList",
 ] as const;
 export type SyncCollection = (typeof SYNC_COLLECTIONS)[number];
 
@@ -559,6 +571,41 @@ export const COMMANDS = {
       ...(p.partyId ? [p.partyId] : []),
       ...batchIds(p.stock),
     ],
+  },
+  // The short list ("ঘাটতি খাতা", pharmacy, plan §7.6). Opened to cashiers (sale.create): this
+  // widens the `actorIsProven` assumption ("a cashier can only sell"); the writes are low-value and
+  // the server limits rows per person per day (src/lib/short-list.ts SHORT_LIST_DAILY_LIMIT).
+  // An advance is the customer's deposit: payment `${id}:adv` on their account.
+  "shortList.add": {
+    collection: "shortList",
+    permission: "sale.create",
+    input: shortListAddInput,
+    payload: shortListAddPayload,
+    entityIds: (p: {
+      id: string;
+      customerId: string | null;
+      advance: number;
+    }) => [
+      p.id,
+      ...(p.advance > 0 ? [shortListAdvanceId(p.id)] : []),
+      ...(p.advance > 0 && p.customerId ? [p.customerId] : []),
+    ],
+  },
+  // A row's status (open → ordered → done), details, or the sale that used its advance.
+  "shortList.update": {
+    collection: "shortList",
+    permission: "sale.create",
+    input: shortListUpdateInput,
+    payload: shortListUpdatePayload,
+    entityIds: (p: { id: string }) => [p.id],
+  },
+  // Rows done: by hand, or by the purchase that brought the items in.
+  "shortList.close": {
+    collection: "shortList",
+    permission: "sale.create",
+    input: shortListCloseInput,
+    payload: shortListClosePayload,
+    entityIds: (p: { ids: string[] }) => [...new Set(p.ids)],
   },
   "unit.save": {
     collection: "settings",

@@ -421,4 +421,47 @@ describe("database commands per online request (warm server)", () => {
       .deleteOne({ _id: "banned-x" });
     invalidateCatalogCache(mongo.db);
   });
+
+  it("in a pharmacy, a purchase into batches reads the short list once more (and writes only when it closes rows)", async () => {
+    const milk = create();
+    await milk.result;
+    const groceryLine = {
+      productId: milk.id,
+      productName: "Milk",
+      productNameBn: "",
+      unit: "pcs",
+      qty: 10_000,
+      unitCost: 4000,
+      discount: 0,
+    };
+    await buy([groceryLine]);
+    const grocery = await commandsOf(async () => {
+      expect((await buy([groceryLine])).ok).toBe(true);
+    });
+    // The shop has pharmacy data (the sticky flag, as its first medicine or short-list row sets it).
+    await mongo.db
+      .collection<{ _id: string }>("stores")
+      .updateOne({ _id: storeId }, { $set: { hasPharmacyData: true } });
+    const med = await medicine();
+    await buy([batchLine(med, "S1")]);
+    const pharmacy = await commandsOf(async () => {
+      expect((await buy([batchLine(med, "S1")])).ok).toBe(true);
+    });
+    // Its batches (one read, one write) and the short list's rows still wanted (one read).
+    expect(pharmacy.length).toBeLessThanOrEqual(grocery.length + 3);
+    // With a row to close: one counter write and one bulk write more.
+    expect(
+      (
+        await runOnlineCommand(mongo, actor(), {
+          operationId: randomUUID(),
+          type: "shortList.add",
+          input: { id: randomUUID(), productId: med, name: "Seclo" },
+        })
+      ).ok,
+    ).toBe(true);
+    const closing = await commandsOf(async () => {
+      expect((await buy([batchLine(med, "S1")])).ok).toBe(true);
+    });
+    expect(closing.length).toBeLessThanOrEqual(pharmacy.length + 2);
+  });
 });

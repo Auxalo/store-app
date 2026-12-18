@@ -36,6 +36,8 @@ export const COLLECTION: Record<Resource, string> = {
   batches: "batches",
   pharmacyProducts: "pharmacyProducts",
   rxRecords: "rxRecords",
+  // The short list (pharmacy, "ঘাটতি খাতা").
+  shortList: "shortList",
 };
 
 export interface Viewer {
@@ -325,6 +327,18 @@ export async function totalsOf<R extends Resource>(
       },
     },
     expenses: { amount: active("amount") },
+    // The short list: advances still to be used (customer deposits waiting for their item).
+    shortList: {
+      advance: {
+        $sum: {
+          $cond: [
+            { $in: [{ $ifNull: ["$advanceSaleId", null] }, [null, ""]] },
+            { $ifNull: ["$advance", 0] },
+            0,
+          ],
+        },
+      },
+    },
     payments: {
       amount: {
         $sum: { $cond: [{ $ne: ["$status", "voided"] }, "$amount", 0] },

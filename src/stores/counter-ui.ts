@@ -20,6 +20,16 @@ export interface CounterMedicine {
   courseQty?: number;
 }
 
+/** What "ঘাটতিতে যোগ" (add to the short list) opens with: the item, and who asked. */
+export interface ShortListPrefill {
+  name: string;
+  productId?: string | null;
+  catalogId?: string | null;
+  companyId?: string | null;
+  customerId?: string | null;
+  customerName?: string;
+}
+
 interface CounterUiState {
   /** By product id: the cart's medicines (none: not a medicine, or not loaded yet). */
   medicines: ReadonlyMap<string, CounterMedicine>;
@@ -29,12 +39,16 @@ interface CounterUiState {
   rxOpen: boolean;
   /** The cart line whose alternatives are shown (Alt+A, "বিকল্প"), or null. */
   altFor: string | null;
+  /** "ঘাটতিতে যোগ" open with this (the counter's search, an alternatives sheet), or null. */
+  shortListFor: ShortListPrefill | null;
   setMedicines: (medicines: ReadonlyMap<string, CounterMedicine>) => void;
   setCustomerBp: (bp: number | null) => void;
   openRx: () => void;
   closeRx: () => void;
   openAlt: (lineKey: string) => void;
   closeAlt: () => void;
+  openShortList: (prefill: ShortListPrefill) => void;
+  closeShortList: () => void;
 }
 
 const NONE: ReadonlyMap<string, CounterMedicine> = new Map();
@@ -44,6 +58,7 @@ export const useCounterUi = create<CounterUiState>((set) => ({
   customerBp: null,
   rxOpen: false,
   altFor: null,
+  shortListFor: null,
   setMedicines: (medicines) => set({ medicines }),
   setCustomerBp: (customerBp) =>
     set((s) => (s.customerBp === customerBp ? {} : { customerBp })),
@@ -51,4 +66,6 @@ export const useCounterUi = create<CounterUiState>((set) => ({
   closeRx: () => set({ rxOpen: false }),
   openAlt: (altFor) => set({ altFor }),
   closeAlt: () => set({ altFor: null }),
+  openShortList: (shortListFor) => set({ shortListFor, altFor: null }),
+  closeShortList: () => set({ shortListFor: null }),
 }));

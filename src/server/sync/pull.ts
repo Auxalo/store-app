@@ -24,6 +24,8 @@ const GATED: Partial<Record<SyncCollection, StoreFlag>> = {
   pharmacyProducts: "hasPharmacyData",
   // A sale with a prescription sets the flag in its own write (src/server/commands/sales.ts).
   rxRecords: "hasPharmacyData",
+  // The short list: its first row sets the flag (src/server/commands/short-list.ts).
+  shortList: "hasPharmacyData",
 };
 
 export interface PullOptions {

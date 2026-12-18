@@ -17,9 +17,11 @@ import {
   type Viewer,
 } from "../data/service";
 import { runOnlineCommand } from "../online-commands";
+import { serverTodaysOrder } from "../pharmacy-orders";
 import { pharmacyReminders } from "../pharmacy-reminders";
 import { serverProfit, serverRegister } from "../pharmacy-reports";
 import { serverSummary } from "../reports";
+import { serverSupplierDues } from "../supplier-dues";
 import { handlePull } from "../sync/pull";
 
 vi.mock("server-only", () => ({}));
@@ -62,6 +64,7 @@ const TENANT = new Set([
   "batches",
   "pharmacyProducts",
   "rxRecords",
+  "shortList",
   "ledgerEntries",
   "categories",
   "settings",
@@ -96,6 +99,7 @@ const ID_LOOKUP_THEN_SHOP_CHECK = new Set([
   "stores", // the shop's own record: the id IS the shop
   "ledgerEntries", // party.openingBalance: "already applied?" then storeId compared
   "stockMovements", // stock.adjust: "already applied?" then storeId compared (another shop's id is a clash)
+  "shortList", // shortList.add id clash, same
 ]);
 
 const names = (filter: unknown) => JSON.stringify(filter ?? {});
@@ -209,6 +213,8 @@ interface ShopData {
   batch: string;
   /** A medicine with its pharmacy record (`${id}:ph`). */
   pharmacy: string;
+  /** A short-list row with an advance from the customer (payment `${id}:adv`). */
+  shortRow: string;
 }
 
 /** A shop with one of everything. */
@@ -386,6 +392,16 @@ async function stock(
       pharmacy: { catalogId: null, generic: `${tag} paracetamol` },
     }),
   );
+  const shortRow = randomUUID();
+  ok(
+    await run(who, "shortList.add", {
+      id: shortRow,
+      productId: pharmacy,
+      name: `${tag} Napa`,
+      customerId: customer,
+      advance: 500,
+    }),
+  );
   return {
     product,
     customer,
@@ -397,6 +413,7 @@ async function stock(
     medicine,
     batch,
     pharmacy,
+    shortRow,
   };
 }
 
@@ -496,6 +513,9 @@ describe("two shops in one database", () => {
       );
     responses.push(await serverCatalogUpdates(mongo.db, shopA));
     responses.push(await pharmacyReminders(mongo.db, shopA, "Asia/Dhaka"));
+    // Today's order (Phase 3).
+    responses.push(await serverTodaysOrder(mongo.db, viewer));
+    responses.push(await serverSupplierDues(mongo.db, viewer));
 
     // Saves of every kind.
     const sold = randomUUID();
@@ -661,6 +681,59 @@ describe("two shops in one database", () => {
         value: "thanks",
       }),
     );
+    // The short list: a row, its status, closing it, and a purchase closing rows (Phase 3).
+    const shortRow = await mongo.db
+      .collection("shortList")
+      .findOne({ _id: a.shortRow as never });
+    responses.push(
+      await run(
+        asA(),
+        "shortList.update",
+        { id: a.shortRow, changes: { status: "ordered" } },
+        shortRow?.version as number,
+      ),
+    );
+    responses.push(
+      await run(asA(), "shortList.add", {
+        id: randomUUID(),
+        productId: a.medicine,
+        name: "AAA Seclo",
+      }),
+    );
+    responses.push(
+      await run(asA(), "purchase.create", {
+        id: randomUUID(),
+        supplierId: a.supplier,
+        supplierName: "AAA Supplier",
+        date: "2026-10-02",
+        lines: [
+          {
+            productId: a.medicine,
+            productName: "AAA Seclo",
+            productNameBn: "",
+            unit: "strip",
+            factor: 10,
+            qty: 1000,
+            unitCost: 10_000,
+            discount: 0,
+            batchNo: "AAA-B1",
+            expiry: "2028-01-31",
+            mrp: 15_000,
+            mrpPer: 10,
+            batchId: a.batch,
+          },
+        ],
+        discount: 0,
+        paid: 10_000,
+        paymentMethod: "cash",
+      }),
+    );
+    responses.push(
+      await run(asA(), "shortList.close", {
+        ids: [a.shortRow],
+        purchaseId: a.purchase,
+      }),
+    );
 
     // 1. Every command on a shop's data names the shop (the global catalog is not a shop's).
     const loose: string[] = [];
@@ -689,6 +762,7 @@ describe("two shops in one database", () => {
       b.purchase,
       b.expense,
       b.pharmacy,
+      b.shortRow,
     ])
       expect(everything).not.toContain(mark);
   }, 60_000);
@@ -946,6 +1020,32 @@ describe("two shops in one database", () => {
         },
       ],
       [
+        "a short-list row with an advance on their customer",
+        "shortList.add",
+        {
+          id: randomUUID(),
+          name: "x",
+          customerId: b.customer,
+          advance: 100,
+        },
+      ],
+      [
+        "a short-list row for their product",
+        "shortList.add",
+        { id: randomUUID(), name: "x", productId: b.product },
+      ],
+      [
+        "reusing their short-list row's id",
+        "shortList.add",
+        { id: b.shortRow, name: "x" },
+      ],
+      [
+        "editing their short-list row",
+        "shortList.update",
+        { id: b.shortRow, changes: { status: "ordered" } },
+        1,
+      ],
+      [
         "rebasing their product",
         "product.rebase",
         {
@@ -992,6 +1092,13 @@ describe("two shops in one database", () => {
       tendered: 5000,
       paymentMethod: "cash",
     });
+
+    // Closing their short-list row from shop A finds nothing to close (and names nothing of theirs).
+    const closed = await run(asA(), "shortList.close", {
+      ids: [b.shortRow],
+      purchaseId: b.purchase,
+    });
+    expect(JSON.stringify(closed)).not.toContain(b.shortRow);
 
     // Shop B is exactly as it was.
     expect(await snapshotOf(shopB)).toBe(before);

@@ -9,6 +9,8 @@ import type {
 } from "@/lib/catalog";
 import type { PackLevel, PriceRef } from "@/lib/packs";
 import type { RxDoctor, RxKind, RxPatient, RxRecordLine } from "@/lib/rx";
+import type { ShortListStatus } from "@/lib/short-list";
+import type { TpMode } from "@/lib/tp-modes";
 import type { UnitCode } from "@/lib/units";
 import type { ExpenseCategory } from "@/schemas/expense";
 import type { StockMovementType } from "@/schemas/product";
@@ -439,6 +441,15 @@ export interface Supplier extends SyncedBase {
   searchWords: string[];
   /** Normalised name for A-Z sorting. */
   nameKey?: string;
+  // Pharmacy purchasing (plan §7.3, §13.2). Absent on every grocery supplier.
+  /** The TP cell's mode, remembered for this supplier (src/lib/tp-modes.ts). */
+  tpMode?: TpMode;
+  /** Default VAT on TP, basis points. */
+  vatBp?: number;
+  /** Default commission off MRP, basis points. */
+  commissionBp?: number;
+  /** The manufacturers (catalog company ids) this supplier brings. */
+  companyIds?: string[];
 }
 
 export interface Purchase {
@@ -481,6 +492,12 @@ export interface Purchase {
     mrp: number;
     mrpPer: number;
   }>;
+  /** Poisha on the invoice beyond the lines (VAT, transport), inside `total`. Absent = 0. */
+  extraCost?: number;
+  /** The day the supplier expects to be paid, "YYYY-MM-DD". Absent / null: none. */
+  dueDate?: string | null;
+  /** Cross-product bonus lines took a share of their paid line's cost. */
+  moveBonusValue?: boolean;
 }
 
 export interface PurchaseItem {
@@ -511,7 +528,45 @@ export interface PurchaseItem {
   landed?: number;
   /** What the server noticed (mrpMismatch, expiryMismatch). */
   flags?: string[];
+  /** A cross-product bonus: the index (in the purchase) of the paid line it came free with. */
+  bonusForLine?: number | null;
   createdAt: string;
+}
+
+/**
+ * A row of "ঘাটতি খাতা" (the short list, pharmacy, plan §7.6): something a customer asked for that
+ * the shop did not have. `advance` is a customer deposit (payment `${id}:adv`), used by the sale
+ * that sells the item to them (`advanceSaleId`).
+ */
+export interface ShortListItem {
+  id: string;
+  storeId: string;
+  productId?: string | null;
+  catalogId?: string | null;
+  /** What was asked for (the product's or catalog item's name, or free text). */
+  name: string;
+  qtyText: string;
+  /** Milli base units wanted, when known. */
+  qtyBase?: number | null;
+  customerId?: string | null;
+  customerPhone?: string;
+  /** Poisha paid ahead; 0 / absent: none. */
+  advance?: number;
+  advanceSaleId?: string | null;
+  status: ShortListStatus;
+  /** The manufacturer (catalog company id), for today's order. */
+  companyId?: string | null;
+  note?: string;
+  /** The purchase that closed it, when one did. */
+  closedBy?: string | null;
+  closedAt?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  deviceId?: string;
+  version: number;
+  deletedAt?: string | null;
+  syncSeq?: number;
 }
 
 /** Money received from a customer or paid to a supplier. */

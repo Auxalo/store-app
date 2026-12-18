@@ -156,6 +156,10 @@ export function buildFilter(
       clauses.push(dateRange(p.from as string, p.to as string));
       if (p.supplierId) clauses.push({ supplierId: p.supplierId });
       if (p.dueOnly) clauses.push({ due: { $gt: 0 } });
+      // Supplier dues by due date (Phase 3): still owed and due on or before this day (overdue
+      // and due soon). Purchases without a due date never match.
+      if (typeof p.dueBy === "string" && p.dueBy)
+        clauses.push({ due: { $gt: 0 }, dueDate: { $lte: p.dueBy } });
       break;
     case "expenses":
       clauses.push(dateRange(p.from as string, p.to as string));
@@ -213,6 +217,20 @@ export function buildFilter(
       if (p.genericId) clauses.push({ genericIds: p.genericId });
       if (p.shelf) clauses.push({ shelf: looseEquals(String(p.shelf)) });
       if (p.review) clauses.push({ review: true });
+      break;
+    }
+    case "shortList": {
+      // The short list (pharmacy, "ঘাটতি খাতা"): "wanted" (open or ordered, the default) or one
+      // status, one customer's or one product's rows, and the advances still to be used.
+      if (p.status === "wanted") clauses.push({ status: { $ne: "done" } });
+      else if (p.status !== "all") clauses.push({ status: p.status });
+      if (p.customerId) clauses.push({ customerId: p.customerId });
+      if (p.productId) clauses.push({ productId: p.productId });
+      if (p.advanceOnly)
+        clauses.push({
+          advance: { $gt: 0 },
+          advanceSaleId: { $in: [null, ""] },
+        });
       break;
     }
     case "rxRecords": {

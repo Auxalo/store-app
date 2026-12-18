@@ -3,6 +3,7 @@ import { BATCH_STATUSES } from "@/lib/batches";
 import { DEFAULT_TIME_ZONE } from "@/lib/constants";
 import { normalizeSearch } from "@/lib/search";
 import { derivedSearchFields, queryTokens } from "@/lib/search-fields";
+import { SHORT_LIST_STATUSES } from "@/lib/short-list";
 import { stockStatus } from "@/lib/stock-status";
 import { dayKey } from "@/reports/compute";
 import { EXPENSE_CATEGORIES } from "@/schemas/expense";
@@ -38,6 +39,7 @@ export const RESOURCES = [
   "batches",
   "pharmacyProducts",
   "rxRecords",
+  "shortList",
 ] as const;
 export type Resource = (typeof RESOURCES)[number];
 
@@ -91,6 +93,8 @@ export const listParamsSchemas = {
     to: day,
     supplierId: id,
     dueOnly: z.boolean().default(false),
+    /** Supplier dues (pharmacy): still owed and due on or before this day (no due date: never). */
+    dueBy: day,
     sort: z.enum(["newest", "oldest", "total", "due"]).default("newest"),
     dir,
   }),
@@ -168,6 +172,19 @@ export const listParamsSchemas = {
     kind: z.enum(["antibiotic", "psychotropic", "narcotic", "rx"]).optional(),
     /** "active": its sale stands; "voided": its sale was cancelled (the Rx released). */
     status: MONEY_STATUS.default("all"),
+    sort: z.enum(["newest", "oldest"]).default("newest"),
+    dir,
+  }),
+  // The short list ("ঘাটতি খাতা", pharmacy): what customers asked for that the shop did not have.
+  shortList: z.object({
+    /** "wanted": still wanted (open or ordered), the list's default; "all": done ones too. */
+    status: z.enum(["wanted", "all", ...SHORT_LIST_STATUSES]).default("wanted"),
+    /** One customer's rows (their advances, at the counter). */
+    customerId: id,
+    /** The rows for one product (a purchase closes them). */
+    productId: id,
+    /** Only rows whose advance is still to be used. */
+    advanceOnly: z.boolean().default(false),
     sort: z.enum(["newest", "oldest"]).default("newest"),
     dir,
   }),
@@ -286,6 +303,11 @@ export function matches<R extends Resource>(
         return false;
       if (p.supplierId && doc.supplierId !== p.supplierId) return false;
       if (p.dueOnly && num(doc.due) <= 0) return false;
+      if (
+        p.dueBy &&
+        (num(doc.due) <= 0 || !str(doc.dueDate) || str(doc.dueDate) > p.dueBy)
+      )
+        return false;
       return true;
     }
     case "expenses": {
@@ -358,6 +380,20 @@ export function matches<R extends Resource>(
       )
         return false;
       if (p.review && doc.review !== true) return false;
+      return true;
+    }
+    case "shortList": {
+      if (p.status === "wanted" && doc.status === "done") return false;
+      if (
+        p.status !== "wanted" &&
+        p.status !== "all" &&
+        doc.status !== p.status
+      )
+        return false;
+      if (p.customerId && doc.customerId !== p.customerId) return false;
+      if (p.productId && doc.productId !== p.productId) return false;
+      if (p.advanceOnly && !(num(doc.advance) > 0 && !doc.advanceSaleId))
+        return false;
       return true;
     }
     case "rxRecords": {
@@ -507,6 +543,10 @@ export function referenceTotals(
       break;
     case "payments":
       out.amount = sum("amount", (d) => d.status !== "voided");
+      break;
+    case "shortList":
+      // Advances still to be used (customer deposits waiting for their item).
+      out.advance = sum("advance", (d) => !d.advanceSaleId);
       break;
     case "returns":
       // Money back to customers and goods back to suppliers go opposite ways: never one sum.

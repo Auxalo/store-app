@@ -1,12 +1,14 @@
 "use client";
 
-import { Plus } from "lucide-react";
+import { ClipboardPen, Plus } from "lucide-react";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
 import { useShopCatalogIds } from "@/data/pharmacy";
 import type { Product } from "@/db/local/types";
+import { useCart } from "@/stores/cart";
+import { useCounterUi } from "@/stores/counter-ui";
 import type { CatalogHit } from "../catalog/search";
 import { AddToShopSheet } from "./add-to-shop-sheet";
 import { CatalogBanner, CatalogHitText, useCatalogSearch } from "./catalog-ui";
@@ -23,6 +25,7 @@ export function CatalogResults({
   limit = 12,
   testId = "catalog-results",
   showBanner = true,
+  shortList = false,
 }: {
   query: string;
   onAdded: (product: Product) => void;
@@ -30,6 +33,8 @@ export function CatalogResults({
   testId?: string;
   /** Show the "downloading" banner here (false: the screen shows it elsewhere). */
   showBanner?: boolean;
+  /** At the counter: each medicine can also go on the short list ("ঘাটতিতে যোগ"). */
+  shortList?: boolean;
 }) {
   const t = useTranslations("pharmacy.catalog");
   const { role } = useProfile();
@@ -42,6 +47,8 @@ export function CatalogResults({
   });
   const [picked, setPicked] = useState<CatalogHit | null>(null);
   const manager = can(role, "product.create");
+  const ts = useTranslations("pharmacy.shortList");
+  const openShortList = useCounterUi((s) => s.openShortList);
 
   // The sheet stays mounted while open, whatever the list does meanwhile.
   const sheet = (
@@ -65,7 +72,7 @@ export function CatalogResults({
       </p>
       <ul className="flex flex-col gap-1.5">
         {hits.map((hit) => (
-          <li key={hit.item.id}>
+          <li key={hit.item.id} className="flex gap-1.5">
             <button
               type="button"
               onClick={() => setPicked(hit)}
@@ -79,6 +86,27 @@ export function CatalogResults({
                 {manager ? t("addToShop") : t("quickAdd")}
               </span>
             </button>
+            {shortList ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const cart = useCart.getState();
+                  openShortList({
+                    name: hit.name,
+                    catalogId: hit.item.id,
+                    companyId: hit.item.companyId || null,
+                    customerId: cart.customerId,
+                    customerName: cart.customerName,
+                  });
+                }}
+                className="flex shrink-0 items-center rounded-xl border border-dashed px-2.5 text-primary hover:bg-muted/50"
+                aria-label={ts("add")}
+                title={ts("add")}
+                data-testid="catalog-hit-short-list"
+              >
+                <ClipboardPen className="size-4" aria-hidden />
+              </button>
+            ) : null}
           </li>
         ))}
       </ul>

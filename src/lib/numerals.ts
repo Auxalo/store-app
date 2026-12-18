@@ -10,6 +10,13 @@ export function bnToEn(input: string): string {
   return out;
 }
 
+/** Converts ASCII digits (0-9) to Bangla digits (০-৯). Other characters are untouched. */
+export function enToBn(input: string): string {
+  return input.replace(/[0-9]/g, (d) =>
+    String.fromCodePoint(BN_ZERO + Number(d)),
+  );
+}
+
 /**
  * A typed number as plain text: ASCII digits, no thousands separators, "." before the decimals.
  * A comma is the decimal mark when it is written the continental way: one comma with one or two

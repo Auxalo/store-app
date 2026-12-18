@@ -1,6 +1,7 @@
 import type { AnyBulkWriteOperation } from "mongodb";
 import { can } from "@/auth/permissions";
 import type { CommandPayload } from "@/commands/definitions";
+import { mrpRaiseVerdict } from "@/lib/batch-checks";
 import {
   type BatchStatus,
   batchIdentity,
@@ -731,6 +732,7 @@ export async function batchUpdate(
   ctx: ServerCtx,
   p: CommandPayload<"batch.update">,
 ): Promise<ApplyResult> {
+  let managerFix = false;
   const config: MasterConfig = {
     collection: "batches",
     criticalFields: ["mrp", "mrpPer"],
@@ -746,13 +748,27 @@ export async function batchUpdate(
       });
       if (!next) return { error: "INVALID_PAYLOAD" };
       if (was && comparePerBase(next, was) === 0) return {};
-      // Raising a printed price is the owner's alone.
+      // Raising a printed price is the owner's; a manager may fix a typo within 24 h of the
+      // purchase that created the batch, with a reason (plan §9.6). The purchase's time is its own
+      // record here; it and the fix are both dated by devices (an offline op keeps a past date),
+      // so the server's own clock must also be within the window (plus a grace for a late sync).
       if (
         was &&
         comparePerBase(next, was) > 0 &&
         !can(ctx.role, "settings.manage")
-      )
-        return { error: "FORBIDDEN" };
+      ) {
+        const verdict = mrpRaiseVerdict({
+          isOwner: false,
+          // A manager's raise says it is a fix (`mrpFix`), as the device does.
+          isManager: p.mrpFix === true && can(ctx.role, "stock.adjust"),
+          purchaseCreatedAt: await creatingPurchaseAt(ctx, batch),
+          now: ctx.opCreatedAt,
+          serverNow: new Date().toISOString(),
+          reason: p.reason,
+        });
+        if (verdict !== "ok") return { error: "FORBIDDEN" };
+        managerFix = true;
+      }
       return {
         also: {
           ...(was
@@ -781,10 +797,37 @@ export async function batchUpdate(
         oldValue: Object.fromEntries(
           Object.keys(applied).map((k) => [k, before[k] ?? null]),
         ),
-        newValue: { ...applied, reason: p.reason },
+        newValue: {
+          ...applied,
+          reason: p.reason,
+          ...(managerFix ? { mrpFix: true } : {}),
+        },
       });
     },
   );
+}
+
+/**
+ * When the purchase that created a batch was entered (its own record's `createdAt`), or null for a
+ * batch that did not come from a purchase (opening stock, a transfer, a sale's stub) or whose
+ * purchase was cancelled (as the device decides).
+ */
+async function creatingPurchaseAt(
+  ctx: ServerCtx,
+  batch: StoredBatch,
+): Promise<string | null> {
+  if (!batch.firstPurchaseId) return null;
+  const purchase = await ctx.db
+    .collection<{ _id: string; createdAt?: string; status?: string }>(
+      "purchases",
+    )
+    .findOne(
+      { _id: batch.firstPurchaseId, storeId: ctx.storeId },
+      { session: ctx.session, projection: { createdAt: 1, status: 1 } },
+    );
+  return purchase && purchase.status !== "voided"
+    ? (purchase.createdAt ?? null)
+    : null;
 }
 
 // ---------------------------------------------------------------------------------------------

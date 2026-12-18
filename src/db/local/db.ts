@@ -21,6 +21,7 @@ import type {
   Sale,
   SaleItem,
   Setting,
+  ShortListItem,
   StockMovement,
   Supplier,
 } from "./types";
@@ -51,6 +52,7 @@ export class StoreDB extends Dexie {
   batches!: EntityTable<Batch, "id">;
   pharmacyProducts!: EntityTable<PharmacyProduct, "id">;
   rxRecords!: EntityTable<RxRecord, "id">;
+  shortList!: EntityTable<ShortListItem, "id">;
   localUsers!: EntityTable<LocalUser, "userId">;
   outbox!: EntityTable<OutboxOp, "seq">;
   syncMeta!: EntityTable<MetaRow, "key">;
@@ -177,6 +179,13 @@ export class StoreDB extends Dexie {
     // `createdAt` the registers.
     this.version(10).stores({
       rxRecords: "id, saleId, createdAt, rxKey",
+    });
+
+    // v11: the short list ("ঘাটতি খাতা", pharmacy). A new table, so nothing on the device changes
+    // and nothing is re-downloaded. `status` serves the open rows (today's order), `createdAt` the
+    // list's order.
+    this.version(11).stores({
+      shortList: "id, status, createdAt",
     });
   }
 }

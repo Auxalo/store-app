@@ -282,6 +282,35 @@ describe("other lists", () => {
     expect(list({ from: "2026-10-02" })).toEqual(["e2"]);
   });
 
+  it("purchases still owed by a day (supplier dues, pharmacy): overdue and due soon only", () => {
+    const purchase = (id: string, f: Doc): Doc => ({
+      id,
+      date: "2026-12-01",
+      createdAt: `2026-12-01T0${id.length}:00:00.000Z`,
+      supplierId: "s1",
+      total: 1000,
+      due: 1000,
+      ...f,
+    });
+    const docs = [
+      purchase("a", { dueDate: "2026-12-05" }),
+      purchase("bb", { dueDate: "2026-12-10" }),
+      purchase("ccc", { dueDate: "2026-12-20" }),
+      purchase("dddd", { dueDate: "2026-12-05", due: 0 }),
+      purchase("eeeee", {}),
+    ];
+    const list = (input: Doc) =>
+      ids(
+        referenceList("purchases", docs, parseListParams("purchases", input)),
+      );
+    // The same rule as the server's filter (src/server/data/query.ts).
+    expect(list({ dueBy: "2026-12-10", sort: "oldest" })).toEqual(["a", "bb"]);
+    expect(list({}).length).toBe(5);
+    expect(() =>
+      parseListParams("purchases", { dueBy: "10/12/2026" }),
+    ).toThrow();
+  });
+
   it("payments filter by who paid, and movements by product and type", () => {
     const pay = [
       {

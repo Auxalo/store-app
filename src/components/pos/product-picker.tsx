@@ -55,6 +55,14 @@ const CatalogResults = dynamic(
     import("@/features/pharmacy/ui/pos-catalog").then((m) => m.CatalogResults),
   { ssr: false },
 );
+// "ঘাটতিতে যোগ" (add to the short list): a pharmacy's counter only.
+const AddToShortListButton = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/short-list-counter").then(
+      (m) => m.AddToShortListButton,
+    ),
+  { ssr: false },
+);
 const CatalogDownloadBanner = dynamic(
   () =>
     import("@/features/pharmacy/ui/pos-catalog").then(
@@ -363,12 +371,16 @@ export function ProductPicker({
           <CatalogResults
             query={q}
             showBanner={false}
+            shortList
             onAdded={(p) => {
               addProduct(p);
               setQuery("");
               refocusOnComputer(searchRef.current);
             }}
           />
+        ) : null}
+        {pharmacy && q && list.status === "ready" ? (
+          <AddToShortListButton query={q} prominent={items.length === 0} />
         ) : null}
       </div>
     </div>

@@ -7,6 +7,7 @@ import {
 import type { StoreDB } from "@/db/local/db";
 import { shopToday } from "@/db/local/queries/batches";
 import type { Batch, Product, StockMovement } from "@/db/local/types";
+import { mrpRaiseVerdict } from "@/lib/batch-checks";
 import {
   batchIdentity,
   batchIdFor,
@@ -484,9 +485,23 @@ export async function batchUpdate(
   if (!batch || batch.productId !== input.productId)
     throw new NotFoundError("batch");
   if (batch.status === "merged") throw new ConflictError("BATCH_MERGED");
-  // Raising a printed price is the owner's (a manager may only lower it).
-  if (raisesMrp(batch, input.changes) && !can(ctx.role, "settings.manage"))
-    throw new PermissionError("settings.manage");
+  // Raising a printed price is the owner's (a manager may only lower it), except a manager's fix
+  // (`mrpFix`, with a reason) within 24 h of the purchase that created the batch: a typo fixed while
+  // the owner is away (plan §9.6).
+  if (raisesMrp(batch, input.changes)) {
+    const purchase = batch.firstPurchaseId
+      ? await db.purchases.get(batch.firstPurchaseId)
+      : undefined;
+    const verdict = mrpRaiseVerdict({
+      isOwner: can(ctx.role, "settings.manage"),
+      isManager: input.mrpFix === true && can(ctx.role, "stock.adjust"),
+      purchaseCreatedAt:
+        purchase && purchase.status !== "voided" ? purchase.createdAt : null,
+      now,
+      reason: input.reason,
+    });
+    if (verdict !== "ok") throw new PermissionError("settings.manage");
+  }
   const next = batchUpdateFields(batch, input.changes, now);
   await db.batches.update(batch.id, {
     ...next,

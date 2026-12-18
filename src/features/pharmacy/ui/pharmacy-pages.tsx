@@ -40,6 +40,16 @@ const RegistersScreen = dynamic(
   { ssr: false, loading },
 );
 
+const OrdersScreen = dynamic(
+  () => import("./orders-screen").then((m) => m.OrdersScreen),
+  { ssr: false, loading },
+);
+
+const ShortListScreen = dynamic(
+  () => import("./short-list-screen").then((m) => m.ShortListScreen),
+  { ssr: false, loading },
+);
+
 function PharmacyOnly({
   permission,
   children,
@@ -106,6 +116,24 @@ export function RegistersPage() {
   return (
     <PharmacyOnly permission="report.view">
       <RegistersScreen />
+    </PharmacyOnly>
+  );
+}
+
+/** Today's order needs purchase.manage (the same as its endpoint, /api/pharmacy/orders). */
+export function OrdersPage() {
+  return (
+    <PharmacyOnly permission="purchase.manage">
+      <OrdersScreen />
+    </PharmacyOnly>
+  );
+}
+
+/** The short list is open to every staff member who sells (shortList.* needs sale.create). */
+export function ShortListPage() {
+  return (
+    <PharmacyOnly permission="sale.create">
+      <ShortListScreen />
     </PharmacyOnly>
   );
 }

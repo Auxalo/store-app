@@ -338,6 +338,24 @@ export function useCompleteSale(
       );
       state.setSaving(false);
       state.clear();
+      // A pharmacy customer's short-list advance (অগ্রিম) is store credit: once a sale used it for
+      // the item, the row is marked so it is not offered again. Best effort, after the sale.
+      if (pharmacyRef.current && input.customerId && creditUsed > 0) {
+        const productIds = [...new Set(lines.map((l) => l.productId))];
+        const mode =
+          useDataModeStore.getState().mode === "online" ? "online" : "offline";
+        void import("@/features/pharmacy/ui/counter/short-list-counter")
+          .then((m) =>
+            m.markShortListAdvancesUsed(run, {
+              mode,
+              saleId: attempt.saleId,
+              customerId: input.customerId,
+              productIds,
+              creditUsed,
+            }),
+          )
+          .catch(() => undefined);
+      }
       // The receipt of this sale prints the patient's name just typed (pharmacy), whoever sold it.
       onSold(attempt.saleId, rx?.patient?.name?.trim() || undefined);
     } catch (error) {

@@ -176,6 +176,10 @@ export async function ensureSyncIndexes(db: Db): Promise<void> {
       .collection("rxRecords")
       .createIndex({ storeId: 1, createdAt: -1, _id: -1 }),
     db.collection("rxRecords").createIndex({ storeId: 1, rxKey: 1 }),
+    // The short list (pharmacy): pulled by change number; the rows still wanted (a purchase closes
+    // them, today's order lists them).
+    db.collection("shortList").createIndex({ storeId: 1, syncSeq: 1 }),
+    db.collection("shortList").createIndex({ storeId: 1, status: 1 }),
     db.collection("purchases").createIndex({ storeId: 1, date: -1 }),
     db
       .collection("payments")

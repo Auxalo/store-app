@@ -618,6 +618,11 @@ export const preparePayload: {
     };
   },
 
+  // The short list: the handler checks that every id named is this shop's.
+  "shortList.add": passthrough,
+  "shortList.update": withBase,
+  "shortList.close": passthrough,
+
   "paymentMethod.save": async (ctx, input) => {
     const existing = await ctx.db
       .collection<{ _id: string; version?: number }>("settings")

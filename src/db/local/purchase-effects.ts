@@ -1,7 +1,8 @@
 import { derivedSellingPrice } from "@/lib/packs";
 import {
-  isPackPurchaseLine,
+  type LandedOptions,
   landedCosts,
+  landedLineFlags,
   linePurchasePrice,
   purchaseLineBase,
 } from "@/lib/purchase-math";
@@ -17,13 +18,9 @@ export interface PurchaseLineEffect {
   batchId?: string | null;
   mrp?: number;
   mrpPer?: number;
+  /** A cross-product bonus: the index of the paid line it came free with. */
+  bonusForLine?: number | null;
 }
-
-/**
- * A purchase line that carries more than a grocery line: a pack level, free goods or a batch (the
- * same rule as the server: see isPackPurchaseLine).
- */
-export const isPackLine = (l: PurchaseLineEffect) => isPackPurchaseLine(l);
 
 export interface ProductPriceChanges {
   purchasePrice?: number;
@@ -34,19 +31,28 @@ export interface ProductPriceChanges {
 
 /**
  * What a purchase (with "update costs" on) sets on each product, from its last line of the product:
- * the purchase price (a pack line: its landed cost over paid + free base units; a line that was
- * only free goods changes nothing), and the printed MRP the invoice gives (the selling price
- * follows it). The device handler and the overlay both use this, so they always agree.
+ * the purchase price (a line stored with its landed cost, see landedLineFlags: that cost over paid
+ * + free base units; a line of only free goods that took no share of any cost changes nothing),
+ * and the printed MRP the invoice gives (the selling price follows it). The device handler and the overlay both use this, so they always agree.
+ * `extraCost` and `options` are the purchase's (absent on older ones: 0, off), so the landed cost
+ * is the one its lines were stored with.
  */
 export function purchasePriceChanges(
   lines: readonly PurchaseLineEffect[],
   billDiscount: number,
+  extraCost = 0,
+  options: LandedOptions = {},
 ): Map<string, ProductPriceChanges> {
-  const landed = landedCosts(lines, billDiscount);
+  const landed = landedCosts(lines, billDiscount, extraCost, options);
+  const landedLine = landedLineFlags(lines, extraCost, options);
   const out = new Map<string, ProductPriceChanges>();
   lines.forEach((line, index) => {
     const changes = { ...out.get(line.productId) };
-    const purchasePrice = linePurchasePrice(line, landed[index]);
+    const purchasePrice = linePurchasePrice(
+      line,
+      landed[index],
+      landedLine[index],
+    );
     if (purchasePrice !== null) changes.purchasePrice = purchasePrice;
     if (line.mrp) {
       const mrpPer = line.mrpPer ?? 1;

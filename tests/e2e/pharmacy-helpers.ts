@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { expect, type Page } from "@playwright/test";
+import { openCart, search } from "./helpers";
 
 /**
  * Shared steps for the Phase 2 pharmacy specs (pharmacy-rx, pharmacy-discounts). The earlier
@@ -194,4 +195,113 @@ export async function billPercent(page: Page, percent: string) {
   await page.getByTestId("bill-percent-value").fill(percent);
   await page.getByTestId("bill-percent-apply").click();
   await expect(page.getByTestId("bill-percent-value")).toHaveCount(0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Phase 3 (ordering): catalog medicines with a company, suppliers with their purchasing terms.
+
+/**
+ * A catalog medicine added to the shop from the counter ("add to shop"): `box` strips of `strip`
+ * tablets, `mrp` for one strip. The sheet puts it in the cart; the cart is emptied again. Returns
+ * the shop product's name (the catalog's, as the sheet writes it).
+ */
+export async function addFromCatalog(
+  page: Page,
+  m: { query: string; hit: RegExp; box: string; strip: string; mrp: string },
+): Promise<string> {
+  await page.goto("/pos");
+  await expect(page.getByTestId("pos")).toBeVisible();
+  await search(page).fill(m.query);
+  const hit = page
+    .getByTestId("catalog-hit")
+    .filter({ hasText: m.hit })
+    .first();
+  await expect(hit).toBeVisible();
+  await hit.click();
+  const sheet = page.getByTestId("add-to-shop");
+  await expect(sheet).toBeVisible();
+  const name = (await sheet.getByTestId("add-name").inputValue()).trim();
+  await sheet.getByTestId("add-box").fill(m.box);
+  await sheet.getByTestId("add-strip").fill(m.strip);
+  await sheet.getByTestId("add-mrp").fill(m.mrp);
+  await sheet.getByTestId("add-save").click();
+  await expect(sheet).toHaveCount(0);
+  await openCart(page);
+  const cart = page.getByTestId("cart-panel");
+  await expect(cart.getByTestId("cart-line")).toHaveCount(1);
+  await cart.getByRole("button", { name: "মুছুন" }).click();
+  await expect(cart.getByTestId("cart-line")).toHaveCount(0);
+  await search(page).fill("");
+  return name;
+}
+
+/** The shop product's id, from the products list. */
+export async function productIdOf(page: Page, name: string): Promise<string> {
+  await page.goto("/products");
+  await page.getByTestId("product-row").filter({ hasText: name }).click();
+  await expect(page).toHaveURL(/\/products\/view\?id=/);
+  return new URL(page.url()).searchParams.get("id") as string;
+}
+
+export async function addSupplier(page: Page, name: string) {
+  await page.goto("/suppliers");
+  await page.getByRole("button", { name: "সরবরাহকারী যোগ করুন" }).click();
+  await page.getByLabel("নাম", { exact: true }).fill(name);
+  await page.getByRole("button", { name: "সংরক্ষণ" }).click();
+  await expect(
+    page.getByTestId("party-row").filter({ hasText: name }),
+  ).toBeVisible();
+}
+
+/** Opens a supplier's page from the suppliers list. */
+export async function openSupplier(page: Page, name: string) {
+  await page.goto("/suppliers");
+  await page
+    .getByTestId("party-row")
+    .filter({ hasText: name })
+    .getByRole("link")
+    .click();
+  await expect(page).toHaveURL(/\/suppliers\/view\?id=/);
+}
+
+/**
+ * A pharmacy supplier's purchasing terms (supplier page → "ক্রয়"): how their invoices print the TP,
+ * its VAT or commission %, and the catalog companies they bring.
+ */
+export async function setSupplierTerms(
+  page: Page,
+  name: string,
+  terms: {
+    mode: "ছাপানো TP" | "TP + ভ্যাট %" | "MRP থেকে কমিশন % বাদ";
+    vat?: string;
+    commission?: string;
+    /** Catalog companies, by a word of their name ("Square"). */
+    companies: string[];
+  },
+) {
+  await openSupplier(page, name);
+  const card = page.getByTestId("supplier-terms");
+  await expect(card).toBeVisible();
+  await card.getByTestId("supplier-tp-mode").click();
+  await page.getByRole("option", { name: terms.mode, exact: true }).click();
+  if (terms.vat) await card.getByTestId("supplier-vat").fill(terms.vat);
+  if (terms.commission)
+    await card.getByTestId("supplier-commission").fill(terms.commission);
+  const companies = card.getByTestId("supplier-companies");
+  for (const word of terms.companies) {
+    const company = new RegExp(word, "i");
+    await card.getByTestId("supplier-company-search").fill(word);
+    await companies
+      .getByRole("button")
+      .filter({ hasText: company })
+      .first()
+      .click();
+    await expect(
+      companies.getByTestId("supplier-company").filter({ hasText: company }),
+    ).toBeVisible();
+  }
+  await card.getByTestId("supplier-terms-save").click();
+  // Saved: the card starts again from the supplier as stored (nothing left to save).
+  await expect(card.getByTestId("supplier-terms-save")).toBeDisabled();
+  await expect(card.getByTestId("supplier-tp-mode")).toContainText(terms.mode);
 }

@@ -53,6 +53,8 @@ export async function allocSeq(
 export interface StoreSeqHead {
   businessType?: string;
   pharmacyGate?: unknown;
+  /** The sticky flag: the shop has pharmacy records (a purchase then closes short-list rows). */
+  hasPharmacyData?: boolean;
 }
 
 /** allocSeq, also returning the store's head as it is inside this transaction. */
@@ -76,7 +78,12 @@ export async function allocSeqWithStore(
       {
         returnDocument: "after",
         session,
-        projection: { syncSeq: 1, businessType: 1, pharmacyGate: 1 },
+        projection: {
+          syncSeq: 1,
+          businessType: 1,
+          pharmacyGate: 1,
+          hasPharmacyData: 1,
+        },
       },
     );
   if (!store) throw new Error("STORE_NOT_FOUND");
@@ -85,6 +92,7 @@ export async function allocSeqWithStore(
     store: {
       businessType: store.businessType,
       pharmacyGate: store.pharmacyGate,
+      hasPharmacyData: store.hasPharmacyData,
     },
   };
 }

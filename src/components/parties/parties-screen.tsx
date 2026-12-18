@@ -2,6 +2,7 @@
 
 import { zodResolver } from "@hookform/resolvers/zod";
 import { ChevronRight, Pencil, Plus, Trash2, Truck, Users } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -99,6 +100,15 @@ const FIELDS: Record<PartyKind, string[]> = {
   customer: ["name", "phone", "address", "notes"],
   supplier: ["name", "phone", "contactPerson", "email", "address", "notes"],
 };
+
+// A pharmacy's suppliers: what is overdue or due this week, above the list.
+const SupplierDuesSummary = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/supplier-pharmacy").then(
+      (m) => m.SupplierDuesSummary,
+    ),
+  { ssr: false },
+);
 
 type FormValues = Record<string, string>;
 
@@ -241,6 +251,8 @@ export function PartiesScreen({ kind }: { kind: PartyKind }) {
           </Button>
         }
       />
+
+      {kind === "supplier" && pharmacy ? <SupplierDuesSummary /> : null}
 
       {totals && totals.count > 0 ? (
         <div className="flex items-center justify-between text-sm text-muted-foreground">

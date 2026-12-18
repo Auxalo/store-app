@@ -25,6 +25,7 @@ const RESOURCES = new Set([
   "batches",
   "pharmacyProducts",
   "rxRecords",
+  "shortList",
 ]);
 
 type Key = readonly unknown[];
@@ -100,6 +101,25 @@ export function applyResultToCache(
             touched.has("stockMovements") ||
             touched.has("purchases") ||
             touched.has("batches")
+          );
+        case "reorder":
+          // Today's order (pharmacy): stock, batches, thresholds, medicine records, the short list
+          // and who brings which company.
+          return (
+            touched.has("products") ||
+            touched.has("batches") ||
+            touched.has("pharmacyProducts") ||
+            touched.has("stockMovements") ||
+            touched.has("shortList") ||
+            touched.has("suppliers")
+          );
+        case "supplier-dues":
+          return (
+            touched.has("suppliers") ||
+            touched.has("purchases") ||
+            touched.has("payments") ||
+            touched.has("ledgerEntries") ||
+            touched.has("returns")
           );
         case "movement-summary":
           return touched.has("stockMovements") || touched.has("products");

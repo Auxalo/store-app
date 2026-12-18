@@ -1,6 +1,5 @@
 import type { StoreDB } from "@/db/local/db";
 import {
-  isPackLine,
   purchasePriceChanges,
   purchaseStockIn,
 } from "@/db/local/purchase-effects";
@@ -17,6 +16,7 @@ import { divRound } from "@/lib/money";
 import { mrpOf } from "@/lib/packs";
 import {
   landedCosts,
+  landedLineFlags,
   purchaseLineBase,
   purchaseReturnValue,
 } from "@/lib/purchase-math";
@@ -172,13 +172,24 @@ export async function purchaseCreate(
   if (await db.purchases.get(rawInput.id))
     throw new AlreadyExistsError("purchase");
   const purchaseNo = await nextDocNo(db, ctx.deviceId, now, "P");
+  // Phase 3 (plan §7.1): VAT / transport on the invoice, the credit days' due date and the
+  // cross-product bonus toggle. Absent on every older and every grocery purchase: 0, none, off.
+  const extraCost = rawInput.extraCost ?? 0;
+  const landedOptions = { moveBonusValue: rawInput.moveBonusValue === true };
   const totals = purchaseTotals(
     rawInput.lines,
     rawInput.discount,
     rawInput.paid,
+    extraCost,
   );
-  // What each line really cost after every discount: what it adds to its batch's cost.
-  const landed = landedCosts(rawInput.lines, rawInput.discount);
+  // What each line really cost after every discount (and with its share of the extra cost): what
+  // it adds to its batch's cost.
+  const landed = landedCosts(
+    rawInput.lines,
+    rawInput.discount,
+    extraCost,
+    landedOptions,
+  );
   // Paid beyond the total can stay on the supplier's account: never more than that extra.
   const supplierHere = rawInput.supplierId
     ? await db.suppliers.get(rawInput.supplierId)
@@ -272,6 +283,9 @@ export async function purchaseCreate(
     );
   }
 
+  // Which lines keep their landed cost: packs, free goods and batches, and every line whose cost
+  // was moved by an extra cost or a cross-product bonus (the same rule as the server).
+  const landedLine = landedLineFlags(input.lines, extraCost, landedOptions);
   await db.purchaseItems.bulkAdd(
     input.lines.map((line, index) => ({
       id: `${input.id}:i${index}`,
@@ -287,7 +301,7 @@ export async function purchaseCreate(
         0,
         lineTotal(line.unitCost, line.qty) - line.discount,
       ),
-      ...(isPackLine(line)
+      ...(landedLine[index]
         ? {
             ...(line.factor !== 1 ? { factor: line.factor } : {}),
             ...(line.freeQty > 0 ? { freeQty: line.freeQty } : {}),
@@ -301,6 +315,9 @@ export async function purchaseCreate(
               : {}),
             ...(line.mrp ? { mrp: line.mrp, mrpPer: line.mrpPer ?? 1 } : {}),
             ...(line.boxBase ? { boxBase: line.boxBase } : {}),
+            ...(line.bonusForLine !== null && line.bonusForLine !== undefined
+              ? { bonusForLine: line.bonusForLine }
+              : {}),
             landed: landed[index],
           }
         : {}),
@@ -331,7 +348,12 @@ export async function purchaseCreate(
 
   // The product's purchase price (and printed MRP) become what this purchase says, from its last
   // line of the product that was paid for.
-  const costs = purchasePriceChanges(input.lines, input.discount);
+  const costs = purchasePriceChanges(
+    input.lines,
+    input.discount,
+    extraCost,
+    landedOptions,
+  );
   const stockIn = purchaseStockIn(input.lines);
   for (const [productId, qty] of stockIn) {
     if (!live.has(productId)) continue;
@@ -392,6 +414,10 @@ export async function purchaseCreate(
           })),
         }
       : {}),
+    // Only when given, so a grocery purchase is stored exactly as before.
+    ...(extraCost > 0 ? { extraCost } : {}),
+    ...(input.dueDate ? { dueDate: input.dueDate } : {}),
+    ...(landedOptions.moveBonusValue ? { moveBonusValue: true } : {}),
     createdAt: now,
     updatedAt: now,
     createdBy: ctx.actorUserId,

@@ -84,6 +84,15 @@ async function candidates(
       return table.where("catalogId").equals(q.catalogId).toArray();
   }
 
+  // The short list: the rows still wanted (most of the time, a few) through the status index.
+  if (resource === "shortList") {
+    const status = (params as { status?: string }).status;
+    if (status === "wanted")
+      return table.where("status").anyOf(["open", "ordered"]).toArray();
+    if (status && status !== "all")
+      return table.where("status").equals(status).toArray();
+  }
+
   // One sale's prescription: through its index.
   if (resource === "rxRecords" && (params as { saleId?: string }).saleId)
     return table

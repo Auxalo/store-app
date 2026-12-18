@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { MAX_COMMISSION_BP, MAX_VAT_BP, TP_MODES } from "@/lib/tp-modes";
 import { idSchema } from "./common";
 
 const text = (max: number) => z.string().trim().max(max);
@@ -11,6 +12,15 @@ const shape = {
   address: text(200),
   contactPerson: text(120),
   notes: text(500),
+  // Pharmacy purchasing (plan §7.3, §13.2; Phase 3). All optional: a grocery supplier has none.
+  /** The TP cell's mode, remembered for this supplier (src/lib/tp-modes.ts). */
+  tpMode: z.enum(TP_MODES),
+  /** The supplier's default VAT on TP, basis points (2.4% = 240), for mode "tpVat". */
+  vatBp: z.number().int().min(0).max(MAX_VAT_BP),
+  /** The supplier's default commission off MRP, basis points (12% = 1200), for mode "mrpLess". */
+  commissionBp: z.number().int().min(0).max(MAX_COMMISSION_BP),
+  /** The manufacturers (catalog company ids) this supplier brings: today's order, company returns. */
+  companyIds: z.array(z.string().trim().min(1).max(64)).max(100),
 };
 
 export const supplierFieldsSchema = z.object({
@@ -20,6 +30,10 @@ export const supplierFieldsSchema = z.object({
   address: shape.address.default(""),
   contactPerson: shape.contactPerson.default(""),
   notes: shape.notes.default(""),
+  tpMode: shape.tpMode.optional(),
+  vatBp: shape.vatBp.optional(),
+  commissionBp: shape.commissionBp.optional(),
+  companyIds: shape.companyIds.optional(),
 });
 
 export const supplierChangesSchema = z

@@ -29,7 +29,7 @@ import {
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCommand, useRecord } from "@/data/hooks";
 import type { Party, PartyKind } from "@/db/local/queries/customers";
-import type { LedgerEntry } from "@/db/local/types";
+import type { LedgerEntry, Supplier } from "@/db/local/types";
 import { useBusinessType } from "@/hooks/use-business-type";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { useFormat } from "@/i18n/use-format";
@@ -55,6 +55,22 @@ const RepeatLastBillButton = dynamic(
   () =>
     import("@/features/pharmacy/ui/counter/repeat-bill").then(
       (m) => m.RepeatLastBillButton,
+    ),
+  { ssr: false },
+);
+
+// A pharmacy's supplier: TP mode, VAT / commission, the companies they bring, and pay-by dates.
+const SupplierTermsCard = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/supplier-pharmacy").then(
+      (m) => m.SupplierTermsCard,
+    ),
+  { ssr: false },
+);
+const SupplierDuesCard = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/supplier-pharmacy").then(
+      (m) => m.SupplierDuesCard,
     ),
   { ssr: false },
 );
@@ -220,6 +236,16 @@ export function PartyDetailScreen({ kind }: { kind: PartyKind }) {
           ) : null}
         </CardContent>
       </Card>
+
+      {kind === "supplier" && pharmacy ? (
+        <>
+          <SupplierDuesCard supplierId={party.id} />
+          <SupplierTermsCard
+            key={`${party.id}:${party.version}`}
+            supplier={party as Supplier}
+          />
+        </>
+      ) : null}
 
       <Card>
         <CardHeader>

@@ -28,8 +28,8 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { Skeleton } from "@/components/ui/skeleton";
-import { useCommand } from "@/data/hooks";
-import type { Batch, Product } from "@/db/local/types";
+import { useCommand, useRecord } from "@/data/hooks";
+import type { Batch, Product, Purchase } from "@/db/local/types";
 import {
   useExpiryText,
   useProductBatches,
@@ -37,6 +37,7 @@ import {
 } from "@/hooks/use-batches";
 import { usePackQty } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { mrpRaiseVerdict } from "@/lib/batch-checks";
 import {
   avgCost,
   batchIdentity,
@@ -363,6 +364,28 @@ function ActionForm({
   const [batchNo, setBatchNo] = useState(source?.batchNo ?? "");
   const [expiryInput, setExpiryInput] = useState("");
   const [saving, setSaving] = useState(false);
+  // A manager may raise the MRP within 24 h of the purchase that created the batch (a typo fixed
+  // while the owner is away, plan §9.6), with a reason: the handlers' own rule (mrpRaiseVerdict).
+  const fixable =
+    action.kind === "mrp" &&
+    !owner &&
+    can(role, "stock.adjust") &&
+    can(role, "purchase.manage") &&
+    !!source?.firstPurchaseId;
+  const creating = useRecord(
+    "purchases",
+    fixable ? (source?.firstPurchaseId ?? null) : null,
+  ).record as Purchase | undefined;
+  const managerFix =
+    fixable &&
+    mrpRaiseVerdict({
+      isOwner: false,
+      isManager: true,
+      purchaseCreatedAt:
+        creating && creating.status !== "voided" ? creating.createdAt : null,
+      now: new Date().toISOString(),
+      reason: "-",
+    }) === "ok";
 
   // Where stock can go: the other batches of the product (not the source), and the pool.
   const targets = batches.filter(
@@ -409,6 +432,8 @@ function ActionForm({
               productId: product.id,
               changes: { mrp, mrpPer: anchor?.mrpPer ?? 1 },
               reason,
+              // A raise by a manager is their 24 h fix (lowering needs none).
+              ...(managerFix && raising ? { mrpFix: true } : {}),
             },
             { baseVersion: source.version },
           );
@@ -533,7 +558,7 @@ function ActionForm({
     (action.kind !== "mrp" ||
       (mrp !== null &&
         mrp > 0 &&
-        (!raising || (owner && reason.trim() !== "")))) &&
+        (!raising || ((owner || managerFix) && reason.trim() !== "")))) &&
     (action.kind !== "correct" ||
       (typeof parsedExpiry === "string" &&
         (owner || parsedExpiry <= (source?.expiry ?? ""))));
@@ -611,7 +636,14 @@ function ActionForm({
               aria-label={t("newMrp")}
               data-testid="batch-mrp"
             />
-            {raising && !owner ? (
+            {raising && !owner && managerFix ? (
+              <p
+                className="text-xs text-amber-600"
+                data-testid="mrp-fix-manager"
+              >
+                {t("mrpFixManager")}
+              </p>
+            ) : raising && !owner ? (
               <p className="text-xs text-destructive">{t("mrpUpOwner")}</p>
             ) : raising ? (
               <p className="text-xs text-amber-600">{t("mrpUpReason")}</p>

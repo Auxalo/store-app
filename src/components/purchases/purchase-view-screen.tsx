@@ -20,6 +20,10 @@ import type { Purchase, PurchaseItem, ReturnDoc } from "@/db/local/types";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { cn } from "@/lib/utils";
+import { openPurchaseOf } from "@/reports/supplier-dues";
+import { useSupplierDues } from "@/reports/use-ordering";
+import { useDueText } from "./due-text";
 import { VoidPurchaseDialog } from "./void-purchase-dialog";
 
 function Row({
@@ -34,6 +38,36 @@ function Row({
       <dt className="text-muted-foreground">{label}</dt>
       <dd className="min-w-0 text-end font-medium">{children}</dd>
     </div>
+  );
+}
+
+/**
+ * Under the pay-by date: "due in 5 days" / "3 days overdue", only while this purchase is still owed.
+ * What it left owed when entered (`due`) never changes when the supplier is paid later, so this
+ * reads the supplier dues report (the balance spread over the newest purchases, the same as the
+ * supplier's dues card) and says nothing once the purchase is paid off.
+ */
+function PurchaseDueState({
+  purchaseId,
+  supplierId,
+}: {
+  purchaseId: string;
+  supplierId: string;
+}) {
+  const dueText = useDueText();
+  const dues = useSupplierDues();
+  const open = openPurchaseOf(dues, supplierId, purchaseId);
+  if (!open || open.days === null) return null;
+  return (
+    <span
+      className={cn(
+        "block text-xs font-normal",
+        open.days < 0 ? "text-destructive" : "text-muted-foreground",
+      )}
+      data-testid="purchase-due-state"
+    >
+      {dueText(open.days)}
+    </span>
   );
 }
 
@@ -168,12 +202,28 @@ export function PurchaseViewScreen() {
             {p.discount > 0 ? (
               <Row label={t("purchases.discount")}>−{f.money(p.discount)}</Row>
             ) : null}
+            {(p.extraCost ?? 0) > 0 ? (
+              <Row label={t("purchases.extraCost")}>
+                +{f.money(p.extraCost ?? 0)}
+              </Row>
+            ) : null}
             <Row label={t("purchases.total")}>{f.money(p.total)}</Row>
             <Row label={t("purchases.paid")}>
               {f.money(p.paid)} · {methods.name(p.paymentMethod)}
             </Row>
             {p.due > 0 ? (
               <Row label={t("purchases.dueAtPurchase")}>{f.money(p.due)}</Row>
+            ) : null}
+            {p.dueDate ? (
+              <Row label={t("purchases.payBy")}>
+                {f.date(p.dueDate)}
+                {p.due > 0 && !voided && p.supplierId ? (
+                  <PurchaseDueState
+                    purchaseId={p.id}
+                    supplierId={p.supplierId}
+                  />
+                ) : null}
+              </Row>
             ) : null}
             {p.notes ? <Row label={t("purchases.notes")}>{p.notes}</Row> : null}
           </dl>

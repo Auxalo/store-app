@@ -4,6 +4,7 @@ import { stockQty } from "@/lib/packs";
 import { resolveSplit } from "@/lib/refund";
 import { computeTotals, qtyByProduct } from "@/lib/sale-math";
 import { derivedSearchFields } from "@/lib/search-fields";
+import type { ShortListStatus } from "@/lib/short-list";
 import { purchaseTotals } from "@/schemas/purchase";
 import { returnTotal } from "@/schemas/return";
 import type { WireDoc } from "@/schemas/sync";
@@ -20,6 +21,10 @@ import {
   noteHiddenPatient,
   rxRecordOnDevice,
 } from "./rx-patients";
+import {
+  shortListChangeFields,
+  shortListCloseFields,
+} from "./short-list-effects";
 import type { Batch, OutboxOp, OutboxStatus, StockMovement } from "./types";
 
 /** Operations whose effect the device still shows but the server has not confirmed. */
@@ -125,6 +130,10 @@ function overlay(doc: Doc, op: OutboxOp): Doc {
             ...bump,
           }
         : doc;
+    case "shortList.add":
+    case "shortList.update":
+    case "shortList.close":
+      return overlayShortList(doc, op);
     case "purchase.create":
       return overlayPurchase(doc, op);
     case "saleReturn.create":
@@ -218,12 +227,18 @@ function overlayPurchase(doc: Doc, op: OutboxOp): Doc {
     paid: number;
     toAccount?: number;
     updateCosts: boolean;
+    extraCost?: number;
+    moveBonusValue?: boolean;
   };
   const bump = { version: doc.version + 1, updatedAt: op.createdAt };
+  // Absent on older purchases (and every grocery one): no extra cost, bonus value not moved.
+  const extraCost = p.extraCost ?? 0;
   const qty = purchaseStockIn(p.lines).get(doc.id);
   if (qty !== undefined) {
     const changes = p.updateCosts
-      ? (purchasePriceChanges(p.lines, p.discount).get(doc.id) ?? {})
+      ? (purchasePriceChanges(p.lines, p.discount, extraCost, {
+          moveBonusValue: p.moveBonusValue === true,
+        }).get(doc.id) ?? {})
       : {};
     return {
       ...doc,
@@ -235,13 +250,57 @@ function overlayPurchase(doc: Doc, op: OutboxOp): Doc {
   }
   if (p.supplierId === doc.id) {
     // (The extra kept on the account comes off what we owe too: it can leave an advance.)
-    const { due } = purchaseTotals(p.lines, p.discount, p.paid);
+    const { due } = purchaseTotals(p.lines, p.discount, p.paid, extraCost);
     const change = due - (p.toAccount ?? 0);
     return change !== 0
       ? { ...doc, balance: (doc.balance as number) + change, ...bump }
       : doc;
   }
   return doc;
+}
+
+/**
+ * The short list ("ঘাটতি খাতা", pharmacy). An added row is the server's once it has it (a create);
+ * its advance is the customer's deposit, so their balance goes down by it, like `payment.collect`
+ * (the payment `${id}:adv` itself is created by the operation). An edit replays its changes, and a
+ * close marks the rows still wanted "done". The same rules as the device handler
+ * (src/commands/local/short-list.ts).
+ */
+function overlayShortList(doc: Doc, op: OutboxOp): Doc {
+  const bump = { version: doc.version + 1, updatedAt: op.createdAt };
+  switch (op.type) {
+    case "shortList.add": {
+      const p = op.payload as { customerId?: string | null; advance?: number };
+      const advance = p.advance ?? 0;
+      return advance > 0 && p.customerId === doc.id
+        ? { ...doc, balance: (doc.balance as number) - advance, ...bump }
+        : doc;
+    }
+    case "shortList.update": {
+      const p = op.payload as { id: string; changes: Record<string, unknown> };
+      if (p.id !== doc.id) return doc;
+      return {
+        ...doc,
+        ...shortListChangeFields(
+          doc.status as ShortListStatus,
+          p.changes,
+          op.createdAt,
+        ),
+        ...bump,
+      };
+    }
+    case "shortList.close": {
+      const p = op.payload as { ids: string[]; purchaseId?: string | null };
+      if (!p.ids.includes(doc.id) || doc.status === "done") return doc;
+      return {
+        ...doc,
+        ...shortListCloseFields(p.purchaseId ?? null, op.createdAt),
+        ...bump,
+      };
+    }
+    default:
+      return doc;
+  }
 }
 
 /** A return puts goods back (sales) or sends them back (purchases), and may settle against the balance. */

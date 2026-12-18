@@ -23,6 +23,7 @@ import type {
   ReturnDoc,
   RxRecord,
   Sale,
+  ShortListItem,
   StockMovement,
   Supplier,
 } from "@/db/local/types";
@@ -74,6 +75,7 @@ export interface RecordOf {
   batches: Batch;
   pharmacyProducts: PharmacyProduct;
   rxRecords: RxRecord;
+  shortList: ShortListItem;
 }
 
 export type ListStatus = "loading" | "ready" | "error";

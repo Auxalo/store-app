@@ -50,6 +50,7 @@ import {
   saleCreate,
   saleVoid,
 } from "./sales";
+import { shortListAdd, shortListClose, shortListUpdate } from "./short-list";
 import { unitSave } from "./units";
 
 export interface LocalContext {
@@ -206,6 +207,12 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     purchaseReturnCreate(db, ctx, input, now),
   "return.void": (db, ctx, input, now) => returnVoid(db, ctx, input, now),
   "purchase.void": (db, ctx, input, now) => purchaseVoid(db, ctx, input, now),
+
+  "shortList.add": (db, ctx, input, now) => shortListAdd(db, ctx, input, now),
+  "shortList.update": (db, ctx, input, now) =>
+    shortListUpdate(db, ctx, input, now),
+  "shortList.close": (db, ctx, input, now) =>
+    shortListClose(db, ctx, input, now),
 
   "unit.save": (db, ctx, input, now) => unitSave(db, ctx, input, now),
   "paymentMethod.save": (db, ctx, input, now) =>

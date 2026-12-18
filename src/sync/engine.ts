@@ -66,6 +66,7 @@ const NOT_YET = new Set(["UNSUPPORTED_SCHEMA_VERSION"]);
 export const undoneByRemoving = (op: Pick<OutboxOp, "type" | "payload">) =>
   op.type.endsWith(".create") ||
   op.type === "medicine.quickAdd" ||
+  op.type === "shortList.add" ||
   (op.type === "setting.set" &&
     (op.payload as { baseVersion?: number } | null)?.baseVersion === 0);
 

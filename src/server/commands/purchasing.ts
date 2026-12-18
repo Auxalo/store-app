@@ -11,8 +11,8 @@ import { NO_EXPIRY } from "@/lib/expiry";
 import { divRound } from "@/lib/money";
 import { derivedSellingPrice, mrpOf } from "@/lib/packs";
 import {
-  isPackPurchaseLine,
   landedCosts,
+  landedLineFlags,
   linePurchasePrice,
   purchaseLineBase,
   purchaseReturnValue,
@@ -37,7 +37,7 @@ import { purchaseTotals } from "@/schemas/purchase";
 import { returnTotal } from "@/schemas/return";
 import type { WireChange } from "@/schemas/sync";
 import { writeAudit } from "../audit";
-import { allocSeq } from "../sync/txn";
+import { allocSeq, allocSeqWithStore } from "../sync/txn";
 import {
   BatchWriter,
   batchesOfProducts,
@@ -49,6 +49,7 @@ import {
 } from "./batches";
 import { type StoredDoc, toWire } from "./master-data";
 import type { StoredMovement } from "./products";
+import { closeRowsForPurchase } from "./short-list";
 import type { ApplyResult, ServerCtx } from "./types";
 
 type Doc = Record<string, unknown> & { _id: string };
@@ -208,6 +209,7 @@ function productChangesOf(
   p: CommandPayload<"purchase.create">,
   products: Map<string, StoredDoc>,
   landed: number[],
+  landedLine: boolean[],
 ): {
   newCost: Map<string, number>;
   sets: Map<string, Record<string, unknown>>;
@@ -221,7 +223,7 @@ function productChangesOf(
     if (product.stockStatus === "uncounted") set.stockStatus = "tracked";
     if (p.updateCosts) {
       // (A line that is only free goods says nothing about what the product costs.)
-      const cost = linePurchasePrice(l, landed[i]);
+      const cost = linePurchasePrice(l, landed[i], landedLine[i]);
       if (cost !== null) newCost.set(l.productId, cost);
       // The MRP on this invoice is the product's default for the next sale and purchase (older
       // batches keep their own).
@@ -283,8 +285,15 @@ export async function purchaseCreate(
       : { status: "rejected", error: "ID_COLLISION" };
   }
 
-  const totals = purchaseTotals(p.lines, p.discount, p.paid);
-  const landed = landedCosts(p.lines, p.discount);
+  // Extra on the invoice (VAT, transport) is part of the total and of the lines' landed cost; a
+  // cross-product bonus may take a share of its paid line's cost (both absent: as before).
+  const extraCost = p.extraCost ?? 0;
+  const totals = purchaseTotals(p.lines, p.discount, p.paid, extraCost);
+  const landedOptions = { moveBonusValue: p.moveBonusValue === true };
+  const landed = landedCosts(p.lines, p.discount, extraCost, landedOptions);
+  // Packs, free goods, batches, and every line an extra cost or a moved bonus reached: stored with
+  // their landed cost and repricing their product from it (the device's rule too).
+  const landedLine = landedLineFlags(p.lines, extraCost, landedOptions);
   const products = await liveProducts(ctx, [
     ...new Set(p.lines.map((l) => l.productId)),
   ]);
@@ -429,7 +438,7 @@ export async function purchaseCreate(
   for (const r of rows)
     if (r.type === "purchase")
       deltas.set(r.productId, (deltas.get(r.productId) ?? 0) + r.qtyDelta);
-  const { newCost, sets } = productChangesOf(p, products, landed);
+  const { newCost, sets } = productChangesOf(p, products, landed, landedLine);
   const supplier =
     totals.due > 0 ? await liveParty(ctx, "supplier", p.supplierId) : null;
   // Paid beyond the total can stay on the supplier's account: never more than that extra.
@@ -438,13 +447,14 @@ export async function purchaseCreate(
       ? Math.min(p.toAccount, Math.max(0, p.paid - totals.paid))
       : 0;
 
-  let seq = await allocSeq(
+  const counter = await allocSeqWithStore(
     ctx.db,
     ctx.session,
     ctx.storeId,
     1 + rows.length + (writer?.size ?? 0) + deltas.size + (supplier ? 2 : 0),
     writer?.flags,
   );
+  let seq = counter.seq;
   const docs: WireChange[] = [];
 
   const purchase = {
@@ -467,11 +477,15 @@ export async function purchaseCreate(
     due: totals.due,
     paymentMethod: p.paymentMethod,
     notes: p.notes,
+    // Phase 3 fields, kept only when they say something (a grocery purchase is stored as before).
+    ...(extraCost > 0 ? { extraCost } : {}),
+    ...(p.dueDate ? { dueDate: p.dueDate } : {}),
+    ...(p.moveBonusValue ? { moveBonusValue: true } : {}),
     itemCount: p.lines.length,
     items: p.lines.map((l, index) => {
       // A pack, free goods or a batch: the line keeps what returns and voids need (factor, free
       // units, its batch and its landed cost). A grocery line is stored as before.
-      const pharmacy = isPackPurchaseLine(l);
+      const pharmacy = landedLine[index];
       const batchId = itemBatch.get(index) ?? null;
       return {
         id: `${p.id}:i${index}`,
@@ -499,6 +513,9 @@ export async function purchaseCreate(
               ...(l.mrp ? { mrp: l.mrp, mrpPer: l.mrpPer ?? 1 } : {}),
               ...(l.boxBase ? { boxBase: l.boxBase } : {}),
             }
+          : {}),
+        ...(typeof l.bonusForLine === "number"
+          ? { bonusForLine: l.bonusForLine }
           : {}),
         ...(itemFlags.has(index) ? { flags: itemFlags.get(index) } : {}),
       };
@@ -562,6 +579,18 @@ export async function purchaseCreate(
     });
     if (payment.status === "applied") docs.push(...payment.docs);
   }
+  // A pharmacy's short list: the rows still wanted for what came in are done (plan §7.6). The
+  // flag comes with the counter write above, so a grocery purchase reads nothing more.
+  if (counter.store.hasPharmacyData === true)
+    docs.push(
+      ...(await closeRowsForPurchase(
+        ctx,
+        p.id,
+        p.lines
+          .filter((l) => products.has(l.productId))
+          .map((l) => l.productId),
+      )),
+    );
   for (const r of redirected)
     await writeAudit(ctx, {
       action: "purchase.batchIdRedirected",

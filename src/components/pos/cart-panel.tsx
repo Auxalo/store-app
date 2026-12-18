@@ -71,6 +71,14 @@ const BillPercentButton = dynamic(
     ),
   { ssr: false },
 );
+// How much of the customer's store credit is an advance left on the short list (a pharmacy).
+const ShortListAdvanceNote = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/short-list-counter").then(
+      (m) => m.ShortListAdvanceNote,
+    ),
+  { ssr: false },
+);
 
 /** Rounds the total up to the next note a customer would hand over (the currency's usual notes). */
 function suggestions(total: number, notes: readonly number[]): number[] {
@@ -394,6 +402,7 @@ export function CartPanel({
             />
             <label htmlFor="use-credit" className="min-w-0 flex-1">
               {t("pos.useCredit", { value: f.money(cart.credit) })}
+              {pharmacy ? <ShortListAdvanceNote /> : null}
             </label>
           </div>
         ) : null}

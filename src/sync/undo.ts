@@ -3,6 +3,7 @@ import { opOwns } from "@/db/local/op-records";
 import type { OutboxOp } from "@/db/local/types";
 import { pharmacyProductId } from "@/lib/catalog";
 import { rxRecordId } from "@/lib/rx";
+import { shortListAdvanceId } from "@/lib/short-list";
 
 /**
  * When the server refuses an operation (or the person discards it), the device must go back to
@@ -42,6 +43,9 @@ const HAS_EFFECTS = new Set([
   "medicine.create",
   "medicine.quickAdd",
   "product.rebase",
+  // Pharmacy (Phase 3): a short-list row's advance, a customer payment `${id}:adv` (its ledger
+  // entry `${id}:adv:l` moved the customer's balance).
+  "shortList.add",
 ]);
 
 /**
@@ -194,6 +198,9 @@ export async function undoLocalEffects(
   }
   if (op.type === "payment.collect" || op.type === "payment.pay")
     await db.payments.delete(root);
+  // A short-list row that was not added: its advance was not paid either.
+  if (op.type === "shortList.add")
+    await db.payments.delete(shortListAdvanceId(root));
 
   // A cancelled payment that was not cancelled after all: the payment is active again.
   if (op.type === "payment.void") {
