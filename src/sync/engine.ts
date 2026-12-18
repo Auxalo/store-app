@@ -65,6 +65,8 @@ const NOT_YET = new Set(["UNSUPPORTED_SCHEMA_VERSION"]);
  */
 export const undoneByRemoving = (op: Pick<OutboxOp, "type" | "payload">) =>
   op.type.endsWith(".create") ||
+  // A company-return settlement is a record of its own in `returns` (Phase 4).
+  op.type === "purchaseReturn.settle" ||
   op.type === "medicine.quickAdd" ||
   op.type === "shortList.add" ||
   (op.type === "setting.set" &&
@@ -280,6 +282,7 @@ export async function pullAll(
   let cursor = (await getMeta(db, "cursor")) ?? 0;
   let pages = 0;
   let docs = 0;
+  let complete = false;
 
   while (pages < MAX_PAGES_PER_RUN) {
     const before = Date.now();
@@ -306,8 +309,14 @@ export async function pullAll(
     pages++;
     cursor = page.cursor;
     options.onProgress?.(cursor);
-    if (!page.hasMore) break;
+    if (!page.hasMore) {
+      complete = true;
+      break;
+    }
   }
+  // A completed download (nothing more waiting on the server): what a stock count needs to be
+  // fresh (src/lib/stock-count.ts countBlock).
+  if (complete) await setMeta(db, "lastPullAt", Date.now());
   return { pages, docs };
 }
 

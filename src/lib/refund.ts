@@ -211,7 +211,8 @@ export function isFullyReturned(
 
 /**
  * How a refund is settled: part comes off what the customer owes (or what the shop owes a supplier),
- * and the rest is handed over in cash. `credited + cashBack` is always the whole refund.
+ * and the rest is handed over in cash. `credited + cashBack` is the whole refund (both 0 for a company
+ * return made with settlement "later", whose money comes with its settlements).
  */
 export interface Split {
   cashBack: number;
@@ -284,9 +285,10 @@ export function splitFor(
  */
 export function resolveSplit(
   total: number,
-  asked: { cashBack?: number; settlement?: "cash" | "credit" },
+  asked: { cashBack?: number; settlement?: "cash" | "credit" | "later" },
   hasParty: boolean,
 ): Split {
+  if (asked.settlement === "later") return { cashBack: 0, credited: 0 };
   if (!hasParty) return { cashBack: total, credited: 0 };
   const cashBack =
     typeof asked.cashBack === "number"
@@ -297,13 +299,18 @@ export function resolveSplit(
   return { cashBack, credited: total - cashBack };
 }
 
-/** The split of a saved return, new or old. */
+/**
+ * The split of a saved return, new or old. A company return made with settlement "later" (plan
+ * §9.3) moved no money when it was made: both parts are 0, and its money comes with its
+ * settlements (src/lib/company-returns.ts).
+ */
 export function returnSplit(ret: {
   total: number;
   cashBack?: number;
   credited?: number;
-  settlement?: "cash" | "credit";
+  settlement?: "cash" | "credit" | "later";
 }): Split {
+  if (ret.settlement === "later") return { cashBack: 0, credited: 0 };
   if (typeof ret.cashBack === "number") {
     const cashBack = Math.min(ret.total, Math.max(0, ret.cashBack));
     return { cashBack, credited: ret.total - cashBack };
@@ -315,7 +322,7 @@ export function returnSplit(ret: {
 
 export interface EarlierReturn {
   lines: ReturnedLine[];
-  settlement?: "cash" | "credit";
+  settlement?: "cash" | "credit" | "later";
   cashBack?: number;
   credited?: number;
   restock?: boolean;

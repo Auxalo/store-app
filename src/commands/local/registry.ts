@@ -18,6 +18,10 @@ import {
   stockAdjust,
   stockOpening,
 } from "./batches";
+import {
+  purchaseReturnSettle,
+  purchaseReturnSettleVoid,
+} from "./company-returns";
 import { drawerSet } from "./drawer";
 import {
   keepMedicineBatches,
@@ -51,6 +55,7 @@ import {
   saleVoid,
 } from "./sales";
 import { shortListAdd, shortListClose, shortListUpdate } from "./short-list";
+import { stockCount } from "./stock-count";
 import { unitSave } from "./units";
 
 export interface LocalContext {
@@ -173,6 +178,7 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
 
   "stock.adjust": (db, ctx, input, now) => stockAdjust(db, ctx, input, now),
   "stock.opening": (db, ctx, input, now) => stockOpening(db, ctx, input, now),
+  "stock.count": (db, ctx, input, now) => stockCount(db, ctx, input, now),
   "batch.update": (db, ctx, input, now) => batchUpdate(db, ctx, input, now),
   "batch.transfer": (db, ctx, input, now) => batchTransfer(db, ctx, input, now),
   "batch.merge": (db, ctx, input, now) => batchMerge(db, ctx, input, now),
@@ -205,6 +211,10 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     saleReturnCreate(db, ctx, input, now),
   "purchaseReturn.create": (db, ctx, input, now) =>
     purchaseReturnCreate(db, ctx, input, now),
+  "purchaseReturn.settle": (db, ctx, input, now) =>
+    purchaseReturnSettle(db, ctx, input, now),
+  "purchaseReturn.settleVoid": (db, ctx, input, now) =>
+    purchaseReturnSettleVoid(db, ctx, input, now),
   "return.void": (db, ctx, input, now) => returnVoid(db, ctx, input, now),
   "purchase.void": (db, ctx, input, now) => purchaseVoid(db, ctx, input, now),
 

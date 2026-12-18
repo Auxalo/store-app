@@ -9,6 +9,7 @@ const VOIDS: ReadonlySet<string> = new Set([
   "payment.void",
   "return.void",
   "purchase.void",
+  "purchaseReturn.settleVoid",
 ]);
 
 /**
@@ -22,7 +23,11 @@ export function opOwns(
 ): boolean {
   const root = op.entityId;
   if (!recordId.startsWith(`${root}:`)) return false;
-  const isVoidRecord = recordId.startsWith(`${root}:v`);
+  // A company-return settlement's replacement purchase is `${root}:pu`: its movements are
+  // `${root}:pu:m${i}` (the settlement's) and, once the settlement is cancelled, `${root}:pu:vm${i}`
+  // (the cancellation's, under the purchase-void rules), beside its ledger `${root}:l` / `${root}:vl`.
+  const isVoidRecord =
+    recordId.startsWith(`${root}:v`) || recordId.startsWith(`${root}:pu:v`);
   return VOIDS.has(op.type) ? isVoidRecord : !isVoidRecord;
 }
 

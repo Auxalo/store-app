@@ -54,15 +54,15 @@ import type { ApplyResult, ServerCtx } from "./types";
 
 type Doc = Record<string, unknown> & { _id: string };
 
-const wire = (
+export const wire = (
   collection: WireChange["collection"],
   doc: unknown,
 ): WireChange => ({
   collection,
   doc: toWire(doc as StoredDoc),
 });
-const later = (a: string, b: string) => (a > b ? a : b);
-const stamp = (ctx: ServerCtx) => ({
+export const later = (a: string, b: string) => (a > b ? a : b);
+export const stamp = (ctx: ServerCtx) => ({
   createdAt: ctx.opCreatedAt,
   updatedAt: ctx.opCreatedAt,
   createdBy: ctx.actorUserId,
@@ -70,7 +70,7 @@ const stamp = (ctx: ServerCtx) => ({
   version: 1,
 });
 
-async function liveProducts(ctx: ServerCtx, ids: string[]) {
+export async function liveProducts(ctx: ServerCtx, ids: string[]) {
   const found = await ctx.db
     .collection<StoredDoc>("products")
     .find(
@@ -81,13 +81,13 @@ async function liveProducts(ctx: ServerCtx, ids: string[]) {
   return new Map(found.map((p) => [p._id, p]));
 }
 
-type PartyKind = "customer" | "supplier";
+export type PartyKind = "customer" | "supplier";
 const PARTY_COLLECTION = {
   customer: "customers",
   supplier: "suppliers",
 } as const;
 
-async function liveParty(ctx: ServerCtx, kind: PartyKind, id: string | null) {
+export async function liveParty(ctx: ServerCtx, kind: PartyKind, id: string | null) {
   if (!id) return null;
   return ctx.db
     .collection<StoredDoc & { name: string }>(PARTY_COLLECTION[kind])
@@ -98,7 +98,7 @@ async function liveParty(ctx: ServerCtx, kind: PartyKind, id: string | null) {
 }
 
 /** Moves a party's balance and writes its ledger entry. Uses two sequence numbers, starting at `seq`. */
-async function adjustParty(
+export async function adjustParty(
   ctx: ServerCtx,
   kind: PartyKind,
   party: StoredDoc,
@@ -142,7 +142,7 @@ async function adjustParty(
 }
 
 /** Applies stock changes (already summed per product) and returns the updated product documents. */
-async function moveProducts(
+export async function moveProducts(
   ctx: ServerCtx,
   products: Map<string, StoredDoc>,
   deltas: Map<string, number>,
@@ -862,6 +862,9 @@ export async function saleReturnCreate(
       ? { status: "applied", docs: [wire("returns", existing)] }
       : { status: "rejected", error: "ID_COLLISION" };
   }
+  // Bought elsewhere (plan §9.1, Phase 4): no sale to return against.
+  if (payload.noInvoice) return noInvoiceReturnCreate(ctx, payload);
+  if (!payload.saleId) return { status: "rejected", error: "INVALID_PAYLOAD" };
 
   const sale = await ctx.db
     .collection<{
@@ -1108,6 +1111,8 @@ export async function saleReturnCreate(
     settlement: split.credited > 0 ? "credit" : "cash",
     restock: p.restock,
     notes: p.notes,
+    // An exchange (plan §8.7): the new sale made with it (absent on every other return).
+    ...(p.exchangeSaleId ? { exchangeSaleId: p.exchangeSaleId } : {}),
     ...stamp(ctx),
     syncSeq: seq++,
   };
@@ -1156,6 +1161,160 @@ export async function saleReturnCreate(
   return { status: "applied", docs };
 }
 
+/** The discard reason an invoice-less line gets when none was given (loss register, plan §10). */
+export const NO_INVOICE_DISCARD = "no_invoice";
+
+/**
+ * A customer return without an invoice (bought elsewhere, plan §9.1, §12 row 49): owners and
+ * managers only (the command's own permission, checked again here), refunded at the CURRENT cost of
+ * the batch it is said to be from (src/lib/counter-returns.ts noInvoiceUnitPrice; the product's
+ * purchase price without one), never restocked (no movement), and always audited. Nothing the device
+ * says about the price is taken. A named batch that is not this product's (or this shop's) is
+ * dropped: the line is then priced at the product's purchase price.
+ */
+async function noInvoiceReturnCreate(
+  ctx: ServerCtx,
+  p: CommandPayload<"saleReturn.create">,
+): Promise<ApplyResult> {
+  if (!can(ctx.role, NO_INVOICE_RETURN_PERMISSION))
+    return { status: "rejected", error: "FORBIDDEN" };
+  const ids = [...new Set(p.lines.map((l) => l.productId))];
+  // Every product of THIS shop (a deleted one too: the money still goes back).
+  const found = await ctx.db
+    .collection<StoredDoc>("products")
+    .find({ _id: { $in: ids }, storeId: ctx.storeId }, { session: ctx.session })
+    .toArray();
+  if (found.length !== ids.length)
+    return { status: "rejected", error: "NOT_FOUND" };
+  const products = new Map(found.map((d) => [d._id, d]));
+  const sentBatch = (l: (typeof p.lines)[number]) =>
+    l.batches?.find((b) => !!b.batchId)?.batchId ?? null;
+  const named = p.lines.flatMap((l) => {
+    const id = sentBatch(l);
+    return id ? [id] : [];
+  });
+  const known =
+    named.length > 0
+      ? await loadBatchesWithTargets(ctx, named)
+      : new Map<string, StoredBatch>();
+  const customer = p.customerId
+    ? await liveParty(ctx, "customer", p.customerId)
+    : null;
+
+  const lines = p.lines.map((l, index) => {
+    const product = products.get(l.productId) as StoredDoc;
+    const factor = l.factor ?? 1;
+    const qtyBase = l.qty * factor;
+    const sent = sentBatch(l);
+    const resolved = sent ? resolveBatchId(sent, known) : null;
+    const candidate = resolved ? known.get(resolved) : undefined;
+    const batch =
+      candidate && candidate.productId === l.productId ? candidate : undefined;
+    const unitAmount = noInvoiceUnitPrice(
+      batch,
+      purchasePriceOf(product),
+      factor,
+    );
+    return {
+      itemIndex: index,
+      productId: l.productId,
+      productName: l.productName,
+      productNameBn: l.productNameBn,
+      unit: l.unit,
+      qty: l.qty,
+      factor,
+      qtyBase,
+      unitAmount,
+      amount: lineTotal(unitAmount, l.qty),
+      ...(batch ? { batches: [{ batchId: batch._id, qty: qtyBase }] } : {}),
+      restock: false,
+      discardReason: l.discardReason || NO_INVOICE_DISCARD,
+    };
+  });
+  const total = lines.reduce((n, l) => n + l.amount, 0);
+  const split = resolveSplit(total, p, !!customer);
+  const party = split.credited > 0 ? customer : null;
+
+  let seq = await allocSeq(
+    ctx.db,
+    ctx.session,
+    ctx.storeId,
+    1 + (party ? 2 : 0),
+  );
+  const doc = {
+    _id: p.id,
+    storeId: ctx.storeId,
+    kind: "sale",
+    returnNo: p.returnNo,
+    refId: "",
+    refNo: "",
+    partyId: customer?._id ?? null,
+    partyName: customer?.name ?? "",
+    lines,
+    total,
+    cashBack: split.cashBack,
+    credited: split.credited,
+    settlement: split.credited > 0 ? "credit" : "cash",
+    restock: false,
+    notes: p.notes,
+    noInvoice: true,
+    ...(p.exchangeSaleId ? { exchangeSaleId: p.exchangeSaleId } : {}),
+    ...stamp(ctx),
+    syncSeq: seq++,
+  };
+  await ctx.db
+    .collection<Doc & { storeId: string }>("returns")
+    .insertOne(doc, { session: ctx.session });
+  const docs: WireChange[] = [wire("returns", doc)];
+  if (party)
+    docs.push(
+      ...(await adjustParty(
+        ctx,
+        "customer",
+        party,
+        -split.credited,
+        {
+          type: "sale_return",
+          id: p.id,
+          ledgerId: `${p.id}:l`,
+          note: p.returnNo,
+        },
+        seq,
+      )),
+    );
+  await writeAudit(ctx, {
+    action: "saleReturn.noInvoice",
+    entity: "return",
+    entityId: p.id,
+    newValue: {
+      total,
+      notes: p.notes,
+      lines: lines.map((l) => ({
+        productId: l.productId,
+        qtyBase: l.qtyBase,
+        batchId: l.batches?.[0]?.batchId ?? null,
+        amount: l.amount,
+      })),
+    },
+  });
+  return { status: "applied", docs };
+}
+
+/** What a company return says about itself (plan §9.3), kept only when it says something. */
+const companyFields = (p: CommandPayload<"purchaseReturn.create">) => ({
+  ...(p.repName ? { repName: p.repName } : {}),
+  ...(p.slipNo ? { slipNo: p.slipNo } : {}),
+  ...(p.companyId ? { companyId: p.companyId } : {}),
+  ...(p.companyName ? { companyName: p.companyName } : {}),
+});
+
+/** How a purchase return's money went, as stored: "later" moves none now (plan §9.3). */
+const storedSettlement = (
+  p: { settlement: string },
+  split: { credited: number },
+) =>
+  p.settlement === "later" ? "later" : split.credited > 0 ? "credit" : "cash";
+
 /**
  * Goods back to the supplier from a purchase. Counted in base units (a box line can send back a
  * strip; free units can go back too). A line of a pharmacy purchase (a batch, or free goods) is
@@ -1177,6 +1336,8 @@ export async function purchaseReturnCreate(
       ? { status: "applied", docs: [wire("returns", existing)] }
       : { status: "rejected", error: "ID_COLLISION" };
   }
+  // A company return made from the builder (plan §9.3): no purchase, each line names its batch.
+  if (!payload.purchaseId) return companyReturnCreate(ctx, payload);
 
   const purchase = await ctx.db
     .collection<{
@@ -1246,8 +1407,15 @@ export async function purchaseReturnCreate(
       // (A line stored with its landed cost: a pack, free goods or a batch. Same rule as the device
       // and the return screen.)
       const landedLine = item.landed !== undefined;
-      // (Whatever value or batch a device sent is never taken: the server works them out.)
-      const { amount: _sent, batchId: _sentBatch, ...line } = l;
+      // (Whatever value or batch a device sent is never taken: the server works them out. The one
+      // exception is the line batch's quarantine twin, where expired goods wait for the company's
+      // rep (plan §9.3): they leave from there.)
+      const { amount: _sent, batchId: sentBatch, ...line } = l;
+      const twin = item.batchId
+        ? quarantineBatchId(ctx.storeId, item.productId, item.batchId)
+        : null;
+      const batchId =
+        twin && sentBatch === twin ? twin : (item.batchId ?? null);
       if (!landedLine)
         return { ...line, factor: l.factor ?? itemFactor, qtyBase };
       const before = running.get(l.itemIndex) ?? 0;
@@ -1265,7 +1433,7 @@ export async function purchaseReturnCreate(
         amount,
         // Per 1 of the unit it went back in.
         unitCost: divRound(amount * 1000, l.qty),
-        batchId: item.batchId ?? null,
+        batchId,
       };
     }),
   };
@@ -1350,14 +1518,16 @@ export async function purchaseReturnCreate(
           : "batchId" in l && l.batchId
             ? { batchId: l.batchId }
             : {}),
+        ...(l.reason ? { reason: l.reason } : {}),
       };
     }),
     total,
     cashBack: split.cashBack,
     credited: split.credited,
-    settlement: split.credited > 0 ? "credit" : "cash",
+    settlement: storedSettlement(p, split),
     restock: false,
     notes: p.notes,
+    ...companyFields(p),
     ...stamp(ctx),
     syncSeq: seq++,
   };

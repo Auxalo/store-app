@@ -8,6 +8,7 @@ import type { StoreDB } from "@/db/local/db";
 import { shopToday } from "@/db/local/queries/batches";
 import type { Batch, Product, StockMovement } from "@/db/local/types";
 import { mrpRaiseVerdict } from "@/lib/batch-checks";
+import { clearanceProblem } from "@/lib/clearance";
 import {
   batchIdentity,
   batchIdFor,
@@ -501,6 +502,16 @@ export async function batchUpdate(
       reason: input.reason,
     });
     if (verdict !== "ok") throw new PermissionError("settings.manage");
+  }
+  // A clearance discount (plan §8.4, Phase 4): only on near-expiry stock, from today to no later
+  // than its expiry (clearing it is always allowed).
+  if (input.changes.clearance !== undefined) {
+    const problem = clearanceProblem(
+      input.changes.clearance,
+      batch,
+      await shopToday(db),
+    );
+    if (problem) throw new ConflictError("CLEARANCE");
   }
   const next = batchUpdateFields(batch, input.changes, now);
   await db.batches.update(batch.id, {

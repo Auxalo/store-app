@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BATCH_STATUSES, MAX_LINE_ALLOCATIONS } from "@/lib/batches";
+import { CLEARANCE_MAX_BP } from "@/lib/clearance";
 import { MAX_FACTOR } from "@/lib/packs";
 import { idSchema } from "./common";
 import { unitCodeSchema } from "./unit";
@@ -139,6 +140,17 @@ export const stockOpeningPayload = stockOpeningInput;
 // ---------------------------------------------------------------------------------------------
 // batch.update: status, note, MRP, mfg date (never the batch no. or the expiry)
 
+/**
+ * A clearance discount on a near-expiry batch (plan §8.4, Phase 4): `bp` off until `until`
+ * (inclusive, store time zone). Cashiers apply it without a PIN; it is policy, not the cashier's
+ * discount. The handlers check it against the batch and today (src/lib/clearance.ts
+ * clearanceProblem). Null clears it.
+ */
+export const batchClearanceSchema = z.object({
+  bp: z.number().int().min(1).max(CLEARANCE_MAX_BP),
+  until: ymd,
+});
+
 export const batchChangesSchema = z
   .object({
     mrp: mrpSchema,
@@ -146,6 +158,7 @@ export const batchChangesSchema = z
     status: z.enum(["active", "quarantined", "recalled"]),
     note: text(200),
     mfgDate: ymd.nullable(),
+    clearance: batchClearanceSchema.nullable(),
   })
   .partial()
   .refine((changes) => Object.keys(changes).length > 0, { error: "required" });
@@ -261,3 +274,67 @@ export const batchMergePayload = batchMergeBase
   })
   .superRefine(notSameBatch)
   .superRefine(newBatchIsTarget);
+
+// ---------------------------------------------------------------------------------------------
+// stock.count: the full batch-wise count (plan §9.5, Phase 4)
+
+/**
+ * One counted batch (or a product's pool, `batchId` null). `expected` is what the records said at
+ * `asOfSyncSeq`, `counted` what is on the shelf (0: missing), both milli base units. The count
+ * writes only the difference (src/lib/stock-count.ts countDeltas), movement `${id}:m${i}`. A batch
+ * found on the shelf that the records do not know comes with `newBatch` (its id is `batchId`) and
+ * expected 0.
+ */
+export const stockCountLine = z
+  .object({
+    productId: idSchema,
+    productName: text(120).default(""),
+    batchId: batchIdSchema.nullable(),
+    newBatch: newBatchSchema.optional(),
+    /** May be below zero (a batch oversold offline). */
+    expected: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000),
+    counted: z.number().int().min(0).max(1_000_000_000_000),
+  })
+  .refine(
+    (l) =>
+      !l.newBatch || (l.newBatch.batchId === l.batchId && l.expected === 0),
+    { path: ["newBatch", "batchId"], error: "invalidBatch" },
+  );
+
+/** Each batch (and each product's pool) is counted once per count. */
+const countLinesUnique = (
+  c: { lines: Array<{ productId: string; batchId: string | null }> },
+  ctx: z.RefinementCtx,
+) => {
+  const seen = new Set<string>();
+  c.lines.forEach((l, i) => {
+    const key = l.batchId ?? `pool:${l.productId}`;
+    if (seen.has(key))
+      ctx.addIssue({
+        code: "custom",
+        path: ["lines", i, "batchId"],
+        message: "sameBatch",
+      });
+    seen.add(key);
+  });
+};
+
+const stockCountBase = z.object({
+  id: idSchema,
+  /** The server sequence the device's figures are as of (its cursor right after a fresh pull). */
+  asOfSyncSeq: z.number().int().min(0),
+  lines: z.array(stockCountLine).min(1).max(1000),
+  /** What was counted ("shelf A", a company, "all"), for the record. */
+  scope: text(120).default(""),
+  note: text(200).default(""),
+});
+export const stockCountInput = stockCountBase.superRefine(countLinesUnique);
+/**
+ * The device adds the cost each line's difference moved on its own records (an estimate, so a count
+ * not yet synced shows on the batches); the server works out its own.
+ */
+export const stockCountPayload = stockCountBase
+  .extend({
+    costs: z.array(z.number().int()).max(1000).optional(),
+  })
+  .superRefine(countLinesUnique);

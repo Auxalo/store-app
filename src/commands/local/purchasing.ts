@@ -11,6 +11,7 @@ import {
   poolQty,
   resolveBatchId,
 } from "@/lib/batches";
+import { companyReturnState, isSettlementDoc } from "@/lib/company-returns";
 import { NO_EXPIRY } from "@/lib/expiry";
 import { divRound } from "@/lib/money";
 import { mrpOf } from "@/lib/packs";
@@ -50,6 +51,13 @@ import {
   type MovementSpec,
   oldStockBatchId,
 } from "./batches";
+import {
+  companyFields,
+  companyReturnCreate,
+  settlementOf,
+  settlementsOf,
+} from "./company-returns";
+import { noInvoiceReturn } from "./counter-returns";
 import type { LocalContext } from "./registry";
 import { nextDocNo } from "./sales";
 
@@ -154,7 +162,7 @@ export async function adjustParty(
 }
 
 /** Stock moves on this device for the products that still exist; returns which ones those are. */
-async function liveProductIds(db: StoreDB, productIds: Iterable<string>) {
+export async function liveProductIds(db: StoreDB, productIds: Iterable<string>) {
   const live = new Set<string>();
   for (const id of new Set(productIds)) {
     const product = await db.products.get(id);
@@ -790,6 +798,9 @@ export async function saleReturnCreate(
   now: string,
 ): Promise<CommandPayload<"saleReturn.create">> {
   if (await db.returns.get(rawInput.id)) throw new AlreadyExistsError("return");
+  // Bought elsewhere (plan §9.1, Phase 4): no sale to check it against.
+  if (rawInput.noInvoice) return noInvoiceReturn(db, ctx, rawInput, now);
+  if (rawInput.saleId === undefined) throw new NotFoundError("sale");
   const sale = await db.sales.get(rawInput.saleId);
   if (!sale || sale.status === "voided") throw new NotFoundError("sale");
   if (
@@ -947,6 +958,8 @@ export async function saleReturnCreate(
     settlement: split.credited > 0 ? "credit" : "cash",
     restock: input.restock,
     notes: input.notes,
+    // An exchange (plan §8.7): the new sale made with it.
+    ...(input.exchangeSaleId ? { exchangeSaleId: input.exchangeSaleId } : {}),
     createdAt: now,
     updatedAt: now,
     createdBy: ctx.actorUserId,
@@ -969,6 +982,9 @@ export async function purchaseReturnCreate(
   now: string,
 ): Promise<CommandPayload<"purchaseReturn.create">> {
   if (await db.returns.get(rawInput.id)) throw new AlreadyExistsError("return");
+  // A company return made from the builder (plan §9.3, Phase 4): no purchase to price it from.
+  if (rawInput.purchaseId === undefined)
+    return companyReturnCreate(db, ctx, rawInput, now);
   const purchase = await db.purchases.get(rawInput.purchaseId);
   if (!purchase || purchase.status === "voided")
     throw new NotFoundError("purchase");
@@ -1042,7 +1058,9 @@ export async function purchaseReturnCreate(
 
   const returnNo = await nextDocNo(db, ctx.deviceId, now, "PR");
   const total = returnTotal(input.lines);
+  // ("later": no money now; it comes with its settlements.)
   const split = resolveSplit(total, input, !!purchase.supplierId);
+  const settlement = settlementOf(input.settlement, split);
   const live = await liveProductIds(
     db,
     input.lines.map((l) => l.productId),
@@ -1138,13 +1156,15 @@ export async function purchaseReturnCreate(
       ...(l.batchId ? { batchId: l.batchId } : {}),
       ...(l.amount !== undefined ? { amount: l.amount } : {}),
       unitAmount: l.unitCost,
+      ...(l.reason ? { reason: l.reason } : {}),
     })),
     total,
     cashBack: split.cashBack,
     credited: split.credited,
-    settlement: split.credited > 0 ? "credit" : "cash",
+    settlement,
     restock: false,
     notes: input.notes,
+    ...companyFields(input),
     createdAt: now,
     updatedAt: now,
     createdBy: ctx.actorUserId,
@@ -1154,14 +1174,14 @@ export async function purchaseReturnCreate(
   return {
     ...input,
     cashBack: split.cashBack,
-    settlement: split.credited > 0 ? "credit" : "cash",
+    settlement,
     returnNo,
     supplierId: purchase.supplierId,
   };
 }
 
 /** The movements a sale, purchase or return made itself (`<id>:m<n>`), never its reversals. */
-async function ownMovements(db: StoreDB, id: string) {
+export async function ownMovements(db: StoreDB, id: string) {
   return (
     await db.stockMovements.where("id").startsWith(`${id}:m`).toArray()
   ).sort((a, b) => a.id.localeCompare(b.id));
@@ -1183,7 +1203,7 @@ async function liveIds(db: StoreDB, ids: string[]) {
  * Returns what was reversed per product (and per batch, for movements that named one): the stock
  * each had moved (signed) and its cost, which a cancellation's payload carries.
  */
-async function reverseMovements(
+export async function reverseMovements(
   db: StoreDB,
   ctx: LocalContext,
   id: string,
@@ -1268,8 +1288,14 @@ export async function returnVoid(
   now: string,
 ): Promise<CommandPayload<"return.void">> {
   const ret = await db.returns.get(input.id);
-  if (!ret) throw new NotFoundError("return");
+  // (A settlement is cancelled with purchaseReturn.settleVoid, never as a return.)
+  if (!ret || isSettlementDoc(ret)) throw new NotFoundError("return");
   if (ret.status === "voided") throw new AlreadyExistsError("void");
+  // A company return that has settlements is fixed by cancelling them first (plan §9.3).
+  if (ret.kind === "purchase" && ret.settlement === "later") {
+    const state = companyReturnState(ret, await settlementsOf(db, ret.id));
+    if (state.activeSettlements > 0) throw new ConflictError("HAS_SETTLEMENTS");
+  }
 
   const stock = await reverseMovements(
     db,
@@ -1327,6 +1353,8 @@ export async function purchaseVoid(
   const purchase = await db.purchases.get(input.purchaseId);
   if (!purchase) throw new NotFoundError("purchase");
   if (purchase.status === "voided") throw new AlreadyExistsError("void");
+  // Goods a company gave for a return: cancelled with their settlement (purchaseReturn.settleVoid).
+  if (purchase.replacementFor) throw new ConflictError("REPLACEMENT_PURCHASE");
   const returns = await db.returns
     .where("refId")
     .equals(purchase.id)

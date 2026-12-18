@@ -7,6 +7,8 @@ import type {
   MedSystem,
   RxClass,
 } from "@/lib/catalog";
+import type { BatchClearance } from "@/lib/clearance";
+import type { CompanyReturnReason } from "@/lib/company-returns";
 import type { PackLevel, PriceRef } from "@/lib/packs";
 import type { RxDoctor, RxKind, RxPatient, RxRecordLine } from "@/lib/rx";
 import type { ShortListStatus } from "@/lib/short-list";
@@ -126,6 +128,11 @@ export interface Batch extends SyncedBase {
   /** Made by a sale that named a batch the server had not heard of yet; filled in later. */
   stub?: boolean;
   note?: string;
+  /**
+   * A manager's time-limited clearance discount on near-expiry stock (plan §8.4, Phase 4; set by
+   * `batch.update`): cashiers apply it without a PIN (src/lib/clearance.ts). Absent / null: none.
+   */
+  clearance?: BatchClearance | null;
 }
 
 /**
@@ -331,6 +338,8 @@ export interface Sale {
   flags?: string[];
   /** Set by the server when the sale captured a prescription (its `${id}:rx` record exists). */
   hasRx?: boolean;
+  /** An exchange (plan §8.7): the customer return made together with this sale. */
+  exchangeOf?: string | null;
 }
 
 /** A sale line, copied at sale time so the receipt never changes when a product is edited. */
@@ -366,6 +375,8 @@ export interface SaleItem {
   ph?: SaleLinePh;
   /** A note printed under the line ("Napa-র বদলে": added in place of another medicine). */
   lineNote?: string;
+  /** The batch clearance share (bp) its discount carries: policy, not the cashier's (Phase 4). */
+  clearanceBp?: number;
   createdAt: string;
 }
 
@@ -498,6 +509,12 @@ export interface Purchase {
   dueDate?: string | null;
   /** Cross-product bonus lines took a share of their paid line's cost. */
   moveBonusValue?: boolean;
+  /**
+   * A replacement purchase (plan §9.3): goods a company gave instead of money for the company return
+   * with this id, made by settlement `${settleId}` (this purchase is `${settleId}:pu`). Its lines are
+   * free goods at their share of the claim; nothing is owed for it.
+   */
+  replacementFor?: string | null;
 }
 
 export interface PurchaseItem {
@@ -657,6 +674,8 @@ export interface ReturnLine {
   restock?: boolean;
   /** Why it was not put back. */
   discardReason?: string;
+  /** A company return: why it goes back (plan §9.3). */
+  reason?: CompanyReturnReason;
 }
 
 /** A return keeps the original invoice untouched; it is its own record. */
@@ -665,7 +684,10 @@ export interface ReturnDoc {
   storeId: string;
   kind: "sale" | "purchase";
   returnNo: string;
-  /** The sale or purchase being returned against. */
+  /**
+   * The sale or purchase being returned against; "" for a return without one (an invoice-less sale
+   * return, a company return made from the builder).
+   */
   refId: string;
   refNo: string;
   partyId: string | null;
@@ -676,11 +698,77 @@ export interface ReturnDoc {
   cashBack?: number;
   /** Taken off what the customer owes (or what the shop owes the supplier), or kept as their credit. */
   credited?: number;
-  /** "credit" when any of it was credited; kept for older devices. */
-  settlement: "cash" | "credit";
+  /**
+   * "credit" when any of it was credited; kept for older devices. "later": a company return whose
+   * money comes with its settlements (`ReturnSettlementDoc`); it moved none when it was made.
+   */
+  settlement: "cash" | "credit" | "later";
   restock: boolean;
   notes: string;
+  // Phase 4 (plan §9.1, §9.3). All absent on every older return and every grocery one.
+  /** A company return: the rep who collected it and the slip they gave. */
+  repName?: string;
+  slipNo?: string;
+  /** A company return: the manufacturer it was grouped under (catalog company id). */
+  companyId?: string | null;
+  companyName?: string;
+  /** A sale return without an invoice (bought elsewhere): never restocked, audited. */
+  noInvoice?: boolean;
+  /** An exchange: the new sale made together with this return. */
+  exchangeSaleId?: string | null;
   /** Missing means active (returns made before cancelling existed). */
+  status?: "active" | "voided";
+  voidedAt?: string;
+  voidReason?: string;
+  voidedBy?: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  deviceId: string;
+  version: number;
+  syncSeq?: number;
+}
+
+/**
+ * A settlement of a company return made with settlement "later" (`purchaseReturn.settle`, plan
+ * §9.3): stored in the `returns` collection beside the returns, told apart by `kind: "settlement"`
+ * (also `type: "settlement"`), `refId` = the return it settles. Create-only; cancelled only by
+ * `purchaseReturn.settleVoid` (status "voided"). It writes ledger `${id}:l` (credited) and, for
+ * replacement goods, purchase `${id}:pu`. Shaped like a return so the cash drawer reads it the same
+ * way: `cashBack` is money IN (in `method`), `total` = all it settled.
+ * Readers of `returns` must skip it where they mean returns (src/lib/company-returns.ts
+ * isSettlementDoc).
+ */
+export interface ReturnSettlementDoc {
+  id: string;
+  storeId: string;
+  kind: "settlement";
+  type: "settlement";
+  /** The return it settles (also `refId`). */
+  returnId: string;
+  refId: string;
+  /** The return's number, for lists. */
+  refNo: string;
+  /** The return's supplier, and their name. */
+  partyId: string | null;
+  partyName: string;
+  credited: number;
+  cashBack: number;
+  /** How the cash came (payment method code). */
+  method: string;
+  writeOff: number;
+  /** The claim value the replacement goods settled (0: none). */
+  replacementValue: number;
+  /** `${id}:pu` when it brought replacement goods; null otherwise. */
+  replacementPurchaseId: string | null;
+  /** credited + cashBack + writeOff + replacementValue. */
+  total: number;
+  /** Always empty: a settlement moves no goods of its own (the replacement purchase does). */
+  lines: ReturnLine[];
+  /** "credit" when any was credited, else "cash" (as on a return, for older readers). */
+  settlement: "cash" | "credit";
+  restock: false;
+  notes: string;
   status?: "active" | "voided";
   voidedAt?: string;
   voidReason?: string;
@@ -771,6 +859,11 @@ export interface MetaValues {
   /** Last server sequence this device has fully applied. */
   cursor: number;
   lastSyncAt: number;
+  /**
+   * When this device last finished a download of the shop's changes (epoch ms, its own clock): a
+   * stock count needs one less than 2 minutes old (src/lib/stock-count.ts countBlock).
+   */
+  lastPullAt: number;
   lastAttemptAt: number;
   /** serverTime − deviceTime in ms; large values mean the device clock is wrong. */
   clockOffsetMs: number;

@@ -126,13 +126,22 @@ export interface CapLine {
   listPrice: number;
   unitPrice: number;
   discount: number;
+  /**
+   * Policy share this line carries beyond the cashier's (a batch clearance, plan §8.4 Phase 4;
+   * src/lib/clearance.ts lineClearanceBp): up to it the line's discount is not the cashier's.
+   * Absent / 0: none (every line before Phase 4).
+   */
+  exemptBp?: number | null;
 }
 
 export interface CapResult {
   ok: boolean;
   /** What the bill gives off: Σ(line discount + price cut) + the bill discount. */
   given: number;
-  /** The most it may: divRound(Σ lineGross × allowed, 10000) + the number of lines. */
+  /**
+   * The most it may: divRound(Σ lineGross × allowed, 10000) + the number of lines, plus each
+   * clearance line's policy share above `allowed` (divRound(lineGross × (exemptBp − allowed), 10000)).
+   */
   limit: number;
   /** How far above (0 when within). */
   over: number;
@@ -141,20 +150,26 @@ export interface CapResult {
 /**
  * The cashier cap on a whole bill. Each line's gross is what it is listed at (list price × qty); a
  * price typed below the list price counts as discount. One poisha per line of slack absorbs each
- * line's own rounding of its share.
+ * line's own rounding of its share. A clearance line's share (`exemptBp`) is policy: what it gives
+ * above `allowedBp` widens the limit by the same, so it never needs a PIN.
  */
 export function capCheck(
   lines: readonly CapLine[],
   billDiscount: number,
   allowedBp: number,
 ): CapResult {
+  const allowed = clampBp(allowedBp);
   let gross = 0;
+  let exempt = 0;
   let given = Math.max(0, billDiscount);
   for (const l of lines) {
-    gross += lineTotal(l.listPrice, l.qty);
+    const lineGross = lineTotal(l.listPrice, l.qty);
+    gross += lineGross;
     given += Math.max(0, l.discount) + priceCut(l);
+    const extra = clampBp(l.exemptBp ?? 0) - allowed;
+    if (extra > 0) exempt += divRound(lineGross * extra, 10_000);
   }
-  const limit = divRound(gross * clampBp(allowedBp), 10_000) + lines.length;
+  const limit = divRound(gross * allowed, 10_000) + exempt + lines.length;
   const over = Math.max(0, given - limit);
   return { ok: over === 0, given, limit, over };
 }

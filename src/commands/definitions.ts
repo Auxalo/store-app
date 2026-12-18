@@ -1,6 +1,7 @@
 import type { z } from "zod";
 import type { Permission } from "@/auth/permissions";
 import { pharmacyProductId } from "@/lib/catalog";
+import { settlementIds } from "@/lib/company-returns";
 import { methodSettingKey } from "@/lib/payment-methods";
 import { rxRecordId } from "@/lib/rx";
 import { shortListAdvanceId } from "@/lib/short-list";
@@ -12,6 +13,8 @@ import {
   batchTransferPayload,
   batchUpdateInput,
   batchUpdatePayload,
+  stockCountInput,
+  stockCountPayload,
   stockOpeningInput,
   stockOpeningPayload,
 } from "@/schemas/batch";
@@ -78,6 +81,10 @@ import {
 import {
   purchaseReturnInput,
   purchaseReturnPayload,
+  purchaseReturnSettleInput,
+  purchaseReturnSettlePayload,
+  purchaseReturnSettleVoidInput,
+  purchaseReturnSettleVoidPayload,
   returnVoidInput,
   returnVoidPayload,
   saleReturnInput,
@@ -307,7 +314,25 @@ export const COMMANDS = {
       ...batchIds(p.lines),
     ],
   },
-  // A batch's status, note, MRP or mfg date (an MRP raise is the owner's; checked by the handlers).
+  // The full batch-wise count (plan §9.5, Phase 4): only the difference from what the records said
+  // at `asOfSyncSeq` (movements `${id}:m${i}`, refType "count"), so sales another device pushes
+  // meanwhile keep their effect. Online only (checked by the screen and online prepare).
+  "stock.count": {
+    collection: "products",
+    permission: "stock.adjust",
+    input: stockCountInput,
+    payload: stockCountPayload,
+    entityIds: (p: {
+      id: string;
+      lines: Array<{ productId: string; batchId: string | null }>;
+    }) => [
+      p.id,
+      ...new Set(p.lines.map((l) => l.productId)),
+      ...batchIds(p.lines),
+    ],
+  },
+  // A batch's status, note, MRP, mfg date or clearance discount (an MRP raise is the owner's;
+  // checked by the handlers).
   "batch.update": {
     collection: "batches",
     permission: "stock.adjust",
@@ -555,7 +580,68 @@ export const COMMANDS = {
       ...batchIds(p.lines),
     ],
   },
-  // A return made by mistake (sale or purchase): goods and balances go back as they were.
+  // Money (or goods) for a company return made with settlement "later" (plan §9.3, Phase 4): a
+  // `returns` record of kind "settlement". `credited` → supplier ledger `${id}:l`; `cashBack` is
+  // cash IN; replacement goods → purchase `${id}:pu` with movements `${id}:pu:m${i}`.
+  "purchaseReturn.settle": {
+    collection: "returns",
+    permission: "purchase.manage",
+    input: purchaseReturnSettleInput,
+    payload: purchaseReturnSettlePayload,
+    entityIds: (p: {
+      id: string;
+      returnId: string;
+      supplierId: string | null;
+      credited: number;
+      replacement?: {
+        lines: Array<{ productId: string; batchId?: string | null }>;
+      };
+    }) => [
+      p.id,
+      p.returnId,
+      ...(p.supplierId ? [p.supplierId] : []),
+      ...(p.credited > 0 ? [settlementIds.ledger(p.id)] : []),
+      ...(p.replacement
+        ? [
+            settlementIds.purchase(p.id),
+            ...p.replacement.lines.map((_, i) =>
+              settlementIds.movement(p.id, i),
+            ),
+            ...new Set(p.replacement.lines.map((l) => l.productId)),
+            ...batchIds(p.replacement.lines),
+          ]
+        : []),
+    ],
+  },
+  // Cancels a settlement keyed in wrong: ledger `${settleId}:vl` reverses the credit, its cash
+  // counts back out, and its replacement purchase is cancelled (purchase-void rules).
+  "purchaseReturn.settleVoid": {
+    collection: "returns",
+    permission: "purchase.manage",
+    input: purchaseReturnSettleVoidInput,
+    payload: purchaseReturnSettleVoidPayload,
+    entityIds: (p: {
+      settleId: string;
+      returnId?: string;
+      supplierId?: string | null;
+      credited?: number;
+      lines: Array<{ productId: string; batchId?: string | null }>;
+    }) => [
+      p.settleId,
+      ...(p.returnId ? [p.returnId] : []),
+      ...(p.supplierId ? [p.supplierId] : []),
+      ...(p.credited !== 0 ? [settlementIds.voidLedger(p.settleId)] : []),
+      ...(p.lines.length > 0
+        ? [
+            settlementIds.purchase(p.settleId),
+            ...new Set(p.lines.map((l) => l.productId)),
+            ...batchIds(p.lines),
+          ]
+        : []),
+    ],
+  },
+  // A return made by mistake (sale or purchase): goods and balances go back as they were. A company
+  // return with active settlements is refused (HAS_SETTLEMENTS).
   "return.void": {
     collection: "returns",
     permission: "sale.void",

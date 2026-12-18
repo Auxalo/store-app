@@ -124,12 +124,28 @@ export const saleLineNotePayload = z
   .optional()
   .catch(undefined);
 
+/**
+ * The clearance share (bp) the line's discount carries (plan §8.4, Phase 4): every batch the line
+ * takes from has a clearance today (src/lib/clearance.ts lineClearanceBp). Policy, not the
+ * cashier's discount: the cashier cap does not count it. Absent on every other line.
+ */
+export const saleLineClearanceInput = z.number().int().min(1).max(10_000);
+/** As the server reads it: an odd value is dropped (the server checks it against the batches). */
+export const saleLineClearancePayload = z
+  .number()
+  .int()
+  .min(1)
+  .max(10_000)
+  .optional()
+  .catch(undefined);
+
 export const saleLineInput = z
   .object({
     ...saleLineShape,
     batches: lineAllocationsInput.optional(),
     ph: salePhInput.optional(),
     lineNote: saleLineNoteInput.optional(),
+    clearanceBp: saleLineClearanceInput.optional(),
   })
   .superRefine(allocationsAddUp);
 /**
@@ -142,6 +158,7 @@ export const saleLinePayload = z.object({
   batches: lineAllocationsPayload.optional(),
   ph: salePhPayload,
   lineNote: saleLineNotePayload,
+  clearanceBp: saleLineClearancePayload,
 });
 export type SaleLineInput = z.infer<typeof saleLineInput>;
 
@@ -174,6 +191,11 @@ const saleBaseOf = <L extends z.ZodType, R extends z.ZodType>(line: L, rx: R) =>
     taxInclusive: z.boolean().default(true),
     paymentMethod: paymentMethodCodeSchema.default("cash"),
     notes: text(300).default(""),
+    /**
+     * An exchange (plan §8.7, Phase 4): the customer return made together with this sale (its
+     * `exchangeSaleId` is this sale's id). Each keeps its own money; the counter shows the net once.
+     */
+    exchangeOf: idSchema.optional(),
     /**
      * The prescription captured at the counter (pharmacy, plan §8.5): written as
      * `rxRecords/${id}:rx` in the same operation (src/lib/rx.ts rxRecordOf). Absent on every

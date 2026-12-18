@@ -1,4 +1,5 @@
 import { comparePerBase } from "@/lib/batches";
+import type { BatchClearance } from "@/lib/clearance";
 import { mrpOf } from "@/lib/packs";
 import type { Batch } from "./types";
 
@@ -9,6 +10,8 @@ export interface BatchChanges {
   status?: "active" | "quarantined" | "recalled";
   note?: string;
   mfgDate?: string | null;
+  /** A manager's clearance discount on near-expiry stock (Phase 4); null clears it. */
+  clearance?: BatchClearance | null;
 }
 
 /** MRP per base unit, to compare two MRPs printed for different pack sizes. */
@@ -44,6 +47,10 @@ export function batchUpdateFields(
   if (changes.status !== undefined) next.status = changes.status;
   if (changes.note !== undefined) next.note = changes.note;
   if (changes.mfgDate !== undefined) next.mfgDate = changes.mfgDate;
+  if (changes.clearance !== undefined)
+    next.clearance = changes.clearance
+      ? { bp: changes.clearance.bp, until: changes.clearance.until }
+      : null;
   if (changes.mrp !== undefined || changes.mrpPer !== undefined) {
     const was = mrpOf(batch);
     const mrp = changes.mrp ?? batch.mrp ?? 0;

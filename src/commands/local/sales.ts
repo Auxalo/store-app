@@ -30,6 +30,7 @@ import {
   pharmacyGateOf,
 } from "@/lib/business-type";
 import { batchRecalled, pharmacyProductId } from "@/lib/catalog";
+import { lineClearanceBp } from "@/lib/clearance";
 import {
   allowedDiscountBp,
   CUSTOMER_DISCOUNT_PERMISSION,
@@ -245,13 +246,21 @@ export async function saleCreate(
     products,
     recalledBatches(medicines, facts),
   );
-  const lines = allocated.lines.map((line) =>
+  const lines = (
+    await withClearance(db, allocated.lines, allocated.batches)
+  ).map((line) =>
     withPh(
       batchCost(pricedLine(line, products), products, allocated.batches),
       medicines,
       facts,
     ),
   );
+  // An exchange (plan §8.7): the customer return made with it must be on this device.
+  if (input.exchangeOf) {
+    const ret = await db.returns.get(input.exchangeOf);
+    if (!ret || ret.kind !== "sale" || ret.status === "voided")
+      throw new NotFoundError("return");
+  }
   // Never above the printed MRP: the server refuses such a sale, so it is refused here first.
   if (lines.some(aboveMrp)) throw new ConflictError("ABOVE_MRP");
   // The prescription, when the counter captured one (an empty block is no prescription).
@@ -293,6 +302,7 @@ export async function saleCreate(
       ...(line.taxRate ? { taxRate: line.taxRate, taxName: line.taxName } : {}),
       ...(line.ph ? { ph: line.ph } : {}),
       ...(line.lineNote ? { lineNote: line.lineNote } : {}),
+      ...(line.clearanceBp ? { clearanceBp: line.clearanceBp } : {}),
       createdAt: now,
     })),
   );
@@ -402,6 +412,7 @@ export async function saleCreate(
     due: totals.due,
     paymentMethod: input.paymentMethod,
     notes: input.notes,
+    ...(input.exchangeOf ? { exchangeOf: input.exchangeOf } : {}),
     status: "active",
     itemCount: input.lines.length,
     createdAt: now,
@@ -538,7 +549,11 @@ async function checkPharmacySale(
   }
 
   if (!capApplies(ctx.role)) return;
-  const given = capCheck(sale.lines, sale.billDiscount, 0);
+  // A batch's clearance share is policy (plan §8.4, Phase 4): the cap does not count it.
+  const capLines = sale.lines.map((l) =>
+    l.clearanceBp ? { ...l, exemptBp: l.clearanceBp } : l,
+  );
+  const given = capCheck(capLines, sale.billDiscount, 0);
   if (given.ok) return; // nothing given off
   const type = await db.settings.get(BUSINESS_TYPE_SETTING_KEY);
   if (businessTypeOf(type?.value) !== "pharmacy") return;
@@ -548,7 +563,7 @@ async function checkPharmacySale(
     defaultDiscountBp: shop.defaultDiscountBp,
     customerBp: sale.customerBp,
   });
-  if (!capCheck(sale.lines, sale.billDiscount, allowed).ok)
+  if (!capCheck(capLines, sale.billDiscount, allowed).ok)
     throw new ConflictError("DISCOUNT_CAP");
 }
 
@@ -663,6 +678,32 @@ function pricedLine(line: SaleLine, products: Map<string, Product>): SaleLine {
       : {}),
     ...(line.factor !== 1 ? { unitCost: costFor(product, line.factor) } : {}),
   };
+}
+
+/**
+ * A line's clearance share (plan §8.4, Phase 4; §12 row 101), checked against the batches it is
+ * taken from today: at most the lowest clearance among them (none when any part comes from the pool
+ * or a batch without one, and the line keeps no share). Lines without one, and every sale without
+ * one (every grocery sale), are left exactly as they are and nothing is read.
+ */
+async function withClearance(
+  db: StoreDB,
+  lines: SaleLine[],
+  batches: Map<string, Batch[]>,
+): Promise<SaleLine[]> {
+  if (!lines.some((l) => l.clearanceBp)) return lines;
+  const today = await shopToday(db);
+  const byId = new Map<string, Batch>();
+  for (const list of batches.values()) for (const b of list) byId.set(b.id, b);
+  return lines.map((line) => {
+    if (!line.clearanceBp) return line;
+    const { clearanceBp, ...rest } = line;
+    const bp = Math.min(
+      clearanceBp,
+      lineClearanceBp(line.batches, byId, today),
+    );
+    return bp > 0 ? { ...rest, clearanceBp: bp } : rest;
+  });
 }
 
 /**

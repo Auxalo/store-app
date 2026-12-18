@@ -1,9 +1,11 @@
 import { z } from "zod";
 import { MAX_LINE_ALLOCATIONS } from "@/lib/batches";
+import { COMPANY_RETURN_REASONS, settlementIds } from "@/lib/company-returns";
 import { MAX_FACTOR } from "@/lib/packs";
 import { lineTotal } from "@/lib/qty";
 import { batchIdSchema } from "./batch";
 import { idSchema } from "./common";
+import { paymentMethodCodeSchema } from "./payment-method";
 import { unitCodeSchema } from "./unit";
 
 const money = z
@@ -15,6 +17,11 @@ const text = (max: number) => z.string().trim().max(max);
 
 /** cash: money changes hands. credit: it is taken off what the customer owes (or what we owe the supplier). */
 export const SETTLEMENTS = ["cash", "credit"] as const;
+/**
+ * A purchase return may also be settled "later" (a company return, plan §9.3): the goods leave now,
+ * the money comes with `purchaseReturn.settle` (credit, cash, replacement goods or a write-off).
+ */
+export const PURCHASE_SETTLEMENTS = ["cash", "credit", "later"] as const;
 
 export const saleReturnLine = z.object({
   /** Position of the line in the original sale. */
@@ -69,7 +76,19 @@ export const DISCARD_REASONS = [
 
 const saleReturnBase = z.object({
   id: idSchema,
-  saleId: idSchema,
+  /** The sale it comes back from. Absent only on an invoice-less return (`noInvoice`). */
+  saleId: idSchema.optional(),
+  /**
+   * Bought elsewhere (plan §9.1, Phase 4; §12 row 49): no sale to return against. Only an owner or
+   * manager makes one, at the current batch cost; it is never restocked (`restock: false`, no line
+   * restocked) and must say why (`notes`). Audited by the server.
+   */
+  noInvoice: z.boolean().optional(),
+  /**
+   * An exchange (plan §8.7): the new sale made together with this return (its `exchangeOf` is this
+   * return's id). The money of each is its own; the counter shows the net once.
+   */
+  exchangeSaleId: idSchema.optional(),
   lines: z.array(saleReturnLine).min(1).max(200),
   /**
    * How much of the refund is handed back in cash; the rest comes off what the customer owes (or
@@ -131,16 +150,50 @@ const batchesAddUp = (
       });
   });
 };
+/**
+ * A return names its sale, or is an invoice-less one (never both): that one is never restocked
+ * (neither the return nor any line) and says why.
+ */
+const invoiceAgrees = (
+  r: {
+    saleId?: string;
+    noInvoice?: boolean;
+    restock: boolean;
+    notes: string;
+    lines: Array<{ restock?: boolean }>;
+  },
+  ctx: z.RefinementCtx,
+) => {
+  if (r.noInvoice) {
+    if (r.saleId !== undefined)
+      ctx.addIssue({
+        code: "custom",
+        path: ["saleId"],
+        message: "invalidNumber",
+      });
+    if (r.restock || r.lines.some((l) => l.restock === true))
+      ctx.addIssue({
+        code: "custom",
+        path: ["restock"],
+        message: "noInvoiceRestock",
+      });
+    if (!r.notes)
+      ctx.addIssue({ code: "custom", path: ["notes"], message: "required" });
+  } else if (r.saleId === undefined)
+    ctx.addIssue({ code: "custom", path: ["saleId"], message: "required" });
+};
 export const saleReturnInput = saleReturnBase
   .superRefine(qtyBaseAgrees)
-  .superRefine(batchesAddUp);
+  .superRefine(batchesAddUp)
+  .superRefine(invoiceAgrees);
 /** The device adds the return number and who the sale was for. */
 export const saleReturnPayload = saleReturnBase
   .extend({
     returnNo: z.string().min(1).max(40),
     customerId: idSchema.nullable(),
   })
-  .superRefine(qtyBaseAgrees);
+  .superRefine(qtyBaseAgrees)
+  .superRefine(invoiceAgrees);
 
 export const purchaseReturnLine = z.object({
   itemIndex: z.number().int().min(0),
@@ -159,28 +212,233 @@ export const purchaseReturnLine = z.object({
   batchId: batchIdSchema.nullable().optional(),
   /**
    * What it is worth: the purchased line's landed cost for `qtyBase` (see src/lib/purchase-math.ts
-   * purchaseReturnValue). The server works it out itself from the purchase, whatever is sent here.
+   * purchaseReturnValue), or without a purchase the batch's average cost (src/lib/company-returns.ts
+   * batchReturnValue). The server works it out itself, whatever is sent here.
    */
   amount: money.optional(),
+  /** Why it goes back to the company (a company return, plan §9.3). Absent on older returns. */
+  reason: z.enum(COMPANY_RETURN_REASONS).optional(),
 });
 
 const purchaseReturnBase = z.object({
   id: idSchema,
-  purchaseId: idSchema,
+  /**
+   * The purchase it goes back against. Absent on a company return made from the builder (plan
+   * §9.3): its lines then name their batch, `factor` and `qtyBase`, and `supplierId` says who.
+   */
+  purchaseId: idSchema.optional(),
+  /** Who takes it back, for a return without a purchase (with one: the purchase's supplier). */
+  supplierId: idSchema.nullable().optional(),
   lines: z.array(purchaseReturnLine).min(1).max(200),
   /** Cash received back from the supplier; the rest comes off what the shop owes them (or stays as credit). */
   cashBack: money.optional(),
-  settlement: z.enum(SETTLEMENTS).default("credit"),
+  /** "later": no money now (none credited, no cash); it comes with `purchaseReturn.settle`. */
+  settlement: z.enum(PURCHASE_SETTLEMENTS).default("credit"),
   notes: text(300).default(""),
+  /** The company's representative who collected the goods, and the slip they gave. */
+  repName: text(120).optional(),
+  slipNo: text(60).optional(),
+  /** The manufacturer the return was grouped under (catalog company id), for "money stuck". */
+  companyId: z.string().trim().min(1).max(64).nullable().optional(),
+  companyName: text(120).optional(),
 });
-export const purchaseReturnInput =
-  purchaseReturnBase.superRefine(qtyBaseAgrees);
+/**
+ * Without a purchase, a return names its supplier and every line says its base quantity, its level
+ * and its batch (null: the pool). A return settled "later" takes no cash now.
+ */
+const purchaseReturnAgrees = (
+  r: {
+    purchaseId?: string;
+    supplierId?: string | null;
+    settlement: (typeof PURCHASE_SETTLEMENTS)[number];
+    cashBack?: number;
+    lines: Array<{
+      qtyBase?: number;
+      factor?: number;
+      batchId?: string | null;
+    }>;
+  },
+  ctx: z.RefinementCtx,
+) => {
+  if (r.purchaseId === undefined) {
+    if (!r.supplierId)
+      ctx.addIssue({
+        code: "custom",
+        path: ["supplierId"],
+        message: "required",
+      });
+    r.lines.forEach((l, i) => {
+      if (l.qtyBase === undefined || l.factor === undefined)
+        ctx.addIssue({
+          code: "custom",
+          path: ["lines", i, "qtyBase"],
+          message: "required",
+        });
+      if (l.batchId === undefined)
+        ctx.addIssue({
+          code: "custom",
+          path: ["lines", i, "batchId"],
+          message: "required",
+        });
+    });
+  }
+  if (r.settlement === "later" && (r.cashBack ?? 0) > 0)
+    ctx.addIssue({
+      code: "custom",
+      path: ["cashBack"],
+      message: "invalidNumber",
+    });
+};
+export const purchaseReturnInput = purchaseReturnBase
+  .superRefine(qtyBaseAgrees)
+  .superRefine(purchaseReturnAgrees);
 export const purchaseReturnPayload = purchaseReturnBase
   .extend({
     returnNo: z.string().min(1).max(40),
     supplierId: idSchema.nullable(),
   })
-  .superRefine(qtyBaseAgrees);
+  .superRefine(qtyBaseAgrees)
+  .superRefine(purchaseReturnAgrees);
+
+// ---------------------------------------------------------------------------------------------
+// purchaseReturn.settle / purchaseReturn.settleVoid (company returns settled later, plan §9.3)
+
+/**
+ * A replacement line: goods the company gives instead of money, received free (`freeQty`) into a
+ * batch. The claim value is spread over the lines by TP (src/lib/company-returns.ts
+ * replacementLanded), so each batch comes in at its share and nothing is owed to the supplier.
+ */
+export const replacementLineInput = z
+  .object({
+    productId: idSchema,
+    productName: text(120).min(1),
+    productNameBn: text(120).default(""),
+    unit: unitCodeSchema,
+    factor: z.number().int().min(1).max(MAX_FACTOR).default(1),
+    /** Milli units of `unit` received. */
+    freeQty: z.number().int().min(1).max(1_000_000_000_000),
+    /** The trade price per 1 of `unit` (poisha): the weight the claim is spread by; 0 if unknown. */
+    tp: money.default(0),
+    batchNo: text(40).default(""),
+    expiry: z.iso.date().nullable().default(null),
+    mfgDate: z.iso.date().nullable().default(null),
+    mrp: z.number().int().min(1).max(10_000_000_000).optional(),
+    mrpPer: z.number().int().min(1).max(MAX_FACTOR).optional(),
+    /** The batch it goes into (the device works it out, the server checks it). Null: the pool. */
+    batchId: batchIdSchema.nullable().default(null),
+    boxBase: z.number().int().min(2).max(MAX_FACTOR).optional(),
+    /** The line's share of the claim (the device's; the server spreads it again). */
+    landedValue: money.optional(),
+  })
+  .refine((l) => l.freeQty * l.factor <= 1_000_000_000_000, {
+    path: ["freeQty"],
+    error: "invalidNumber",
+  })
+  .refine((l) => l.batchId === null || l.expiry !== null, {
+    path: ["expiry"],
+    error: "required",
+  });
+
+export const replacementInput = z.object({
+  /** The part of the claim the goods settle (spread over the lines). */
+  value: money.min(1),
+  /** The day the goods came (yyyy-mm-dd, store time zone). */
+  date: z.iso.date(),
+  lines: z.array(replacementLineInput).min(1).max(200),
+});
+
+const purchaseReturnSettleBase = z.object({
+  /** The settlement's own id: a `returns` record (`kind: "settlement"`). */
+  id: idSchema,
+  /** The company return (settlement "later") it settles. */
+  returnId: idSchema,
+  /** Taken off what the shop owes the supplier: ledger entry `${id}:l`. */
+  credited: money.default(0),
+  /** Cash (or `method`) received from the company: money IN for the drawer. */
+  cashBack: money.default(0),
+  method: paymentMethodCodeSchema.default("cash"),
+  /** Given up: the company refused, or paid less than the value (a loss). */
+  writeOff: money.default(0),
+  /** Goods instead of money: purchase `${id}:pu`, movements `${id}:pu:m${i}`. */
+  replacement: replacementInput.optional(),
+  /** The replacement purchase's id: always `${id}:pu` (src/lib/company-returns.ts settlementIds). */
+  replacementPurchaseId: idSchema.optional(),
+  notes: text(300).default(""),
+});
+/** A settlement puts something against the return; a replacement purchase is named after it. */
+const settleAgrees = (
+  s: z.infer<typeof purchaseReturnSettleBase>,
+  ctx: z.RefinementCtx,
+) => {
+  if (s.credited + s.cashBack + s.writeOff + (s.replacement?.value ?? 0) <= 0)
+    ctx.addIssue({
+      code: "custom",
+      path: ["credited"],
+      message: "settlementEmpty",
+    });
+  const expected = s.replacement ? settlementIds.purchase(s.id) : undefined;
+  if (
+    s.replacementPurchaseId !== undefined &&
+    s.replacementPurchaseId !== expected
+  )
+    ctx.addIssue({
+      code: "custom",
+      path: ["replacementPurchaseId"],
+      message: "invalidNumber",
+    });
+};
+export const purchaseReturnSettleInput =
+  purchaseReturnSettleBase.superRefine(settleAgrees);
+/**
+ * The device adds the return's supplier (whose account `credited` comes off), and for a replacement
+ * the purchase number it gave the replacement purchase.
+ */
+export const purchaseReturnSettlePayload = purchaseReturnSettleBase
+  .extend({
+    supplierId: idSchema.nullable(),
+    replacementPurchaseNo: z.string().min(1).max(40).optional(),
+  })
+  .superRefine(settleAgrees)
+  .superRefine((s, ctx) => {
+    if (s.replacement && !s.replacementPurchaseNo)
+      ctx.addIssue({
+        code: "custom",
+        path: ["replacementPurchaseNo"],
+        message: "required",
+      });
+  });
+
+/**
+ * Cancels a settlement keyed in wrong: its credit is reversed (ledger `${settleId}:vl`), its cash
+ * counts back out on the day it is cancelled, and its replacement purchase is cancelled under the
+ * purchase-void rules. The settlement stays on record, marked cancelled; the return is open again.
+ */
+export const purchaseReturnSettleVoidInput = z.object({
+  settleId: idSchema,
+  reason: text(200).default(""),
+});
+/** The device adds what the settlement had moved, so a cancellation not yet synced shows on screen. */
+export const purchaseReturnSettleVoidPayload =
+  purchaseReturnSettleVoidInput.extend({
+    returnId: idSchema.optional(),
+    supplierId: idSchema.nullable().optional(),
+    credited: money.optional(),
+    cashBack: money.optional(),
+    /**
+     * What the replacement purchase brought in and now leaves (milli base units per line, with its
+     * batch and the cost it had brought: its share of the claim).
+     */
+    lines: z
+      .array(
+        z.object({
+          productId: idSchema,
+          qty: z.number().int().min(1),
+          batchId: z.string().max(200).nullable().optional(),
+          costDelta: z.number().int().optional(),
+        }),
+      )
+      .default([]),
+  });
 
 export const returnTotal = (
   lines: Array<{
