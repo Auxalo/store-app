@@ -4,10 +4,15 @@ import { useLiveQuery } from "dexie-react-hooks";
 import { useTranslations } from "next-intl";
 import { useCallback, useMemo } from "react";
 import { can, type Role } from "@/auth/permissions";
+import { useRecord } from "@/data/hooks";
 import { getLocalDb } from "@/db/local/db";
+import type { ReturnDoc } from "@/db/local/types";
 import {
   pharmacyReceiptHeader,
+  type ReceiptExchange,
   receiptBatchLine,
+  receiptExchangeLines,
+  receiptExchangeOf,
   receiptShowsBatch,
   saleDay,
 } from "@/features/pharmacy/core/receipt";
@@ -57,6 +62,32 @@ export interface ReceiptNoteLine extends RxLine {
   lineNote?: string;
 }
 
+/**
+ * The exchange a sale's receipt speaks of, from the return made with it. `ready` is false only
+ * while that is being read (an automatic print waits for it); an ordinary sale reads nothing.
+ */
+export function useReceiptExchange(
+  sale: { exchangeOf?: string | null; paid: number } | null | undefined,
+): { exchange: ReceiptExchange | undefined; ready: boolean } {
+  const id = sale?.exchangeOf ?? null;
+  const loaded = useRecord("returns", id);
+  if (!sale || !id) return { exchange: undefined, ready: true };
+  const ret = loaded.record as unknown as
+    | (Pick<
+        ReturnDoc,
+        "returnNo" | "total" | "cashBack" | "credited" | "settlement"
+      > & { status?: string })
+    | null
+    | undefined;
+  return {
+    exchange:
+      ret && ret.status !== "voided"
+        ? receiptExchangeOf(ret, sale.paid)
+        : undefined,
+    ready: loaded.status !== "loading",
+  };
+}
+
 /** What a pharmacy adds to a receipt; for a grocery shop, nothing (both give empty answers). */
 export interface PharmacyReceipt {
   /** Lines under the shop's name (licence, pharmacist on duty that day, BIN). */
@@ -76,9 +107,14 @@ export interface PharmacyReceipt {
   lineNotes: (item: ReceiptNoteLine) => string[];
   /**
    * Lines at the bottom: the patient's name when a prescription was captured, and the signature
-   * line on an antibiotic bill when the shop prints it.
+   * line on an antibiotic bill when the shop prints it. An exchange first says what came back and
+   * the difference that changed hands.
    */
-  footer: (items: readonly RxLine[], patientName?: string) => string[];
+  footer: (
+    items: readonly RxLine[],
+    patientName?: string,
+    exchange?: ReceiptExchange,
+  ) => string[];
 }
 
 /**
@@ -133,15 +169,29 @@ export function usePharmacyReceipt(paper?: string): PharmacyReceipt {
     [note],
   );
   const footer = useCallback<PharmacyReceipt["footer"]>(
-    (items, patientName) => {
+    (items, patientName, exchange) => {
       const out: string[] = [];
+      if (exchange) {
+        out.push(
+          ...receiptExchangeLines(
+            exchange,
+            {
+              returned: note("exchangeReturned", { no: exchange.returnNo }),
+              paid: note("exchangePaid"),
+              given: note("exchangeGiven"),
+              credited: note("exchangeCredited"),
+            },
+            (amount) => f.money(amount, "always"),
+          ),
+        );
+      }
       if (patientName?.trim())
         out.push(`${note("patient")}: ${patientName.trim()}`);
       if (printsSignatureLine(items, policy))
         out.push(`${note("signature")}: ____________________`);
       return out;
     },
-    [note, policy],
+    [note, policy, f],
   );
   const batchLine = useCallback<PharmacyReceipt["batchLine"]>(
     (item) =>

@@ -126,6 +126,27 @@ describe("cashier cap on a bill", () => {
     expect(capCheck(lines, 0, 1000)).toMatchObject({ ok: true, limit: 14 });
   });
 
+  it("a clearance nobody applied is not room for another line's discount", () => {
+    // Two ৳1,000 lines, a cashier at 5%: the first may go 50% off but is given 1%, the second 50%.
+    const under = { ...line(1000, 1000), exemptBp: 5000 };
+    const over = line(1000, 50_000);
+    expect(capCheck([under, over], 0, 500)).toEqual({
+      ok: false,
+      given: 51_000,
+      limit: 10_002,
+      over: 40_998,
+    });
+    // The clearance itself never needs a PIN, whole or in part, with 5% on the other line.
+    for (const given of [50_000, 30_000, 1000])
+      expect(
+        capCheck(
+          [{ ...line(1000, given), exemptBp: 5000 }, line(1000, 5000)],
+          0,
+          500,
+        ).ok,
+      ).toBe(true);
+  });
+
   it("the shop's default counts as policy", () => {
     expect(
       allowedDiscountBp({ cashierMaxDiscountBp: 500, defaultDiscountBp: 800 }),

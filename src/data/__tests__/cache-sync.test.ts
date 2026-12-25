@@ -115,6 +115,29 @@ describe("applyResultToCache", () => {
     expect(stale(["data", "categories"])).toBeFalsy();
   });
 
+  it("only a return waiting for settlements is read again when a return changes", () => {
+    const key = (id: string) => ["data", "record", "returns", id];
+    for (const [id, settlement] of [
+      ["cash", "cash"],
+      ["credit", "credit"],
+      ["later", "later"],
+    ])
+      client.setQueryData(key(id), { record: { id, settlement }, extra: {} });
+    const stale = (id: string) => client.getQueryState(key(id))?.isInvalidated;
+    // A grocery return cancelled from a statement line: its record came with the answer.
+    applyResultToCache(client, [
+      change("returns", "cash", { settlement: "cash", status: "voided" }),
+    ]);
+    expect(stale("cash")).toBe(false);
+    expect(stale("credit")).toBe(false);
+    // A company return's page lists its settlements.
+    applyResultToCache(client, [
+      change("returns", "s1", { kind: "settlement", returnId: "later" }),
+    ]);
+    expect(stale("later")).toBe(true);
+    expect(stale("credit")).toBe(false);
+  });
+
   it("a customer's balance change refreshes the customers' totals", () => {
     applyResultToCache(client, [change("customers", "c1")]);
     expect(

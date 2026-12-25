@@ -43,6 +43,8 @@ interface AppliedOp {
   _id: string;
   storeId: string;
   type: string;
+  /** The device that sent it: a stock count asks when each one last pushed (count-devices.ts). */
+  deviceId?: string;
   docs: WireChange[];
   appliedAt: Date;
 }
@@ -232,6 +234,7 @@ export async function applyOperation(
               _id: op.operationId,
               storeId: device.storeId,
               type: op.type,
+              deviceId: op.deviceId,
               docs: result.docs,
               appliedAt: new Date(),
             },

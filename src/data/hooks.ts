@@ -31,7 +31,7 @@ import { newId } from "@/lib/ids";
 import type { WireChange } from "@/schemas/sync";
 import { usePreferences } from "@/stores/preferences";
 import { syncNow } from "@/sync/manager";
-import { useCommands } from "@/sync/use-commands";
+import { useCommandList, useCommands } from "@/sync/use-commands";
 import { applyResultToCache } from "./cache-sync";
 import { DataError } from "./errors";
 import { noteOwnWrite } from "./head";
@@ -357,6 +357,56 @@ export function useCommand() {
       return { operationId, docs: result.docs };
     },
     [runLocal, client],
+  );
+}
+
+/**
+ * The return of an exchange was saved online, but its new sale was not (`cause` says why). The
+ * person then saves the sale again on its own (`sale.create` with `exchangeOf: returnId`), or
+ * cancels the return (`return.void`).
+ */
+export class ExchangeSaleError extends Error {
+  constructor(
+    public readonly returnId: string,
+    cause: unknown,
+  ) {
+    super("EXCHANGE_SALE", { cause });
+    this.name = "ExchangeSaleError";
+  }
+}
+
+/**
+ * An exchange (plan §8.7, Phase 4): a customer return and a new sale made together and linked
+ * (`exchangeSaleId` / `exchangeOf`). Each keeps its own money; the screen shows the net once
+ * (src/lib/counter-returns.ts exchangeNet). Offline mode saves both or neither. Online mode saves
+ * the return, then the sale (ExchangeSaleError when only the return went through).
+ */
+export function useExchange() {
+  const run = useCommand();
+  const runAllLocal = useCommandList();
+
+  return useCallback(
+    async (
+      returned: CommandArgs<"saleReturn.create">,
+      sale: CommandArgs<"sale.create">,
+    ): Promise<{ returned: CommandOutcome; sale: CommandOutcome }> => {
+      const returnInput = { ...returned, exchangeSaleId: sale.id };
+      const saleInput = { ...sale, exchangeOf: returned.id };
+      if (useDataModeStore.getState().mode !== "online") {
+        const [a, b] = await runAllLocal([
+          { type: "saleReturn.create", input: returnInput },
+          { type: "sale.create", input: saleInput },
+        ]);
+        return { returned: a, sale: b };
+      }
+      const first = await run("saleReturn.create", returnInput);
+      try {
+        return { returned: first, sale: await run("sale.create", saleInput) };
+      } catch (error) {
+        throw new ExchangeSaleError(returned.id, error);
+      }
+    },
+    [run, runAllLocal],
   );
 }
 

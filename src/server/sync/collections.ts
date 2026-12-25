@@ -190,7 +190,13 @@ export async function ensureSyncIndexes(db: Db): Promise<void> {
     db
       .collection(COL.devices)
       .createIndex({ storeId: 1, code: 1 }, { unique: true }),
-    db.collection(COL.appliedOps).createIndex({ storeId: 1 }),
+    // (Its prefix finds a shop's; the rest answers "when did each device last push?" from the
+    // index alone, for a stock count.)
+    db
+      .collection(COL.appliedOps)
+      .createIndex({ storeId: 1, deviceId: 1, appliedAt: -1 }),
+    // Stock counts (plan §9.5): what was counted within the last 24 hours, newest first.
+    db.collection("stockCounts").createIndex({ storeId: 1, createdAt: -1 }),
     // Idempotency records only need to outlive any realistic retry window.
     ensureTtl(db, COL.appliedOps, "appliedAt", APPLIED_OPS_RETENTION_SECONDS),
   ]);

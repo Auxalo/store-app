@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import {
+  closeCart,
   indicator,
   openCart,
   search,
@@ -188,12 +189,16 @@ test("pharmacy: buy 10+1 boxes in a batch, sell a box, a strip and 7 tablets off
   await lineIn(page, "strip").getByTestId("unit-chip-box").click();
   await expect(lineIn(page, "box")).toHaveCount(1);
   // The second line: 7 tablets.
+  await closeCart(page);
   await tapProduct(page, "প্রোডাক্ট বি");
+  await openCart(page);
   await expect(lineIn(page, "strip")).toHaveCount(1);
   await lineIn(page, "strip").getByTestId("unit-chip-tab").click();
   await lineIn(page, "tab").getByLabel("পরিমাণ").fill("7");
   // The third: one strip.
+  await closeCart(page);
   await tapProduct(page, "প্রোডাক্ট বি");
+  await openCart(page);
   const cart = page.getByTestId("cart-panel");
   await expect(cart.getByTestId("cart-line")).toHaveCount(3);
 

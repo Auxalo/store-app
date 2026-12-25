@@ -25,6 +25,7 @@ import {
 } from "@/sync/resolve";
 import { useSyncStatus } from "@/sync/use-sync-status";
 import { ModeCard } from "./mode-card";
+import { opKey } from "./op-key";
 
 const CLOCK_SKEW_WARN_MS = 5 * 60_000;
 
@@ -36,10 +37,6 @@ function Row({ label, children }: { label: string; children: ReactNode }) {
     </div>
   );
 }
-
-/** "category.update" → "categoryUpdate", to look up its label. */
-const opKey = (type: string) =>
-  type.replace(/\.(\w)/, (_, c: string) => c.toUpperCase());
 
 function ChangeSummary({ op }: { op: OutboxOp }) {
   const server = op.serverDoc as Record<string, unknown> | undefined;

@@ -28,12 +28,18 @@ import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { useTaxConfig } from "@/hooks/use-tax";
 import { usePackQty, useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
+import { exchangeNet } from "@/lib/counter-returns";
 import { currencyOf } from "@/lib/currency";
 import { keepInView } from "@/lib/focus";
 import { computeTotals, priceCut as cutOf, lineAmount } from "@/lib/sale-math";
 import { cn } from "@/lib/utils";
 import type { PaymentMethod } from "@/schemas/sale";
-import { type CartLine, lineStockQty, useCart } from "@/stores/cart";
+import {
+  type CartLine,
+  exchangeUnderway,
+  lineStockQty,
+  useCart,
+} from "@/stores/cart";
 import { LineBatchInfo } from "./batch-ui";
 import { CustomerPicker } from "./customer-picker";
 import { MoneyField } from "./money-field";
@@ -68,6 +74,14 @@ const BillPercentButton = dynamic(
   () =>
     import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
       (m) => m.BillPercentButton,
+    ),
+  { ssr: false },
+);
+// Goods coming back in exchange for the cart (a pharmacy).
+const ExchangeStrip = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/exchange-strip").then(
+      (m) => m.ExchangeStrip,
     ),
   { ssr: false },
 );
@@ -145,7 +159,10 @@ export function CartPanel({
   useEffect(() => {
     if (newestMark && lineCount) linesBox.current?.scrollTo({ top: 0 });
   }, [newestMark, lineCount]);
-  const toPay = totals.total - totals.creditUsed;
+  // An exchange: the goods coming back pay their share, and only the difference changes hands.
+  const exchange = cart.exchange ?? null;
+  const net = exchange ? exchangeNet(exchange.refund, totals.total) : null;
+  const toPay = net ? net.customerPays : totals.total - totals.creditUsed;
   // Tax added on top shows as its own lines before the total; tax inside the prices, under it.
   const taxOnTop = !useTaxConfig().inclusive && totals.tax > 0;
   // The same product can be on several lines (and in several units): the warning looks at all of
@@ -232,7 +249,9 @@ export function CartPanel({
               variant="ghost"
               size="icon-sm"
               onClick={() => cart.clear()}
-              disabled={saving}
+              // (Its goods are back already, or may be: the answer did not arrive. The exchange is
+              // finished or cancelled from its own strip, never dropped.)
+              disabled={saving || exchangeUnderway(exchange)}
               aria-label={t("pos.clearCart")}
             >
               <Trash2 aria-hidden />
@@ -240,6 +259,8 @@ export function CartPanel({
           </>
         ) : null}
       </div>
+
+      {exchange ? <ExchangeStrip disabled={saving} /> : null}
 
       <div
         ref={linesBox}
@@ -388,7 +409,7 @@ export function CartPanel({
           </span>
         </Button>
 
-        {cart.customerId && cart.credit > 0 ? (
+        {cart.customerId && cart.credit > 0 && !exchange ? (
           <div
             className="flex items-center gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-2 text-sm"
             data-testid="store-credit"
@@ -440,6 +461,8 @@ export function CartPanel({
             <Select
               value={cart.paymentMethod}
               onValueChange={(v) => cart.setPaymentMethod(v as PaymentMethod)}
+              // An exchange's refund leaves the drawer in cash, so the new sale pays into it.
+              disabled={!!exchange}
             >
               <SelectTrigger
                 className="h-9 w-full text-sm md:h-8"
@@ -458,47 +481,50 @@ export function CartPanel({
           </div>
         </div>
 
-        <div className="flex flex-col gap-1.5">
-          <div className="flex items-center gap-2 text-xs text-muted-foreground">
-            <span className="shrink-0">
-              {t("pos.received")} ({f.symbol})
-            </span>
-            <MoneyField
-              aria-label={t("pos.received")}
-              value={cart.tendered}
-              onValue={(v) => cart.setTendered(v)}
-              onFocus={keepInView}
-              placeholder={String(toPay / 100)}
-              className="h-9 text-sm md:h-8"
-              data-testid="received-input"
-            />
-          </div>
-          {itemCount > 0 ? (
-            <div className="flex flex-wrap gap-1.5">
-              <Button
-                size="sm"
-                variant={cart.tendered === null ? "default" : "outline"}
-                onClick={() => cart.setTendered(null)}
-              >
-                {t("pos.exact")}
-              </Button>
-              {suggestions(toPay, currencyOf(f.currency).notes).map(
-                (amount) => (
-                  <Button
-                    key={amount}
-                    size="sm"
-                    variant="outline"
-                    onClick={() => cart.setTendered(amount)}
-                  >
-                    {f.money(amount)}
-                  </Button>
-                ),
-              )}
+        {/* An exchange the shop pays the difference of: nothing is received. */}
+        {net && net.shopPays > 0 && cart.tendered === null ? null : (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-2 text-xs text-muted-foreground">
+              <span className="shrink-0">
+                {t("pos.received")} ({f.symbol})
+              </span>
+              <MoneyField
+                aria-label={t("pos.received")}
+                value={cart.tendered}
+                onValue={(v) => cart.setTendered(v)}
+                onFocus={keepInView}
+                placeholder={String(toPay / 100)}
+                className="h-9 text-sm md:h-8"
+                data-testid="received-input"
+              />
             </div>
-          ) : null}
-        </div>
+            {itemCount > 0 ? (
+              <div className="flex flex-wrap gap-1.5">
+                <Button
+                  size="sm"
+                  variant={cart.tendered === null ? "default" : "outline"}
+                  onClick={() => cart.setTendered(null)}
+                >
+                  {t("pos.exact")}
+                </Button>
+                {suggestions(toPay, currencyOf(f.currency).notes).map(
+                  (amount) => (
+                    <Button
+                      key={amount}
+                      size="sm"
+                      variant="outline"
+                      onClick={() => cart.setTendered(amount)}
+                    >
+                      {f.money(amount)}
+                    </Button>
+                  ),
+                )}
+              </div>
+            ) : null}
+          </div>
+        )}
 
-        {cart.customerId && extra > 0 ? (
+        {cart.customerId && extra > 0 && !exchange ? (
           <div
             className="flex items-start gap-2 rounded-lg border border-primary/40 bg-primary/5 p-2 text-sm"
             data-testid="keep-extra"
@@ -570,6 +596,29 @@ export function CartPanel({
               −{f.money(totals.creditUsed)}
             </Row>
           ) : null}
+          {exchange && net ? (
+            <>
+              <Row
+                label={t("pharmacy.exchange.returned")}
+                testId="exchange-refund"
+              >
+                −{f.money(exchange.refund)}
+              </Row>
+              {itemCount > 0 ? (
+                <Row
+                  label={t(
+                    net.shopPays > 0
+                      ? "pharmacy.exchange.giveBack"
+                      : "pharmacy.exchange.customerPays",
+                  )}
+                  strong
+                  testId="exchange-net"
+                >
+                  {f.money(Math.abs(net.net))}
+                </Row>
+              ) : null}
+            </>
+          ) : null}
           {change > 0 ? (
             <Row label={t("pos.change")} strong testId="change">
               {f.money(change)}
@@ -610,7 +659,9 @@ export function CartPanel({
         >
           {saving
             ? t("pos.saving")
-            : `${t("pos.completeSale")} · ${f.money(totals.total)}`}
+            : exchange
+              ? t("pharmacy.exchange.complete")
+              : `${t("pos.completeSale")} · ${f.money(totals.total)}`}
         </Button>
       </div>
 
@@ -634,7 +685,7 @@ function LineDiscount({
   const t = useTranslations("pos");
   const f = useFormat();
   const setShare = useCart((s) => s.setLineDiscountBp);
-  const locked = line.maxDiscountBp === 0;
+  const locked = line.maxDiscountBp === 0 && !line.clearanceBp;
   return (
     <div
       className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground"
@@ -656,6 +707,14 @@ function LineDiscount({
             data-testid="line-discount-input"
           />
           <span>%</span>
+          {line.discountSource === "clearance" ? (
+            <span
+              className="font-medium text-emerald-700 dark:text-emerald-400"
+              data-testid="line-clearance"
+            >
+              {t("clearance")}
+            </span>
+          ) : null}
           {line.discount > 0 ? (
             <span className="ms-auto">−{f.money(line.discount)}</span>
           ) : null}

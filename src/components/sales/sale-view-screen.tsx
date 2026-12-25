@@ -21,7 +21,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useRecord } from "@/data/hooks";
 import type { ReturnDoc, Sale, SaleItem } from "@/db/local/types";
 import { useBusinessType } from "@/hooks/use-business-type";
-import { rxPatientName } from "@/hooks/use-pharmacy";
+import { rxPatientName, useReceiptExchange } from "@/hooks/use-pharmacy";
 import { useUnits } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { isFullyReturned, returnSplit } from "@/lib/refund";
@@ -31,6 +31,22 @@ const RepeatSaleButton = dynamic(
   () =>
     import("@/features/pharmacy/ui/counter/repeat-bill").then(
       (m) => m.RepeatSaleButton,
+    ),
+  { ssr: false },
+);
+
+// "বদল" (a pharmacy): goods back and new ones in their place, the difference paid once.
+const ExchangeButton = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/exchange-button").then(
+      (m) => m.ExchangeButton,
+    ),
+  { ssr: false },
+);
+const ExchangeLinks = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/counter/exchange-button").then(
+      (m) => m.ExchangeLinks,
     ),
   { ssr: false },
 );
@@ -63,6 +79,7 @@ export function SaleViewScreen() {
   const pharmacy = useBusinessType() === "pharmacy";
 
   const loaded = useRecord("sales", id);
+  const { exchange } = useReceiptExchange(loaded.record as Sale | undefined);
   if (loaded.status === "loading")
     return <Skeleton className="mx-auto h-72 w-full max-w-md" />;
   if (loaded.status === "error")
@@ -109,12 +126,14 @@ export function SaleViewScreen() {
           items={items}
           storeName={storeName ?? ""}
           patientName={patientName}
+          exchange={exchange}
         />
         <ShareReceiptButton
           sale={sale}
           items={items}
           storeName={storeName ?? ""}
           patientName={patientName}
+          exchange={exchange}
         />
         {pharmacy ? <RepeatSaleButton sale={sale} items={items} /> : null}
         {fullyReturned ? (
@@ -139,6 +158,12 @@ export function SaleViewScreen() {
             {partlyReturned ? t("returns.returnRest") : t("returns.title")}
           </Button>
         ) : null}
+        {pharmacy &&
+        can(role, "sale.void") &&
+        sale.status === "active" &&
+        !fullyReturned ? (
+          <ExchangeButton sale={sale} />
+        ) : null}
         {can(role, "sale.void") &&
         sale.status === "active" &&
         saleReturns.length === 0 ? (
@@ -153,6 +178,7 @@ export function SaleViewScreen() {
         ) : null}
       </div>
 
+      {pharmacy ? <ExchangeLinks sale={sale} returns={allReturns} /> : null}
       {sale.due > 0 ? (
         <p
           className="text-xs text-muted-foreground"
@@ -227,6 +253,7 @@ export function SaleViewScreen() {
           items={items}
           storeName={storeName ?? ""}
           patientName={patientName}
+          exchange={exchange}
         />
       </div>
 

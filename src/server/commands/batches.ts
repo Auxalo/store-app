@@ -13,6 +13,7 @@ import {
   extendsExpiry,
   quarantineKey,
 } from "@/lib/batches";
+import { type BatchClearance, clearanceProblem } from "@/lib/clearance";
 import { todayYmd } from "@/lib/expiry";
 import { mrpOf, stockQty } from "@/lib/packs";
 import { lineTotal } from "@/lib/qty";
@@ -64,6 +65,13 @@ export interface StoredBatch extends StoredDoc {
   quarantineOf?: string | null;
   stub?: boolean;
   note?: string;
+  /** A manager's time-limited discount on near-expiry stock (plan §8.4, `batch.update`). */
+  clearance?: BatchClearance | null;
+  /** The clearance before the last change and when it changed (server clock): see clearanceAtSale. */
+  previousClearance?: BatchClearance | null;
+  clearanceChangedAt?: string | null;
+  /** When it was last set aside (quarantined or recalled by `batch.update`): the inspection list. */
+  quarantinedAt?: string | null;
 }
 
 const wire = (
@@ -547,7 +555,7 @@ export async function writeProducts(
 }
 
 /** The movements of an operation (one insert), with their wire copies. */
-async function insertMovements(
+export async function insertMovements(
   ctx: ServerCtx,
   movements: StoredMovement[],
 ): Promise<WireChange[]> {
@@ -740,14 +748,32 @@ export async function batchUpdate(
       const batch = before as StoredBatch;
       if (batch.productId !== p.productId || batch.status === "merged")
         return { error: "INVALID_BATCH" };
-      if (!("mrp" in effective) && !("mrpPer" in effective)) return {};
+      const also: Record<string, unknown> = {};
+      // A clearance discount (plan §8.4): only on near-expiry stock, from the day it was set to no
+      // later than the expiry (clearing it is always allowed). What it was before is kept, so a
+      // sale a phone rang up under it is still policy when it arrives (clearanceAtSale).
+      if ("clearance" in effective) {
+        const next = effective.clearance as BatchClearance | null;
+        if (clearanceProblem(next, batch, await storeDay(ctx)))
+          return { error: "CLEARANCE" };
+        also.previousClearance = batch.clearance ?? null;
+        also.clearanceChangedAt = new Date().toISOString();
+      }
+      // The day it was set aside, for the inspection list (plan §10, row 104).
+      if (typeof effective.status === "string") {
+        const aside = effective.status !== "active";
+        if (!aside) also.quarantinedAt = null;
+        else if (batch.status === "active")
+          also.quarantinedAt = ctx.opCreatedAt;
+      }
+      if (!("mrp" in effective) && !("mrpPer" in effective)) return { also };
       const was = mrpOf(batch);
       const next = mrpOf({
         mrp: (effective.mrp as number | undefined) ?? batch.mrp,
         mrpPer: (effective.mrpPer as number | undefined) ?? batch.mrpPer,
       });
       if (!next) return { error: "INVALID_PAYLOAD" };
-      if (was && comparePerBase(next, was) === 0) return {};
+      if (was && comparePerBase(next, was) === 0) return { also };
       // Raising a printed price is the owner's; a manager may fix a typo within 24 h of the
       // purchase that created the batch, with a reason (plan §9.6). The purchase's time is its own
       // record here; it and the fix are both dated by devices (an offline op keeps a past date),
@@ -771,6 +797,7 @@ export async function batchUpdate(
       }
       return {
         also: {
+          ...also,
           ...(was
             ? {
                 previousMrp: was.mrp,
@@ -828,6 +855,19 @@ async function creatingPurchaseAt(
   return purchase && purchase.status !== "voided"
     ? (purchase.createdAt ?? null)
     : null;
+}
+
+/**
+ * The clearance a phone's sale is judged by: the one the batch has, or the one it had until a
+ * manager changed it after the sale was rung up (the phone could not know yet).
+ */
+export function clearanceAtSale(
+  batch: StoredBatch,
+  saleAt: string,
+): BatchClearance | null {
+  return batch.clearanceChangedAt && batch.clearanceChangedAt > saleAt
+    ? (batch.previousClearance ?? batch.clearance ?? null)
+    : (batch.clearance ?? null);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -3,6 +3,7 @@
 import { useTranslations } from "next-intl";
 import type { StoreProfile } from "@/components/settings/settings-screen";
 import type { Sale, SaleItem } from "@/db/local/types";
+import type { ReceiptExchange } from "@/features/pharmacy/core/receipt";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { usePharmacyReceipt } from "@/hooks/use-pharmacy";
 import { useSetting } from "@/hooks/use-setting";
@@ -23,13 +24,21 @@ interface ReceiptProps {
   storeName: string;
   /** The patient's name a pharmacy sale's prescription captured. */
   patientName?: string;
+  /** The exchange it was made in (see useReceiptExchange). */
+  exchange?: ReceiptExchange;
 }
 
 /**
  * The receipt, in the current language. Works offline (it only reads the device database) and
  * prints on thermal paper (58/80 mm) or A4: everything else on the page is hidden when printing.
  */
-export function Receipt({ sale, items, storeName, patientName }: ReceiptProps) {
+export function Receipt({
+  sale,
+  items,
+  storeName,
+  patientName,
+  exchange,
+}: ReceiptProps) {
   const t = useTranslations("receipt");
   const tu = useUnits().name;
   const tp = usePaymentMethods().name;
@@ -46,8 +55,8 @@ export function Receipt({ sale, items, storeName, patientName }: ReceiptProps) {
   // A pharmacy's licence and pharmacist under the name, and a batch line under each item.
   const pharmacy = usePharmacyReceipt();
   const pharmacyHeader = pharmacy.header(sale);
-  // The patient's name, and the signature line on an antibiotic bill.
-  const pharmacyFooter = pharmacy.footer(items, patientName);
+  // An exchange's goods and difference, the patient's name, the signature line on an antibiotic bill.
+  const pharmacyFooter = pharmacy.footer(items, patientName, exchange);
 
   return (
     <div

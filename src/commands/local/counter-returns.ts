@@ -10,9 +10,12 @@ import { lineTotal } from "@/lib/qty";
 import { resolveSplit } from "@/lib/refund";
 import { returnTotal } from "@/schemas/return";
 import type { CommandInput, CommandPayload } from "../definitions";
-import { PermissionError } from "../errors";
+import { NotFoundError, PermissionError } from "../errors";
 import type { LocalContext } from "./registry";
 import { nextDocNo } from "./sales";
+
+/** Why an invoice-less line was not put back, when nothing was said (the server says the same). */
+export const NO_INVOICE_DISCARD = "no_invoice";
 
 /**
  * An invoice-less customer return (bought elsewhere, plan §9.1, Phase 4; §12 row 49): refused by
@@ -31,28 +34,27 @@ export async function noInvoiceReturn(
     throw new PermissionError(NO_INVOICE_RETURN_PERMISSION);
 
   const lines = [];
-  for (const line of input.lines) {
+  for (const [itemIndex, line] of input.lines.entries()) {
     const product = await db.products.get(line.productId);
+    if (!product) throw new NotFoundError("product");
+    const { batches: _named, ...rest } = line;
     const factor = line.factor ?? 1;
-    const qtyBase = line.qtyBase ?? line.qty * factor;
+    const qtyBase = line.qty * factor;
     // The batch it is said to be from (a batch merged since: the one that holds its stock now).
     const named = line.batches?.find((p) => p.batchId)?.batchId ?? null;
     let batch: Batch | undefined;
     if (named) {
       const own = new Map(
-        (await db.batches.where("productId").equals(line.productId).toArray()).map(
-          (b) => [b.id, b],
-        ),
+        (
+          await db.batches.where("productId").equals(line.productId).toArray()
+        ).map((b) => [b.id, b]),
       );
       batch = own.get(resolveBatchId(named, own));
     }
-    const unitPrice = noInvoiceUnitPrice(
-      batch,
-      product?.purchasePrice ?? 0,
-      factor,
-    );
+    const unitPrice = noInvoiceUnitPrice(batch, product.purchasePrice, factor);
     lines.push({
-      ...line,
+      ...rest,
+      itemIndex,
       factor,
       qtyBase,
       unitPrice,
@@ -60,6 +62,7 @@ export async function noInvoiceReturn(
       ...(batch ? { batches: [{ batchId: batch.id, qty: qtyBase }] } : {}),
       // Never back on the shelf.
       restock: false,
+      discardReason: line.discardReason || NO_INVOICE_DISCARD,
     });
   }
 
@@ -88,7 +91,7 @@ export async function noInvoiceReturn(
       amount: l.amount,
       ...(l.batches ? { batches: l.batches } : {}),
       restock: false,
-      ...(l.discardReason ? { discardReason: l.discardReason } : {}),
+      discardReason: l.discardReason,
     })),
     total,
     cashBack: split.cashBack,

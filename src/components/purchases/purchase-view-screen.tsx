@@ -140,7 +140,7 @@ export function PurchaseViewScreen() {
             {p.invoiceRef ? ` · ${p.invoiceRef}` : ""}
           </p>
         </div>
-        {voided ? null : (
+        {voided || p.replacementFor ? null : (
           <div className="flex shrink-0 flex-col gap-2 sm:flex-row">
             <Button
               variant="outline"
@@ -174,6 +174,21 @@ export function PurchaseViewScreen() {
         </p>
       ) : null}
 
+      {p.replacementFor ? (
+        <p
+          className="rounded-lg border bg-muted/30 p-3 text-sm"
+          data-testid="purchase-replacement-note"
+        >
+          {t("purchases.replacementNote")}{" "}
+          <Link
+            href={`/pharmacy/returns/view?id=${encodeURIComponent(p.replacementFor)}`}
+            className="font-medium text-primary hover:underline"
+          >
+            {t("purchases.replacementLink")}
+          </Link>
+        </p>
+      ) : null}
+
       <Card>
         <CardHeader>
           <CardTitle className="text-base">{t("purchases.items")}</CardTitle>
@@ -188,7 +203,14 @@ export function PurchaseViewScreen() {
                 <div className="min-w-0">
                   <p className="truncate font-medium">{i.productName}</p>
                   <p className="text-xs text-muted-foreground">
-                    {f.qty(i.qty)} {unitName(i.unit)} × {f.money(i.unitCost)}
+                    {i.qty > 0 || !i.freeQty
+                      ? `${f.qty(i.qty)} ${unitName(i.unit)} × ${f.money(i.unitCost)}`
+                      : ""}
+                    {i.freeQty
+                      ? `${i.qty > 0 ? " + " : ""}${t("purchases.freeGoods", {
+                          value: `${f.qty(i.freeQty)} ${unitName(i.unit)}`,
+                        })}`
+                      : ""}
                   </p>
                 </div>
                 <span className="shrink-0 font-semibold">

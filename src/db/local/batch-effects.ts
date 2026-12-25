@@ -39,12 +39,17 @@ export function raisesMrp(
  * The device handler and the overlay both use this.
  */
 export function batchUpdateFields(
-  batch: Pick<Batch, "mrp" | "mrpPer" | "mrpMax">,
+  batch: Pick<Batch, "mrp" | "mrpPer" | "mrpMax" | "status">,
   changes: BatchChanges,
   at: string,
 ): Partial<Batch> {
   const next: Partial<Batch> = {};
-  if (changes.status !== undefined) next.status = changes.status;
+  if (changes.status !== undefined) {
+    next.status = changes.status;
+    // The day it was set aside, for the inspection list (the server keeps it the same way).
+    if (changes.status === "active") next.quarantinedAt = null;
+    else if (batch.status === "active") next.quarantinedAt = at;
+  }
   if (changes.note !== undefined) next.note = changes.note;
   if (changes.mfgDate !== undefined) next.mfgDate = changes.mfgDate;
   if (changes.clearance !== undefined)

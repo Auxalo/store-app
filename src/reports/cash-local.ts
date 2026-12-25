@@ -1,4 +1,5 @@
 import type { StoreDB } from "@/db/local/db";
+import type { ReturnDoc, ReturnSettlementDoc } from "@/db/local/types";
 import {
   buildCash,
   type CashEntryRow,
@@ -68,10 +69,16 @@ export async function loadFlowInputs(
     ...new Map(lists.flat().map((x) => [x.id, x])).values(),
   ];
   const purchases = unique(purchasesMade, purchasesVoided);
-  const returns = unique(returnsMade, returnsVoided);
+  // (Company-return settlements are in here too, with their own `method`.)
+  const returns = unique<ReturnDoc | ReturnSettlementDoc>(
+    returnsMade,
+    returnsVoided,
+  );
   // A refund moves money the way its bill was paid, so look the bills up.
   const idsOf = (kind: "sale" | "purchase") => [
-    ...new Set(returns.filter((r) => r.kind === kind).map((r) => r.refId)),
+    ...new Set(
+      returns.filter((r) => r.kind === kind && r.refId).map((r) => r.refId),
+    ),
   ];
   const [saleBills, purchaseBills] = await Promise.all([
     db.sales.bulkGet(idsOf("sale")),

@@ -201,7 +201,12 @@ export function BillPercentButton({ disabled }: { disabled: boolean }) {
     }));
     const shares = billPercentShares(caps, bp);
     setShares(
-      lines.map((l, i) => ({ key: l.key, bp: shares[i], source: "manual" })),
+      // Never less than the clearance a line already has.
+      lines.map((l, i) =>
+        (l.clearanceBp ?? 0) > shares[i]
+          ? { key: l.key, bp: l.clearanceBp ?? 0, source: "clearance" }
+          : { key: l.key, bp: shares[i], source: "manual" },
+      ),
     );
     setOpen(false);
     setBp(null);

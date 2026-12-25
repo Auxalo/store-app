@@ -95,6 +95,9 @@ export function PartyPicker({
         <form
           onSubmit={(e) => {
             e.preventDefault();
+            // (A portal's events bubble to its React parents: a form around this picker, a company
+            // return's say, must not be saved by adding a supplier.)
+            e.stopPropagation();
             void add();
           }}
         >

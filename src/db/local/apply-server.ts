@@ -1,10 +1,12 @@
 import type { SyncCollection } from "@/commands/definitions";
 import { pharmacyProductId } from "@/lib/catalog";
+import { settlementIds } from "@/lib/company-returns";
 import { stockQty } from "@/lib/packs";
 import { resolveSplit } from "@/lib/refund";
 import { computeTotals, qtyByProduct } from "@/lib/sale-math";
 import { derivedSearchFields } from "@/lib/search-fields";
 import type { ShortListStatus } from "@/lib/short-list";
+import { type CountLineFacts, countDeltas } from "@/lib/stock-count";
 import { purchaseTotals } from "@/schemas/purchase";
 import { returnTotal } from "@/schemas/return";
 import type { WireDoc } from "@/schemas/sync";
@@ -84,6 +86,23 @@ function overlay(doc: Doc, op: OutboxOp): Doc {
         ...bump,
       };
     }
+    case "stock.count": {
+      // A count: only the difference from what was expected (its batches are overlaid on their own).
+      const lines = payload.lines as CountLineFacts[];
+      if (!lines.some((l) => l.productId === doc.id)) return doc;
+      const delta = countDeltas(lines)
+        .filter((d) => d.productId === doc.id)
+        .reduce((sum, d) => sum + d.delta, 0);
+      const uncounted = doc.stockStatus === "uncounted";
+      return delta !== 0 || uncounted
+        ? {
+            ...doc,
+            stock: (doc.stock as number) + delta,
+            ...(uncounted ? { stockStatus: "tracked" } : {}),
+            ...bump,
+          }
+        : doc;
+    }
     case "customer.update":
       return { ...doc, ...(payload.changes as object), ...bump };
     case "customer.delete":
@@ -148,6 +167,10 @@ function overlay(doc: Doc, op: OutboxOp): Doc {
       return overlayReturnVoid(doc, op);
     case "purchase.void":
       return overlayPurchaseVoid(doc, op);
+    case "purchaseReturn.settle":
+      return overlaySettle(doc, op);
+    case "purchaseReturn.settleVoid":
+      return overlaySettleVoid(doc, op);
     case "medicine.update":
       return overlayMedicineUpdate(doc, op);
     case "product.rebase":
@@ -322,7 +345,8 @@ function overlayReturn(doc: Doc, op: OutboxOp, kind: "sale" | "purchase"): Doc {
     }>;
     /** How much is handed back in cash; the rest comes off the balance. */
     cashBack?: number;
-    settlement?: "cash" | "credit";
+    /** "later" (a company return): goods out now, no money (its settlements bring it). */
+    settlement?: "cash" | "credit" | "later";
     restock?: boolean;
   };
   const bump = { version: doc.version + 1, updatedAt: op.createdAt };
@@ -426,6 +450,69 @@ function overlayPurchaseVoid(doc: Doc, op: OutboxOp): Doc {
       : doc;
   }
   return doc;
+}
+
+/**
+ * A company return's settlement (plan §9.3): what it credits comes off the supplier's account, and
+ * replacement goods come into stock, free. The settlement and its replacement purchase are created
+ * by the operation, the return it settles does not change (its status is derived), and the batches
+ * are overlaid from their movements.
+ */
+function overlaySettle(doc: Doc, op: OutboxOp): Doc {
+  const p = op.payload as {
+    supplierId?: string | null;
+    credited: number;
+    replacement?: { lines: PurchaseLineEffect[] };
+  };
+  const bump = { version: doc.version + 1, updatedAt: op.createdAt };
+  if (p.supplierId === doc.id)
+    return p.credited > 0
+      ? { ...doc, balance: (doc.balance as number) - p.credited, ...bump }
+      : doc;
+  const qty = purchaseStockIn(
+    (p.replacement?.lines ?? []).map((l) => ({ ...l, qty: 0 })),
+  ).get(doc.id);
+  return qty !== undefined
+    ? {
+        ...doc,
+        stock: (doc.stock as number) + qty,
+        ...(doc.stockStatus === "uncounted" ? { stockStatus: "tracked" } : {}),
+        ...bump,
+      }
+    : doc;
+}
+
+/** A cancelled settlement: it and its replacement purchase marked so, the goods and credit back. */
+function overlaySettleVoid(doc: Doc, op: OutboxOp): Doc {
+  const p = op.payload as {
+    settleId: string;
+    reason?: string;
+    supplierId?: string | null;
+    credited?: number;
+    lines?: Array<{ productId: string; qty: number }>;
+  };
+  const bump = { version: doc.version + 1, updatedAt: op.createdAt };
+  if (doc.id === p.settleId || doc.id === settlementIds.purchase(p.settleId))
+    return {
+      ...doc,
+      status: "voided",
+      voidedAt: op.createdAt,
+      voidReason: p.reason,
+      ...bump,
+    };
+  if (p.supplierId && p.supplierId === doc.id)
+    return (p.credited ?? 0) > 0
+      ? {
+          ...doc,
+          balance: (doc.balance as number) + (p.credited ?? 0),
+          ...bump,
+        }
+      : doc;
+  // (Its lines are in base units already.)
+  const qty = qtyByProduct(p.lines ?? []).get(doc.id);
+  return qty !== undefined
+    ? { ...doc, stock: (doc.stock as number) - qty, ...bump }
+    : doc;
 }
 
 /**

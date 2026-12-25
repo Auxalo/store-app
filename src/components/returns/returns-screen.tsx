@@ -1,6 +1,7 @@
 "use client";
 
 import { Undo2 } from "lucide-react";
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
@@ -13,8 +14,34 @@ import { ListError, LoadMore } from "@/components/shared/load-more";
 import { Badge } from "@/components/ui/badge";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useList, useTotals } from "@/data/hooks";
+import type { ReturnDoc } from "@/db/local/types";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useFormat } from "@/i18n/use-format";
 import { cn } from "@/lib/utils";
+
+// Returns without an invoice (a pharmacy's owner or manager).
+const NoInvoiceReturnButton = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/no-invoice-return").then(
+      (m) => m.NoInvoiceReturnButton,
+    ),
+  { ssr: false },
+);
+const NoInvoiceReturnView = dynamic(
+  () =>
+    import("@/features/pharmacy/ui/no-invoice-return").then(
+      (m) => m.NoInvoiceReturnView,
+    ),
+  { ssr: false },
+);
+
+/** The page a return opens: its sale or purchase, or a company return's own. Null: it has none. */
+function hrefOf(r: { id: string; kind: string; refId: string }): string | null {
+  if (r.kind === "sale") return r.refId ? `/sales/view?id=${r.refId}` : null;
+  return r.refId
+    ? `/purchases/view?id=${r.refId}`
+    : `/pharmacy/returns/view?id=${r.id}`;
+}
 
 const NONE = "all";
 const SORTS = ["newest", "oldest", "total"] as const;
@@ -23,6 +50,8 @@ const SORTS = ["newest", "oldest", "total"] as const;
 export function ReturnsScreen() {
   const t = useTranslations();
   const f = useFormat();
+  const pharmacy = useBusinessType() === "pharmacy";
+  const [opened, setOpened] = useState<ReturnDoc | null>(null);
   const [sort, setSort] = useState<(typeof SORTS)[number]>("newest");
   const [filters, setFilters] = useState<FilterValues>({ kind: NONE });
 
@@ -38,6 +67,7 @@ export function ReturnsScreen() {
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-3">
+      {pharmacy ? <NoInvoiceReturnButton /> : null}
       <ListToolbar
         fields={[
           {
@@ -112,23 +142,19 @@ export function ReturnsScreen() {
             list.isRefreshing && "opacity-60",
           )}
         >
-          {list.items.map((r) => (
-            <li key={r.id}>
-              <Link
-                href={
-                  r.kind === "sale"
-                    ? `/sales/view?id=${r.refId}`
-                    : `/purchases/view?id=${r.refId}`
-                }
-                className="flex items-center gap-3 rounded-xl border bg-card p-3 hover:bg-muted/50"
-                data-testid="return-row"
-              >
+          {list.items.map((r) => {
+            const href = hrefOf(r);
+            const row =
+              "flex w-full items-center gap-3 rounded-xl border bg-card p-3 text-start hover:bg-muted/50";
+            const body = (
+              <>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-medium">
                     {r.returnNo}
                   </span>
                   <span className="block truncate text-xs text-muted-foreground">
-                    {f.dateTime(r.createdAt)} · {r.refNo}
+                    {f.dateTime(r.createdAt)}
+                    {r.refNo ? ` · ${r.refNo}` : ""}
                     {r.partyName ? ` · ${r.partyName}` : ""}
                   </span>
                 </span>
@@ -151,13 +177,34 @@ export function ReturnsScreen() {
                       : t("returns.purchaseKind")}
                   </Badge>
                 </span>
-              </Link>
-            </li>
-          ))}
+              </>
+            );
+            return (
+              <li key={r.id}>
+                {href ? (
+                  <Link href={href} className={row} data-testid="return-row">
+                    {body}
+                  </Link>
+                ) : (
+                  <button
+                    type="button"
+                    className={row}
+                    onClick={() => setOpened(r as unknown as ReturnDoc)}
+                    data-testid="return-row"
+                  >
+                    {body}
+                  </button>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
 
       <LoadMore list={list} />
+      {pharmacy && opened ? (
+        <NoInvoiceReturnView ret={opened} onClose={() => setOpened(null)} />
+      ) : null}
     </div>
   );
 }

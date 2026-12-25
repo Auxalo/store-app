@@ -8,7 +8,7 @@ import { useProfile } from "@/auth/use-auth";
 import { refusalCode } from "@/components/returns/void-reason";
 import { useRefusalText } from "@/components/shared/refusal-text";
 import { isOffline } from "@/data/errors";
-import { useCommand } from "@/data/hooks";
+import { ExchangeSaleError, useCommand, useExchange } from "@/data/hooks";
 import { useDataModeStore } from "@/data/mode-store";
 import { clockProblemNow, shopTodayNow } from "@/hooks/use-batches";
 import { useBusinessType, useCashRounding } from "@/hooks/use-business-type";
@@ -18,9 +18,15 @@ import { newId } from "@/lib/ids";
 import { divRound } from "@/lib/money";
 import type { RxBlock, RxNeed } from "@/lib/rx";
 import { computeTotals, priceCut } from "@/lib/sale-math";
-import { cartRounding, cartTotals, taxedLines, useCart } from "@/stores/cart";
+import {
+  cartPays,
+  cartRounding,
+  cartTotals,
+  taxedLines,
+  useCart,
+} from "@/stores/cart";
 import { useCounterUi } from "@/stores/counter-ui";
-import { allocateNow } from "./batch-allocation";
+import { allocateNow, allocUpdateOf } from "./batch-allocation";
 
 /** Something the cashier must answer before a pharmacy sale can go through. */
 export type CompletePending =
@@ -81,6 +87,7 @@ export function useCompleteSale(
 ) {
   const t = useTranslations();
   const run = useCommand();
+  const runExchange = useExchange();
   const refusal = useRefusalText();
   const cart = useCart();
   const saving = cart.saving;
@@ -140,9 +147,7 @@ export function useCompleteSale(
         shopTodayNow(),
         can(roleRef.current, "stock.adjust"),
       );
-      state.applyAllocations(
-        results.map((r) => ({ key: r.line.key, allocation: r.allocation })),
-      );
+      state.applyAllocations(results.map(allocUpdateOf));
       if (results.some((r) => r.allocation.blocked)) {
         toast.error(t("pharmacy.pos.blockedSale"));
         return false;
@@ -236,7 +241,8 @@ export function useCompleteSale(
     }
     const state = useCart.getState();
     if (state.lines.length === 0 || state.saving) return;
-    const credit = state.customerId && state.useCredit ? state.credit : 0;
+    const { credit, tendered } = cartPays(state);
+    const exchange = state.exchange ?? null;
     const taxed = taxedLines(state.lines, tax);
     const roundedBy = cartRounding(
       taxed,
@@ -247,7 +253,7 @@ export function useCompleteSale(
     const { total, due, creditUsed } = computeTotals(
       taxed,
       state.discount,
-      state.tendered ?? Number.MAX_SAFE_INTEGER,
+      tendered ?? Number.MAX_SAFE_INTEGER,
       credit,
       roundedBy,
       tax.inclusive,
@@ -276,9 +282,15 @@ export function useCompleteSale(
         alloc: _alloc,
         priceUp: _up,
         batches,
-        ...line
+        // Said with the sale only when the line really has a discount to put down to it.
+        clearanceBp,
+        ...rest
       }) => {
-        const lowered = priceCut(line);
+        const lowered = priceCut(rest);
+        const line =
+          clearanceBp && rest.discount + lowered > 0
+            ? { ...rest, clearanceBp }
+            : rest;
         const sold = batches?.length ? { ...line, batches } : line;
         if (lowered === 0) return sold;
         cut += lowered;
@@ -307,12 +319,12 @@ export function useCompleteSale(
       lines,
       discount: state.discount + cut,
       // "Exactly the total" means what is left after store credit has paid its part.
-      tendered: state.tendered ?? total - creditUsed,
+      tendered: tendered ?? total - creditUsed,
       creditUsed,
       // Handed over beyond the bill, kept on the customer's account instead of given back.
       toAccount:
-        state.keepExtra && state.customerId && state.tendered !== null
-          ? Math.max(0, state.tendered - (total - creditUsed))
+        state.keepExtra && state.customerId && tendered !== null && !exchange
+          ? Math.max(0, tendered - (total - creditUsed))
           : 0,
       paymentMethod: state.paymentMethod,
       notes: state.notes,
@@ -326,16 +338,36 @@ export function useCompleteSale(
     const attempt =
       state.attempt?.fingerprint === fingerprint
         ? state.attempt
-        : { saleId: newId(), operationId: newId(), fingerprint };
+        : {
+            // The return of an exchange names its sale, so that sale keeps its id.
+            saleId: exchange?.newSaleId ?? newId(),
+            operationId: newId(),
+            fingerprint,
+          };
     state.setAttempt(attempt);
+    // Online the return may be saved without us hearing of it (the connection drops, the page is
+    // closed): remembered with the cart, so taking the exchange off cancels that return too.
+    const sending =
+      !!exchange &&
+      !exchange.returned &&
+      !exchange.sent &&
+      useDataModeStore.getState().mode === "online";
+    if (exchange && sending) state.setExchange({ ...exchange, sent: true });
 
     state.setSaving(true);
     try {
-      await run(
-        "sale.create",
-        { id: attempt.saleId, ...input },
-        { operationId: attempt.operationId },
-      );
+      if (exchange && !exchange.returned)
+        await runExchange(exchange.ret, { id: attempt.saleId, ...input });
+      else
+        await run(
+          "sale.create",
+          {
+            id: attempt.saleId,
+            ...input,
+            ...(exchange ? { exchangeOf: exchange.ret.id } : {}),
+          },
+          { operationId: attempt.operationId },
+        );
       state.setSaving(false);
       state.clear();
       // A pharmacy customer's short-list advance (অগ্রিম) is store credit: once a sale used it for
@@ -358,7 +390,18 @@ export function useCompleteSale(
       }
       // The receipt of this sale prints the patient's name just typed (pharmacy), whoever sold it.
       onSold(attempt.saleId, rx?.patient?.name?.trim() || undefined);
-    } catch (error) {
+    } catch (thrown) {
+      let error = thrown;
+      // Online, the goods came back but the new sale did not go: only the sale is sent next time.
+      if (thrown instanceof ExchangeSaleError && exchange) {
+        error = thrown.cause;
+        state.setSaving(false);
+        state.setExchange({ ...exchange, returned: true });
+      } else if (exchange && sending && !isOffline(thrown)) {
+        // The server answered, and refused the return: it was not saved.
+        state.setSaving(false);
+        state.setExchange(exchange);
+      }
       // Stock not entered yet that only a manager may sell: offer the switch, not an error.
       const code = refusalCode(error);
       if (MANAGER_CODES.has(code)) setPending({ kind: "manager" });
@@ -372,7 +415,7 @@ export function useCompleteSale(
     } finally {
       state.setSaving(false);
     }
-  }, [run, onSold, rounding, tax, refusal, checkBatches, t]);
+  }, [run, runExchange, onSold, rounding, tax, refusal, checkBatches, t]);
 
   /** The cashier answered: higher prices accepted (the sale then goes on), or the question closed. */
   const answer = useCallback(

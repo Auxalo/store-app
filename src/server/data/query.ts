@@ -175,7 +175,11 @@ export function buildFilter(
       if (p.partyId) clauses.push({ partyId: p.partyId });
       break;
     case "returns":
-      if (p.kind !== "all") clauses.push({ kind: p.kind });
+      // "all" is every sale and purchase return: a company return's settlements share the
+      // collection (plan §9.3) and come only when asked for by name.
+      clauses.push({ kind: p.kind === "all" ? { $ne: "settlement" } : p.kind });
+      if (p.laterOnly) clauses.push({ settlement: "later" });
+      if (p.refId) clauses.push({ refId: p.refId });
       if (p.creditOnly)
         clauses.push({
           $or: [

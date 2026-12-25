@@ -47,7 +47,12 @@ import {
   poolQty,
   quarantineBatchId,
 } from "@/lib/batches";
-import { expiryState, isExpired, parseExpiry } from "@/lib/expiry";
+import {
+  CLEARANCE_MAX_DAYS,
+  clearanceBpOf,
+  clearanceProblem,
+} from "@/lib/clearance";
+import { addDays, expiryState, isExpired, parseExpiry } from "@/lib/expiry";
 import { newId } from "@/lib/ids";
 import { mrpOf } from "@/lib/packs";
 import { cn } from "@/lib/utils";
@@ -59,6 +64,7 @@ type ActionKind =
   | "activate"
   | "partial"
   | "mrp"
+  | "clearance"
   | "transfer"
   | "merge"
   | "correct"
@@ -109,6 +115,7 @@ export function ProductBatches({ product }: { product: Product }) {
           {list.map((b) => {
             const state = expiryState(b.expiry, today);
             const anchor = mrpOf(b);
+            const clearance = clearanceBpOf(b, today);
             return (
               <li
                 key={b.id}
@@ -136,6 +143,18 @@ export function ProductBatches({ product }: { product: Product }) {
                     {b.status !== "active" ? (
                       <Badge variant="secondary">
                         {t(`status.${b.status}` as never)}
+                      </Badge>
+                    ) : null}
+                    {clearance > 0 ? (
+                      <Badge
+                        variant="outline"
+                        className="border-emerald-600/50 text-emerald-700 dark:text-emerald-400"
+                        data-testid="batch-clearance"
+                      >
+                        {t("clearanceBadge", {
+                          value: f.number(clearance / 100),
+                          until: f.date(`${b.clearance?.until}T12:00:00Z`),
+                        })}
                       </Badge>
                     ) : null}
                     {b.stub ? (
@@ -170,6 +189,12 @@ export function ProductBatches({ product }: { product: Product }) {
                   <BatchMenu
                     batch={b}
                     expired={state === "expired"}
+                    // Near expiry (or one it still has, to change or take off).
+                    clearable={
+                      b.status === "active" &&
+                      state !== "expired" &&
+                      ((state === "near" && b.qty > 0) || !!b.clearance)
+                    }
                     onAction={setAction}
                   />
                 ) : null}
@@ -241,10 +266,12 @@ export function ProductBatches({ product }: { product: Product }) {
 function BatchMenu({
   batch,
   expired,
+  clearable,
   onAction,
 }: {
   batch: Batch;
   expired: boolean;
+  clearable: boolean;
   onAction: (a: Action) => void;
 }) {
   const t = useTranslations("pharmacy.batches");
@@ -272,6 +299,7 @@ function BatchMenu({
         {batch.status === "active" ? item("quarantine") : item("activate")}
         {batch.status === "active" && batch.qty > 0 ? item("partial") : null}
         {item("mrp")}
+        {clearable ? item("clearance") : null}
         {batch.qty > 0 ? item("transfer") : null}
         {item("merge")}
         {item("correct")}
@@ -362,6 +390,21 @@ function ActionForm({
     source && isExpired(source.expiry, today) ? "expired" : "damaged",
   );
   const [batchNo, setBatchNo] = useState(source?.batchNo ?? "");
+  // A clearance runs, unless said otherwise, as long as the batch may be sold (at most 90 days).
+  const latest = addDays(today, CLEARANCE_MAX_DAYS);
+  const lastDay = source && source.expiry < latest ? source.expiry : latest;
+  const [clearanceBp, setClearanceBp] = useState<number | null>(
+    source?.clearance?.bp ?? null,
+  );
+  const [until, setUntil] = useState(
+    source?.clearance && source.clearance.until >= today
+      ? source.clearance.until
+      : lastDay,
+  );
+  const clearanceIssue =
+    action.kind === "clearance" && source && clearanceBp !== null
+      ? clearanceProblem({ bp: clearanceBp, until }, source, today)
+      : null;
   const [expiryInput, setExpiryInput] = useState("");
   const [saving, setSaving] = useState(false);
   // A manager may raise the MRP within 24 h of the purchase that created the batch (a typo fixed
@@ -402,11 +445,28 @@ function ActionForm({
       : parseExpiry(expiryInput, { kind: "expiry", today });
   const expiryError = parsedExpiry !== null && typeof parsedExpiry !== "string";
 
-  async function save() {
+  async function save(removeClearance = false) {
     setSaving(true);
     try {
       const id = newId();
       switch (action.kind) {
+        case "clearance":
+          if (!source || (!removeClearance && clearanceBp === null)) return;
+          await run(
+            "batch.update",
+            {
+              batchId: source.id,
+              productId: product.id,
+              changes: {
+                clearance: removeClearance
+                  ? null
+                  : { bp: clearanceBp as number, until },
+              },
+              reason,
+            },
+            { baseVersion: source.version },
+          );
+          break;
         case "quarantine":
         case "activate":
           if (!source) return;
@@ -552,6 +612,8 @@ function ActionForm({
   const canSave =
     !saving &&
     (!needsQty || (qty > 0 && qty <= Math.max(0, holds))) &&
+    (action.kind !== "clearance" ||
+      (clearanceBp !== null && until !== "" && !clearanceIssue)) &&
     (action.kind !== "transfer" || target !== "") &&
     (action.kind !== "merge" || !!targetBatch) &&
     (!extends_ || owner) &&
@@ -654,6 +716,57 @@ function ActionForm({
               </p>
             ) : null}
           </Field>
+        ) : null}
+
+        {action.kind === "clearance" ? (
+          <>
+            <div className="grid grid-cols-2 gap-3">
+              <Field>
+                <FieldLabel htmlFor="clearance-percent">
+                  {t("clearancePercent")}
+                </FieldLabel>
+                {/* Basis points are hundredths of a percent: the money box reads "20" as 2000. */}
+                <MoneyField
+                  id="clearance-percent"
+                  value={clearanceBp}
+                  onValue={setClearanceBp}
+                  autoFocus
+                  data-testid="clearance-percent"
+                />
+              </Field>
+              <Field>
+                <FieldLabel htmlFor="clearance-until">
+                  {t("clearanceUntil")}
+                </FieldLabel>
+                <Input
+                  id="clearance-until"
+                  type="date"
+                  value={until}
+                  min={today}
+                  max={lastDay}
+                  onChange={(e) => setUntil(e.target.value)}
+                  data-testid="clearance-until"
+                />
+              </Field>
+            </div>
+            {clearanceIssue ? (
+              <p className="text-xs text-destructive" role="alert">
+                {t(`clearanceProblem.${clearanceIssue}`)}
+              </p>
+            ) : null}
+            {source?.clearance ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="self-start text-destructive"
+                disabled={saving}
+                onClick={() => void save(true)}
+                data-testid="clearance-remove"
+              >
+                {t("clearanceRemove")}
+              </Button>
+            ) : null}
+          </>
         ) : null}
 
         {action.kind === "correct" ? (

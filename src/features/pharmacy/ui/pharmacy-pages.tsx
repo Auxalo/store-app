@@ -50,6 +50,29 @@ const ShortListScreen = dynamic(
   { ssr: false, loading },
 );
 
+const CompanyReturnsScreen = dynamic(
+  () => import("./company-returns-screen").then((m) => m.CompanyReturnsScreen),
+  { ssr: false, loading },
+);
+
+const CompanyReturnBuilderScreen = dynamic(
+  () =>
+    import("./company-return-builder").then(
+      (m) => m.CompanyReturnBuilderScreen,
+    ),
+  { ssr: false, loading },
+);
+
+const CompanyReturnViewScreen = dynamic(
+  () => import("./company-return-view").then((m) => m.CompanyReturnViewScreen),
+  { ssr: false, loading },
+);
+
+const CountScreen = dynamic(
+  () => import("./count-screen").then((m) => m.CountScreen),
+  { ssr: false, loading },
+);
+
 function PharmacyOnly({
   permission,
   children,
@@ -134,6 +157,40 @@ export function ShortListPage() {
   return (
     <PharmacyOnly permission="sale.create">
       <ShortListScreen />
+    </PharmacyOnly>
+  );
+}
+
+/** Company returns (the list, a new one, one of them) need purchase.manage, like their commands. */
+export function CompanyReturnsPage() {
+  return (
+    <PharmacyOnly permission="purchase.manage">
+      <CompanyReturnsScreen />
+    </PharmacyOnly>
+  );
+}
+
+export function CompanyReturnNewPage() {
+  return (
+    <PharmacyOnly permission="purchase.manage">
+      <CompanyReturnBuilderScreen />
+    </PharmacyOnly>
+  );
+}
+
+export function CompanyReturnViewPage() {
+  return (
+    <PharmacyOnly permission="purchase.manage">
+      <CompanyReturnViewScreen />
+    </PharmacyOnly>
+  );
+}
+
+/** The batch-wise stock count (/inventory/count). */
+export function CountPage() {
+  return (
+    <PharmacyOnly permission="stock.adjust">
+      <CountScreen />
     </PharmacyOnly>
   );
 }

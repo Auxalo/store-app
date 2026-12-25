@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Textarea } from "@/components/ui/textarea";
 import type { Sale, SaleItem } from "@/db/local/types";
+import type { ReceiptExchange } from "@/features/pharmacy/core/receipt";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { usePharmacyReceipt } from "@/hooks/use-pharmacy";
 import { useSetting } from "@/hooks/use-setting";
@@ -59,6 +60,7 @@ export function ShareReceiptButton({
   storeName,
   className,
   patientName,
+  exchange,
 }: {
   sale: Sale;
   items: SaleItem[];
@@ -66,6 +68,8 @@ export function ShareReceiptButton({
   className?: string;
   /** The patient's name a pharmacy sale's prescription captured. */
   patientName?: string;
+  /** The exchange it was made in (see useReceiptExchange). */
+  exchange?: ReceiptExchange;
 }) {
   const t = useTranslations("receipt");
   const tu = useUnits().name;
@@ -132,7 +136,7 @@ export function ShareReceiptButton({
         lines.push(`${t("advance")}: ${f.money(-after, "always")}`);
     }
     // The patient's name, and the signature line on an antibiotic bill (pharmacy).
-    const extra = pharmacy.footer(items, patientName);
+    const extra = pharmacy.footer(items, patientName, exchange);
     if (extra.length > 0) lines.push("", ...extra);
     // MRPs include VAT: a sale priced from them says so (read from the sale, not the shop's kind now).
     if (saysPricesIncludeVat(sale, items))

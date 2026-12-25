@@ -2,6 +2,7 @@ import type { StoreDB } from "@/db/local/db";
 import { opOwns } from "@/db/local/op-records";
 import type { OutboxOp } from "@/db/local/types";
 import { pharmacyProductId } from "@/lib/catalog";
+import { settlementIds } from "@/lib/company-returns";
 import { rxRecordId } from "@/lib/rx";
 import { shortListAdvanceId } from "@/lib/short-list";
 
@@ -14,7 +15,9 @@ import { shortListAdvanceId } from "@/lib/short-list";
  *     balance those moved; a batch it made that nothing else uses is removed,
  *   - the lines of a sale or purchase, a payment record, and the prescription a sale captured
  *     (`<id>:rx`, pharmacy: a refused sale must not leave its Rx to block the next one),
- *   - a sale's "voided" mark.
+ *   - a sale's "voided" mark,
+ *   - a company return's settlement: its replacement purchase (`<id>:pu`) and lines, and a
+ *     cancelled settlement's own marks (Phase 4).
  *
  * A command names the records it writes after its own id ("<id>:m0", "<id>:l", "<id>:i0"; a
  * cancellation uses "<id>:vm0" and "<id>:vl"), so they can be found again. Each number is moved back
@@ -46,6 +49,11 @@ const HAS_EFFECTS = new Set([
   // Pharmacy (Phase 3): a short-list row's advance, a customer payment `${id}:adv` (its ledger
   // entry `${id}:adv:l` moved the customer's balance).
   "shortList.add",
+  // Pharmacy (Phase 4): a count (`${id}:m${i}`), and a company return's settlement (its ledger entry
+  // `${id}:l`, its replacement goods `${id}:pu:m${i}`) and that settlement's cancellation.
+  "stock.count",
+  "purchaseReturn.settle",
+  "purchaseReturn.settleVoid",
 ]);
 
 /**
@@ -55,6 +63,7 @@ const HAS_EFFECTS = new Set([
 const UNDONE_IN_FULL: ReadonlySet<string> = new Set([
   "stock.adjust",
   "stock.opening",
+  "stock.count",
   "batch.transfer",
 ]);
 
@@ -196,6 +205,12 @@ export async function undoLocalEffects(
     await db.purchaseItems.where("purchaseId").equals(root).delete();
     await db.payments.delete(`${root}:p`);
   }
+  // A settlement that did not happen: no replacement goods were received.
+  if (op.type === "purchaseReturn.settle") {
+    const purchaseId = settlementIds.purchase(root);
+    await db.purchaseItems.where("purchaseId").equals(purchaseId).delete();
+    await db.purchases.delete(purchaseId);
+  }
   if (op.type === "payment.collect" || op.type === "payment.pay")
     await db.payments.delete(root);
   // A short-list row that was not added: its advance was not paid either.
@@ -224,6 +239,20 @@ export async function undoLocalEffects(
         voidReason: undefined,
         voidedBy: undefined,
       });
+  }
+  // A settlement that was not cancelled after all: it stands, and so do its replacement goods.
+  if (op.type === "purchaseReturn.settleVoid") {
+    const active = {
+      status: "active" as const,
+      voidedAt: undefined,
+      voidReason: undefined,
+      voidedBy: undefined,
+    };
+    if ((await db.returns.get(root))?.status === "voided")
+      await db.returns.update(root, active);
+    const purchaseId = settlementIds.purchase(root);
+    if ((await db.purchases.get(purchaseId))?.status === "voided")
+      await db.purchases.update(purchaseId, active);
   }
   if (op.type === "purchase.void") {
     const purchase = await db.purchases.get(root);

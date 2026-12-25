@@ -8,7 +8,6 @@ import type { StoreDB } from "@/db/local/db";
 import { shopToday } from "@/db/local/queries/batches";
 import type { Batch, Product, StockMovement } from "@/db/local/types";
 import { mrpRaiseVerdict } from "@/lib/batch-checks";
-import { clearanceProblem } from "@/lib/clearance";
 import {
   batchIdentity,
   batchIdFor,
@@ -20,6 +19,7 @@ import {
   quarantineBatchId,
   resolveBatchId,
 } from "@/lib/batches";
+import { clearanceProblem } from "@/lib/clearance";
 import { mrpOf, stockQty } from "@/lib/packs";
 import { lineTotal } from "@/lib/qty";
 import type { NewBatch } from "@/schemas/batch";

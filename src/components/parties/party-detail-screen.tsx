@@ -46,6 +46,9 @@ const LINKS: Record<string, string> = {
   sale_void: "/sales/view?id=",
   purchase: "/purchases/view?id=",
   purchase_void: "/purchases/view?id=",
+  // A company return's settlement opens the return it settled.
+  return_settlement: "/pharmacy/returns/view?id=",
+  return_settlement_void: "/pharmacy/returns/view?id=",
 };
 const RETURN_TYPES = ["sale_return", "purchase_return"];
 

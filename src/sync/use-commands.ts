@@ -4,7 +4,7 @@ import { useCallback } from "react";
 import { ensureSigningKey } from "@/auth/signing-key";
 import { useProfile } from "@/auth/use-auth";
 import type { CommandArgs, CommandType } from "@/commands/definitions";
-import { runCommand } from "@/commands/local/run";
+import { type CommandCall, runCommands } from "@/commands/local/run";
 import { getLocalDb } from "@/db/local/db";
 import { getDeviceId } from "@/db/local/meta";
 import { useActiveUser } from "@/stores/active-user";
@@ -17,14 +17,14 @@ function signingKey(userId: string): string | undefined {
 }
 
 /**
- * `run("category.create", {...})` — saves on this device immediately, queues it for the server,
- * and asks the sync manager to send it soon. Resolves as soon as it is saved locally.
+ * `runAll([{ type, input }, ...])`: several commands saved on this device together, all or none (an
+ * exchange: a return and its new sale), each queued for the server in order.
  */
-export function useCommands() {
+export function useCommandList() {
   const profile = useProfile();
 
   return useCallback(
-    async <T extends CommandType>(type: T, input: CommandArgs<T>) => {
+    async (calls: readonly CommandCall[]) => {
       const db = getLocalDb();
       const ctx = {
         storeId: profile.storeId,
@@ -37,10 +37,24 @@ export function useCommands() {
           signingKey(profile.userId) ??
           (await ensureSigningKey(profile.userId, 1_500)),
       };
-      const result = await runCommand(db, ctx, type, input);
+      const results = await runCommands(db, ctx, calls);
       nudgeSync();
-      return result;
+      return results;
     },
     [profile.storeId, profile.userId, profile.role],
+  );
+}
+
+/**
+ * `run("category.create", {...})` — saves on this device immediately, queues it for the server,
+ * and asks the sync manager to send it soon. Resolves as soon as it is saved locally.
+ */
+export function useCommands() {
+  const runAll = useCommandList();
+
+  return useCallback(
+    async <T extends CommandType>(type: T, input: CommandArgs<T>) =>
+      (await runAll([{ type, input }]))[0],
+    [runAll],
   );
 }

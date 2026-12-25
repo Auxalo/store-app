@@ -13,6 +13,7 @@ import {
   resolveBatchId,
 } from "@/lib/batches";
 import { batchRecalled, type RxClass, stricterRx } from "@/lib/catalog";
+import { lineClearanceBp } from "@/lib/clearance";
 import {
   allowedDiscountBp,
   capApplies,
@@ -58,6 +59,7 @@ import { pharmacyGateForSale } from "../pharmacy-gate";
 import { allocSeq, allocSeqWithStore, type StoreFlag } from "../sync/txn";
 import {
   BatchWriter,
+  clearanceAtSale,
   comparePerBase,
   loadBatches,
   purchasePriceOf,
@@ -89,6 +91,8 @@ interface StoredSaleItem {
   ph?: { rx: RxClass | string; gen: string };
   /** A note printed under the line ("Napa-র বদলে": added in place of another medicine). */
   lineNote?: string;
+  /** The batch clearance share (bp) its discount carries: policy, not the cashier's (plan §8.4). */
+  clearanceBp?: number;
   /** Prices and cost per 1 of `unit`. */
   listPrice: number;
   unitPrice: number;
@@ -138,6 +142,8 @@ interface StoredSale {
   flags?: string[];
   /** It captured a prescription (`rxRecords/${id}:rx`): a cancellation releases it. */
   hasRx?: boolean;
+  /** An exchange (plan §8.7): the customer return made together with this sale. */
+  exchangeOf?: string;
   syncSeq: number;
 }
 
@@ -160,6 +166,34 @@ export const SALE_RX_ERRORS = {
   reused: "RX_REUSED",
   cap: "DISCOUNT_CAP",
 } as const;
+
+/**
+ * The customer return an exchange's sale is linked to (plan §8.7): this shop's own, not cancelled,
+ * and not made with another sale. One read, only for an exchange. Null: no link to keep.
+ */
+async function exchangeReturn(
+  ctx: ServerCtx,
+  returnId: string,
+  saleId: string,
+): Promise<string | null> {
+  const ret = await ctx.db
+    .collection<{
+      _id: string;
+      kind: string;
+      status?: string;
+      exchangeSaleId?: string | null;
+    }>("returns")
+    .findOne({ _id: returnId, storeId: ctx.storeId } as never, {
+      session: ctx.session,
+      projection: { kind: 1, status: 1, exchangeSaleId: 1 },
+    });
+  return ret &&
+    ret.kind === "sale" &&
+    ret.status !== "voided" &&
+    (!ret.exchangeSaleId || ret.exchangeSaleId === saleId)
+    ? ret._id
+    : null;
+}
 
 /** Another live sale already used this prescription (one read, only for a narcotic with a key). */
 async function rxUsedElsewhere(
@@ -631,6 +665,46 @@ export async function saleCreate(
   // list price from the batch it was priced from. Nothing for a grocery sale (no line has batches).
   const batches = await takeSaleBatches(ctx, p, lines, products);
 
+  // A batch's clearance discount (plan §8.4, row 101): the share a line says it carries, at most
+  // the lowest clearance of the batches it comes from on the day of the sale. It is policy, so the
+  // cashier cap below does not count it; a line without one is left as it is.
+  const clearanceOf = new Map<number, number>();
+  if (batches && lines.some((l) => l.clearanceBp)) {
+    const day = await storeDay(ctx);
+    lines.forEach((l, index) => {
+      if (!l.clearanceBp) return;
+      const parts = batches.parts.get(index) ?? [];
+      const byId = new Map(
+        parts.flatMap((part) => {
+          const b = part.batchId ? batches.writer.get(part.batchId) : undefined;
+          return b
+            ? [
+                [
+                  b._id,
+                  {
+                    expiry: b.expiry,
+                    clearance: ctx.prepared
+                      ? b.clearance
+                      : clearanceAtSale(b, ctx.opCreatedAt),
+                  },
+                ] as const,
+              ]
+            : [];
+        }),
+      );
+      const bp = Math.min(l.clearanceBp, lineClearanceBp(parts, byId, day));
+      if (bp > 0) clearanceOf.set(index, bp);
+    });
+  }
+
+  // An exchange names the customer return made with it. Online an unknown one is refused; a phone's
+  // sale has happened, so it is kept without the link.
+  const exchangeOf = p.exchangeOf
+    ? await exchangeReturn(ctx, p.exchangeOf, p.id)
+    : null;
+  if (p.exchangeOf && !exchangeOf && ctx.prepared)
+    return { status: "rejected", error: "NOT_FOUND" };
+
   // A line in a level the product does not have (its packs were edited after the sale was rung
   // up) is still a sale that happened: it is kept, priced by its level size, and flagged below.
   const unknownLevel = lines.filter((l) => {
@@ -832,7 +906,12 @@ export async function saleCreate(
   const cap =
     capGate && capApplies(ctx.role)
       ? capCheck(
-          lines,
+          clearanceOf.size > 0
+            ? lines.map((l, index) => ({
+                ...l,
+                exemptBp: clearanceOf.get(index),
+              }))
+            : lines,
           p.discount,
           allowedDiscountBp({
             cashierMaxDiscountBp: capGate.cashierMaxDiscountBp,
@@ -944,6 +1023,9 @@ export async function saleCreate(
       // A medicine's register snapshot (a malformed one was dropped by the payload schema).
       ...(l.ph ? { ph: { rx: l.ph.rx, gen: l.ph.gen } } : {}),
       ...(l.lineNote?.trim() ? { lineNote: l.lineNote.trim() } : {}),
+      ...(clearanceOf.has(index)
+        ? { clearanceBp: clearanceOf.get(index) }
+        : {}),
     })),
     createdAt: ctx.opCreatedAt,
     updatedAt: ctx.opCreatedAt,
@@ -953,6 +1035,7 @@ export async function saleCreate(
     deletedAt: null,
     ...(flags.length > 0 ? { flags } : {}),
     ...(rx ? { hasRx: true } : {}),
+    ...(exchangeOf ? { exchangeOf } : {}),
     syncSeq: seq++,
   };
   await sales.insertOne(sale, { session: ctx.session });

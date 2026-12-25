@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BATCH_STATUSES } from "@/lib/batches";
+import { isSettlementDoc } from "@/lib/company-returns";
 import { DEFAULT_TIME_ZONE } from "@/lib/constants";
 import { normalizeSearch } from "@/lib/search";
 import { derivedSearchFields, queryTokens } from "@/lib/search-fields";
@@ -116,9 +117,17 @@ export const listParamsSchemas = {
     dir,
   }),
   returns: z.object({
-    kind: z.enum(["all", "sale", "purchase"]).default("all"),
+    /**
+     * "all": sale and purchase returns, never the settlements of company returns that share the
+     * collection (Phase 4); those only when asked for by name.
+     */
+    kind: z.enum(["all", "sale", "purchase", "settlement"]).default("all"),
     /** Only returns that took something off a balance (or kept it as credit). */
     creditOnly: z.boolean().default(false),
+    /** Only company returns whose money comes later (settlement "later", plan §9.3). */
+    laterOnly: z.boolean().default(false),
+    /** What was made against one document: a sale's returns, a company return's settlements. */
+    refId: id,
     from: day,
     to: day,
     sort: z.enum(["newest", "oldest", "total"]).default("newest"),
@@ -326,8 +335,11 @@ export function matches<R extends Resource>(
       return true;
     }
     case "returns": {
-      if (p.kind !== "all" && doc.kind !== p.kind) return false;
+      if (p.kind === "all" ? isSettlementDoc(doc) : doc.kind !== p.kind)
+        return false;
       if (p.creditOnly && credited(doc) <= 0) return false;
+      if (p.laterOnly && doc.settlement !== "later") return false;
+      if (p.refId && doc.refId !== p.refId) return false;
       return inDays(
         createdDay(doc, timeZone),
         p.from as string,

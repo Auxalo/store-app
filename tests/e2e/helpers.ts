@@ -106,6 +106,16 @@ export async function openCart(page: Page) {
   await expect(panel).toBeVisible();
 }
 
+/** On a phone, back from the cart sheet to the products behind it; on a desktop nothing to do. */
+export async function closeCart(page: Page) {
+  const sheet = page
+    .getByRole("dialog")
+    .filter({ has: page.getByTestId("cart-panel") });
+  if ((await sheet.count()) === 0) return;
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+}
+
 /** Owner adds a cashier (optionally with a PIN) on the staff screen. */
 export async function addCashier(
   page: Page,

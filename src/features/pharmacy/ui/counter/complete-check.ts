@@ -103,7 +103,12 @@ export function cartCap(
     defaultDiscountBp: gate.defaultDiscountBp,
     customerBp,
   });
-  return capCheck(lines, billDiscount, allowed);
+  // A clearance a manager put on the batches is policy, not the cashier's own discount.
+  return capCheck(
+    lines.map((l) => (l.clearanceBp ? { ...l, exemptBp: l.clearanceBp } : l)),
+    billDiscount,
+    allowed,
+  );
 }
 
 export type PharmacyCheck =

@@ -1,6 +1,7 @@
 import Dexie from "dexie";
 import type { StoreDB } from "@/db/local/db";
 import { batchesOfProduct } from "@/db/local/queries/batches";
+import { settlementsOf } from "@/db/local/queries/returns";
 import { pharmacyProductId } from "@/lib/catalog";
 import { rxRecordId } from "@/lib/rx";
 import { queryTokens } from "@/lib/search-fields";
@@ -92,6 +93,13 @@ async function candidates(
     if (status && status !== "all")
       return table.where("status").equals(status).toArray();
   }
+
+  // What was made against one document (a company return's settlements): through its index.
+  if (resource === "returns" && (params as { refId?: string }).refId)
+    return table
+      .where("refId")
+      .equals((params as { refId: string }).refId)
+      .toArray();
 
   // One sale's prescription: through its index.
   if (resource === "rxRecords" && (params as { saleId?: string }).saleId)
@@ -236,6 +244,11 @@ export async function localRecord(
     extra.returns = (
       await db.returns.where("refId").equals(id).toArray()
     ).filter((r) => r.kind === "purchase") as unknown as Doc[];
+  } else if (resource === "returns") {
+    // A company return settled over time comes with its settlements (cancelled ones too), oldest
+    // first. No other return reads anything more.
+    if (doc.settlement === "later")
+      extra.settlements = (await settlementsOf(db, id)) as unknown as Doc[];
   } else if (resource === "products") {
     // A product that keeps batches comes with them (first expiry first), as from the server, and
     // a medicine with its pharmacy record (catalog link, class, shelf).

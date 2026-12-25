@@ -30,7 +30,8 @@
     "expiry": "Expiry",
     "registers": "Registers",
     "orders": "Today's order",
-    "shortList": "Short list"
+    "shortList": "Short list",
+    "companyReturns": "Company returns"
   },
   "navGroups": {
     "main": "Main",
@@ -161,7 +162,9 @@
     "sameBatch": "Choose a different batch.",
     "invalidBatch": "That batch does not belong here.",
     "dueBeforeDate": "The pay-by date can't be before the purchase date.",
-    "invalidBonusLine": "A free item must be linked to another item that is paid for."
+    "invalidBonusLine": "A free item must be linked to another item that is paid for.",
+    "noInvoiceRestock": "Goods returned without an invoice are never put back into stock.",
+    "settlementEmpty": "Enter what the company gave."
   },
   "placeholder": {
     "title": "{page}",
@@ -244,7 +247,24 @@
       "paymentVoid": "Cancel payment",
       "drawerSet": "Cash drawer",
       "saleReturnCreate": "Sale return",
-      "purchaseReturnCreate": "Purchase return"
+      "purchaseReturnCreate": "Purchase return",
+      "medicineCreate": "Add medicine",
+      "medicineUpdate": "Edit medicine",
+      "medicineQuickAdd": "Add medicine at the counter",
+      "productRebase": "Change the unit",
+      "stockOpening": "Opening stock",
+      "stockCount": "Stock count",
+      "batchUpdate": "Edit batch",
+      "batchTransfer": "Move stock between batches",
+      "batchMerge": "Merge batches",
+      "partyOpeningBalance": "Previous balance",
+      "purchaseReturnSettle": "Company return settled",
+      "purchaseReturnSettleVoid": "Company return settlement cancelled",
+      "shortListAdd": "Add to the short list",
+      "shortListUpdate": "Edit the short list",
+      "shortListClose": "Short list items done",
+      "unitSave": "Save unit",
+      "paymentMethodSave": "Save payment method"
     },
     "reasons": {
       "LINKED_TO_PURCHASE": "This money was kept on the account by a purchase that is still active. Cancel the purchase first.",
@@ -305,7 +325,15 @@
       "DISCOUNT_CAP": "More discount than a cashier may give: a manager's PIN is needed.",
       "SHORT_LIST_STATUS": "That row was already moved on (perhaps on another phone).",
       "NO_ADVANCE": "That row has no advance.",
-      "ADVANCE_USED": "That advance was already used on a sale."
+      "ADVANCE_USED": "That advance was already used on a sale.",
+      "COUNT_STALE_PULL": "Stock has changed since this sheet was read. Check the figures and save again.",
+      "COUNT_OFFLINE": "A stock count needs the internet.",
+      "COUNT_OUTBOX": "This device still has work to send. Sync first, then count.",
+      "CLEARANCE": "That clearance discount is not allowed for this batch.",
+      "RETURN_VOIDED": "That return is cancelled.",
+      "NOT_LATER": "That return is not waiting for a settlement.",
+      "HAS_SETTLEMENTS": "This return has settlements. Cancel them first.",
+      "REPLACEMENT_PURCHASE": "These are replacement goods. Cancel the settlement on the company return instead."
     }
   },
   "categories": {
@@ -561,7 +589,8 @@
     "taxIncluded": "Tax included",
     "unitChips": "Sell in",
     "noDiscountItem": "no discount on this item",
-    "shortcutsPharmacy": "Shortcuts: / search · F9 complete · F4 customer · Alt+U unit · Alt+B batch · F8 prescription · Alt+A alternatives · Esc clear"
+    "shortcutsPharmacy": "Shortcuts: / search · F9 complete · F4 customer · Alt+U unit · Alt+B batch · F8 prescription · Alt+A alternatives · Esc clear",
+    "clearance": "Clearance"
   },
   "sales": {
     "searchPlaceholder": "Invoice number, customer name or mobile",
@@ -749,7 +778,11 @@
     "pricesIncludeVat": "All prices include VAT",
     "courseNote": "Complete the full course",
     "patient": "Patient",
-    "signature": "Signature"
+    "signature": "Signature",
+    "exchangeReturned": "Returned goods ({no})",
+    "exchangePaid": "Difference paid",
+    "exchangeGiven": "Difference given back",
+    "exchangeCredited": "Kept on the account"
   },
   "customers": {
     "add": "Add customer",
@@ -821,7 +854,9 @@
       "sale_return": "Sale return",
       "purchase": "Purchase",
       "purchase_return": "Purchase return",
-      "opening": "Previous balance"
+      "opening": "Previous balance",
+      "return_settlement": "Company return settled",
+      "return_settlement_void": "Settlement cancelled"
     },
     "balanceAfter": "Balance: {value}",
     "filterBalance": "Balance",
@@ -921,7 +956,10 @@
     "payBy": "Pay by",
     "dueIn": "{count, plural, one {{n} day until due} other {{n} days until due}}",
     "dueToday": "Due today",
-    "overdueBy": "{count, plural, one {{n} day overdue} other {{n} days overdue}}"
+    "overdueBy": "{count, plural, one {{n} day overdue} other {{n} days overdue}}",
+    "replacementNote": "Goods a company gave in place of returned ones. Nothing is owed for them; to cancel them, cancel the settlement.",
+    "replacementLink": "Open the company return",
+    "freeGoods": "{value} free"
   },
   "expenses": {
     "add": "Add expense",
@@ -1194,7 +1232,11 @@
       "sale_stalePrice": "Sold at the old price (changed after the sale)",
       "expense_void": "Expense cancelled",
       "payment_void": "Payment cancelled",
-      "drawer_correct": "Cash drawer corrected"
+      "drawer_correct": "Cash drawer corrected",
+      "purchaseReturn_settle": "Company return settled",
+      "purchaseReturn_settleVoid": "Company return settlement cancelled",
+      "saleReturn_noInvoice": "Return without invoice",
+      "stock_count": "Stock count"
     },
     "fields": {
       "purchasePrice": "Cost price",
@@ -1927,7 +1969,9 @@
       "boxSizeBatch": "This batch's box = {box}: sell it in strips",
       "capTitle": "Manager's PIN needed",
       "capBody": "This bill gives more discount than a cashier may. A manager can allow it with their PIN; the cart stays as it is.",
-      "capAmounts": "Discount {given}, a cashier may give up to {limit}."
+      "capAmounts": "Discount {given}, a cashier may give up to {limit}.",
+      "partClearance": "Only part of this comes from clearance stock. Sell that part on its own line to give the discount.",
+      "clearanceOff": "Clearance −{value}%"
     },
     "batches": {
       "title": "Batches",
@@ -1960,7 +2004,8 @@
         "merge": "Merge into another batch",
         "correct": "Correct batch no. / expiry",
         "writeOff": "Write off",
-        "fromPool": "Put stock in a batch"
+        "fromPool": "Put stock in a batch",
+        "clearance": "Clearance discount"
       },
       "help": {
         "quarantine": "Set-aside stock is not sold until it is made active again.",
@@ -1971,7 +2016,8 @@
         "merge": "Everything in this batch moves into the other one, and this one is closed.",
         "correct": "A wrong batch no. or expiry: the stock moves to the right one.",
         "writeOff": "The stock leaves the shop (expired, damaged, lost...).",
-        "fromPool": "Stock not in any batch moves into a batch."
+        "fromPool": "Stock not in any batch moves into a batch.",
+        "clearance": "A discount on this batch until the day you choose. The counter gives it by itself, and cashiers need no PIN for it."
       },
       "holds": "Holds {value}",
       "qty": "Quantity",
@@ -1998,7 +2044,19 @@
       "reasonRequired": "Reason (required)",
       "note": "Note",
       "saved": "Saved",
-      "mrpFixManager": "As a manager you may fix the MRP within 24 hours of the purchase that brought this batch in. Write why."
+      "mrpFixManager": "As a manager you may fix the MRP within 24 hours of the purchase that brought this batch in. Write why.",
+      "clearanceBadge": "−{value}% until {until}",
+      "clearancePercent": "Discount %",
+      "clearanceUntil": "Last day",
+      "clearanceRemove": "Take the discount off",
+      "clearanceProblem": {
+        "invalidNumber": "Write a discount between 0.01% and 100%.",
+        "expired": "This batch has expired.",
+        "notNearExpiry": "Only a batch that expires within 90 days can have a clearance discount.",
+        "untilPast": "The last day is already past.",
+        "untilAfterExpiry": "It cannot run past the expiry.",
+        "tooLong": "At most 90 days."
+      }
     },
     "expiry": {
       "title": "Expiry",
@@ -2511,7 +2569,9 @@
         "dispensing": "Prescriptions",
         "controlled": "Controlled",
         "purchase": "Purchases",
-        "profit": "Profit"
+        "profit": "Profit",
+        "losses": "Expired & damaged",
+        "inspection": "Set aside list"
       },
       "tooLong": "Choose a period of at most {days} days.",
       "chooseProduct": "Choose a medicine to see its register.",
@@ -2747,6 +2807,250 @@
       "duesTitle": "Payments due to suppliers",
       "overdueTotal": "Overdue: {value}",
       "dueSoonTotal": "Due within 7 days: {value}"
+    },
+    "companyReturns": {
+      "title": "Company returns",
+      "subtitle": "Expired and damaged medicine sent back to the companies, and what they still owe for it.",
+      "new": "New return",
+      "stuckTitle": "Money stuck",
+      "allTab": "All returns",
+      "stuckEmpty": "No money is stuck",
+      "stuckEmptyHint": "Every company return is settled.",
+      "stuckTotal": "Still to come from companies",
+      "byAge": "By age",
+      "byCompany": "By company",
+      "ages": {
+        "0-30": "Up to 30 days",
+        "31-60": "31–60 days",
+        "61-90": "61–90 days",
+        "91-180": "91–180 days",
+        "180+": "Over 180 days"
+      },
+      "noCompany": "No company set",
+      "companyLine": "{count, plural, one {{n} return} other {{n} returns}} · oldest {days} days",
+      "openReturns": "Open returns",
+      "daysAgo": "{n} days ago",
+      "ofValue": "of {value}",
+      "empty": "No company returns yet",
+      "emptyHint": "Send expired and damaged medicine back to its company from here.",
+      "status": {
+        "open": "Waiting",
+        "settled": "Settled",
+        "voided": "Cancelled"
+      },
+      "newTitle": "New company return",
+      "newIntro": "What has expired or expires within 90 days, by company. Choose one company for one return.",
+      "blank": "Start empty",
+      "nothingToReturn": "Nothing to send back",
+      "nothingToReturnHint": "No batch has expired or expires within 90 days.",
+      "groupLine": "{count, plural, one {{n} batch} other {{n} batches}}",
+      "groupExpired": "{n} expired",
+      "supplierIs": "Through {name}",
+      "fixCompany": "Set the supplier for this company",
+      "created": "Return saved. The goods have left stock.",
+      "otherCompanies": "Other companies",
+      "formIntro": "Set what the representative takes. The goods leave stock now; the money comes later.",
+      "supplier": "Supplier",
+      "chooseSupplier": "Choose a supplier",
+      "mapHint": "To have {name} go to this supplier every time, add it to the supplier's companies.",
+      "mapLink": "Open the supplier",
+      "repName": "MPO / representative",
+      "slipNo": "Company slip no.",
+      "notes": "Note (optional)",
+      "overConfirm": "More than the records show is being sent back: {names}. I have checked the goods.",
+      "tooMany": "At most {n} batches go on one return. Save this one and make another for the rest.",
+      "valueAtCost": "{count, plural, one {{n} batch} other {{n} batches}} at cost",
+      "save": "Save return",
+      "reason": "Reason",
+      "reasons": {
+        "expired": "Expired",
+        "near_expiry": "Near expiry",
+        "damaged": "Damaged",
+        "recall": "Recalled",
+        "wrong_item": "Wrong item"
+      },
+      "holds": "has {value}",
+      "setAside": "Set aside",
+      "removeLine": "Remove",
+      "qty": "Quantity",
+      "addOther": "Add another medicine",
+      "noBatchToAdd": "No other batch with stock.",
+      "settle": "Settle",
+      "settleTitle": "Settle {no}",
+      "settled": "Settlement saved",
+      "stillOwed": "Still owed",
+      "credited": "Taken off what we owe",
+      "cashBack": "Money received",
+      "method": "Received by",
+      "theRest": "The rest ({value})",
+      "replacement": "Replacement goods",
+      "replacementHint": "Other goods given in place of these. They come into stock at their share of the value, and nothing is owed for them.",
+      "replacementValue": "Value they are for",
+      "share": "cost {value}",
+      "writeOff": "Not recovered (write off)",
+      "writeOffHint": "The company will not pay this part. It counts as a loss.",
+      "afterOpen": "{value} will still be owed.",
+      "afterOver": "This is {value} more than was owed.",
+      "afterSettled": "This return will be fully settled.",
+      "notFound": "This return was not found.",
+      "print": "Print slip",
+      "company": "Company",
+      "goods": "Goods sent back",
+      "value": "Value",
+      "signShop": "For the shop",
+      "signRep": "Representative",
+      "settlements": "Settlements",
+      "recovered": "Recovered",
+      "writtenOff": "Written off",
+      "noSettlements": "Nothing received yet.",
+      "voidBlockedHint": "To cancel this return, cancel its settlements first.",
+      "settleVoid": "Cancel settlement",
+      "settleVoided": "Settlement cancelled",
+      "settleVoidTitle": "Cancel this settlement?",
+      "settleVoidBody": "Use this when it was entered by mistake. It stays on record, marked as cancelled, and the return is open again:",
+      "undoCredit": "{value} goes back on what you owe {name}.",
+      "undoCash": "The {value} received is undone (counted back today).",
+      "undoGoods": "The replacement goods leave stock again."
+    },
+    "count": {
+      "title": "Stock count",
+      "subtitle": "Count each batch on the shelf. What is sold after you count a batch keeps its effect.",
+      "link": "Stock count",
+      "what": "What to count",
+      "all": "Everything",
+      "shelf": "One rack",
+      "company": "One company",
+      "chooseShelf": "Choose the rack",
+      "chooseCompany": "Choose the company",
+      "noShelves": "No medicine has a rack yet.",
+      "noCompanies": "No medicine has a company yet.",
+      "start": "Start counting",
+      "loadFailed": "The sheet could not be read. Try again.",
+      "block": {
+        "offline": "A count needs the internet: the server must have every sale first.",
+        "outbox": "This device still has work to send. Sync first.",
+        "stalePull": "This device's figures are over 2 minutes old. Sync first."
+      },
+      "syncNow": "Sync now",
+      "staleTitle": "Sales from these devices have not come in yet",
+      "staleLine": "{name}: last sent {at}",
+      "staleNever": "{name}: never sent",
+      "staleHint": "Open them and let them sync before you count, or their sales will look like missing stock.",
+      "progress": "{counted} of {lines} counted",
+      "different": "{count, plural, one {{n} difference} other {{n} differences}}",
+      "search": "Search medicine, rack or batch",
+      "onlyLeft": "Only what is left",
+      "nothingFound": "Nothing here.",
+      "empty": "No product fits this choice.",
+      "records": "Records: {value}",
+      "match": "Matches",
+      "more": "{value} more",
+      "less": "{value} less",
+      "invalid": "Write whole numbers.",
+      "countOf": "{unit} counted",
+      "notThere": "Not there (0)",
+      "clear": "Clear",
+      "recounted": "Counted in the last 24 hours",
+      "again": "Count this again",
+      "againToast": "Their stock moved while they were being counted. Count them again: {names}",
+      "goneToast": "No longer in the shop's list, so left out of the count: {names}",
+      "noBatchLine": "Not in a batch",
+      "noStock": "No stock in the records.",
+      "found": "Found another batch",
+      "foundTitle": "A batch the records do not have",
+      "foundBadge": "Found",
+      "batchNo": "Batch no.",
+      "expiry": "Expiry (MM/YY)",
+      "noExpiry": "No expiry printed",
+      "needId": "Write the batch no. or the expiry.",
+      "qtyNeeded": "Write how much is there.",
+      "add": "Add",
+      "note": "Note (optional)",
+      "save": "Save count",
+      "saveSome": "Save the first {n}",
+      "saved": "{count, plural, one {{n} batch counted} other {{n} batches counted}}",
+      "savedRest": "The rest is still here: save it next.",
+      "stop": "Stop counting",
+      "stopTitle": "Throw away this count?",
+      "stopBody": "What you have typed so far will be lost.",
+      "stopYes": "Throw away",
+      "confirmTitle": "Save this count?",
+      "confirmBody": "{counted} counted, {different} with a difference. What you did not count stays as it is.",
+      "kept": "This count was kept from {at}.",
+      "latest": "Latest counts",
+      "latestLine": "{lines} counted, {changed} changed",
+      "noCounts": "No counts yet.",
+      "flags": {
+        "recounted": "Counted twice within 24 hours",
+        "movedDuring": "Sold or moved during the count",
+        "expectedMismatch": "The records had changed",
+        "late": "Arrived late",
+        "deletedProduct": "A product was deleted"
+      },
+      "showMore": "Show more ({n} left)"
+    },
+    "exchange": {
+      "title": "Exchange",
+      "dialogHint": "The value of these goods pays toward the new items. Only the difference is paid or given back.",
+      "towardNew": "Toward the new items",
+      "toCounter": "Choose the new items",
+      "from": "Exchange, invoice {invoice}",
+      "alreadyBack": "The goods are already taken back. Complete the new sale, or cancel the exchange.",
+      "cancel": "Cancel exchange",
+      "undoNote": "Exchange cancelled",
+      "undoBody": "The return is saved already. Cancelling it takes the goods out of stock again and undoes the refund.",
+      "undoUnsureBody": "The goods may have been taken back already (the answer did not arrive). Cancelling checks, and undoes that return if it was saved.",
+      "returned": "Returned goods",
+      "customerPays": "Customer pays",
+      "giveBack": "Give back",
+      "complete": "Complete exchange",
+      "madeFor": "Made in exchange for goods from {invoice}",
+      "newSale": "Return {no} was an exchange: open the new sale"
+    },
+    "noInvoice": {
+      "title": "Return without invoice",
+      "rule": "As a rule, medicine without this shop's invoice is not taken back. As a manager you can allow one.",
+      "change": "Change",
+      "batch": "Batch on the strip",
+      "noBatch": "Not known",
+      "reason": "Why it is taken back (required)",
+      "notRestocked": "It is not put back on the shelf. It is refunded at what the medicine costs the shop now, and the owner can see it in the audit log.",
+      "refund": "Cash back",
+      "saved": "Return saved: give back {value}"
+    },
+    "losses": {
+      "empty": "Nothing was written off, discarded or returned to a company in this period.",
+      "inspectionTitle": "Expired: set aside for company return",
+      "inspectionEmpty": "Nothing is expired or set aside.",
+      "sign": "Pharmacist",
+      "kind": {
+        "writeOff": "Written off",
+        "discard": "Not restocked",
+        "companyReturn": "Company return"
+      },
+      "discard": {
+        "blister_opened": "Strip opened",
+        "damaged": "Damaged",
+        "opened": "Opened",
+        "expired": "Expired",
+        "cold_chain": "Kept out of the fridge",
+        "no_invoice": "No invoice"
+      },
+      "col": {
+        "serial": "No.",
+        "date": "Date",
+        "kind": "Kind",
+        "medicine": "Medicine",
+        "batch": "Batch",
+        "expiry": "Expiry",
+        "qty": "Qty (base units)",
+        "value": "Value",
+        "reason": "Reason",
+        "ref": "Return",
+        "by": "By",
+        "state": "State",
+        "setAsideOn": "Set aside on"
+      }
     }
   }
 }

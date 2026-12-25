@@ -1,4 +1,5 @@
 import type { Sale, SaleItem } from "@/db/local/types";
+import type { ReceiptExchange } from "@/features/pharmacy/core/receipt";
 import type { createFormat } from "@/lib/format";
 import { itemCount, saleStanding } from "@/lib/sale-math";
 import { receiptTaxLine } from "@/lib/tax";
@@ -25,11 +26,17 @@ export interface ReceiptModelInput {
     batchLine: (item: SaleItem) => string | null;
     /** Notes under a line (its substitution note, the antibiotic course note). */
     lineNotes?: (item: SaleItem) => string[];
-    /** The patient's name and the signature line at the bottom. */
-    footer?: (items: SaleItem[], patientName?: string) => string[];
+    /** An exchange's goods and difference, the patient's name and the signature line at the bottom. */
+    footer?: (
+      items: SaleItem[],
+      patientName?: string,
+      exchange?: ReceiptExchange,
+    ) => string[];
   };
   /** The patient's name the sale's prescription captured (see rxPatientName). */
   patientName?: string;
+  /** The exchange it was made in (see useReceiptExchange). */
+  exchange?: ReceiptExchange;
 }
 
 /**
@@ -119,7 +126,8 @@ export function buildReceiptModel(input: ReceiptModelInput): ReceiptModel {
       standing.push({ label: t("advance"), value: money(-after), bold: true });
   }
 
-  const extraLines = input.pharmacy?.footer?.(items, input.patientName) ?? [];
+  const extraLines =
+    input.pharmacy?.footer?.(items, input.patientName, input.exchange) ?? [];
 
   return {
     header,

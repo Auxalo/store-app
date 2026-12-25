@@ -305,3 +305,80 @@ export async function setSupplierTerms(
   await expect(card.getByTestId("supplier-terms-save")).toBeDisabled();
   await expect(card.getByTestId("supplier-tp-mode")).toContainText(terms.mode);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Phase 4 (company returns, stock count, exchange).
+
+/** "MM/YY" so many months from now in Dhaka: 0 expires at the end of this month. */
+export function expiryIn(months: number): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+  }).formatToParts(new Date());
+  const get = (type: string) =>
+    Number(parts.find((p) => p.type === type)?.value);
+  const at = get("year") * 12 + get("month") - 1 + months;
+  return `${String((at % 12) + 1).padStart(2, "0")}/${String(Math.floor(at / 12) % 100).padStart(2, "0")}`;
+}
+
+/** One invoice from a supplier with nothing paid; quantities and TP in the level named. */
+export async function buyOnCredit(
+  page: Page,
+  supplier: string,
+  rows: Array<{
+    medicine: string;
+    level: "বক্স" | "পাতা";
+    qty: string;
+    tp: string;
+    expiry: string;
+    batch: string;
+  }>,
+) {
+  await page.goto("/purchases/new");
+  await expect(page.getByTestId("pharmacy-grid")).toBeVisible();
+  await page.getByTestId("supplier-button").click();
+  await page.getByRole("button", { name: supplier }).click();
+  await expect(page.getByTestId("supplier-button")).toContainText(supplier);
+  for (const p of rows) {
+    await page.getByTestId("purchase-search").fill(p.medicine);
+    await page
+      .getByTestId("product-results")
+      .getByRole("button")
+      .filter({ hasText: p.medicine })
+      .first()
+      .click();
+    const row = page
+      .getByTestId("purchase-line")
+      .filter({ hasText: p.medicine })
+      .last();
+    const level = row.getByTestId("grid-level").filter({ hasText: p.level });
+    await level.click();
+    await expect(level).toHaveAttribute("aria-pressed", "true");
+    await row.getByTestId("grid-qty").fill(p.qty);
+    await row.getByTestId("grid-tp").fill(p.tp);
+    await row.getByTestId("grid-expiry").fill(p.expiry);
+    await row.getByTestId("grid-batch").fill(p.batch);
+  }
+  await page.getByTestId("purchase-paid").fill("0");
+  await page.getByTestId("save-purchase").click();
+  await expect(page).toHaveURL(/\/purchases\/view\?id=/);
+}
+
+/** A batch's row on its product's page. */
+export const batchRow = (page: Page, batchNo: string) =>
+  page.getByTestId("batch-row").filter({ hasText: batchNo });
+
+/** What a product's page says its batches hold, by batch no. */
+export async function expectBatches(
+  page: Page,
+  productId: string,
+  held: Record<string, string>,
+) {
+  await page.goto(`/products/view?id=${productId}`);
+  for (const [batchNo, qty] of Object.entries(held))
+    await expect(batchRow(page, batchNo).getByTestId("batch-qty")).toHaveText(
+      bn(qty),
+      { timeout: 20_000 },
+    );
+}

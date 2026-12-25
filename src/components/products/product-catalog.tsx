@@ -1,7 +1,7 @@
 "use client";
 
 import { useWindowVirtualizer } from "@tanstack/react-virtual";
-import { Package, Plus, ScanBarcode } from "lucide-react";
+import { ClipboardCheck, Package, Plus, ScanBarcode } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useTranslations } from "next-intl";
@@ -261,6 +261,14 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
         }
       />
 
+      {pharmacy && mode === "inventory" && can(role, "stock.adjust") ? (
+        <Button asChild variant="outline" size="sm" className="self-start">
+          <Link href="/inventory/count" data-testid="stock-count-link">
+            <ClipboardCheck aria-hidden />
+            {t("pharmacy.count.link")}
+          </Link>
+        </Button>
+      ) : null}
       {mode === "inventory" ? (
         <Tabs
           value={stock}

@@ -18,6 +18,7 @@ export function PackQtyInput({
   onValue,
   min = 0,
   max,
+  initialFactor,
   className,
   "aria-label": label,
   testId,
@@ -29,13 +30,15 @@ export function PackQtyInput({
   min?: number;
   /** Milli base units. */
   max?: number;
+  /** The level it opens in (its size in base units); the base unit when absent. */
+  initialFactor?: number;
   className?: string;
   "aria-label"?: string;
   testId?: string;
 }) {
   const { name } = useUnits();
   const levels = levelsOf(product);
-  const [factor, setFactor] = useState(levels[0]?.base ?? 1);
+  const [factor, setFactor] = useState(initialFactor ?? levels[0]?.base ?? 1);
   const level = levels.find((l) => l.base === factor) ?? levels[0];
   return (
     <div className={cn("flex flex-wrap items-center gap-1.5", className)}>

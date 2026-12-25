@@ -18,7 +18,8 @@ import {
   type BatchProduct,
   type LineAllocation,
 } from "@/lib/batches";
-import { type CartLine, useCart } from "@/stores/cart";
+import { lineClearanceBp } from "@/lib/clearance";
+import { type CartLine, type LineAllocUpdate, useCart } from "@/stores/cart";
 
 /** Per product, whether a catalog recall names a batch (see features/pharmacy/ui/counter-recalls). */
 export type RecalledBatches = ReadonlyMap<
@@ -101,6 +102,19 @@ export const allocLineOf = (l: CartLine): AllocLine => ({
   pinnedBatchId: l.pinnedBatchId ?? null,
 });
 
+/** One line's allocation, with the clearance share of the batches it comes from (0: none). */
+export interface AllocatedLine {
+  line: CartLine;
+  allocation: LineAllocation;
+  clearanceBp: number;
+}
+
+export const allocUpdateOf = (r: AllocatedLine): LineAllocUpdate => ({
+  key: r.line.key,
+  allocation: r.allocation,
+  ...(r.clearanceBp > 0 ? { clearanceBp: r.clearanceBp } : {}),
+});
+
 /** Allocates the batched lines of a cart against products and batches as given. */
 export function allocateLines(
   lines: readonly CartLine[],
@@ -109,7 +123,7 @@ export function allocateLines(
   today: string,
   roleCanOverdraw: boolean,
   recalled: RecalledBatches = NO_RECALLS,
-): Array<{ line: CartLine; allocation: LineAllocation }> {
+): AllocatedLine[] {
   const batched = batchedLines(lines);
   const productsById = new Map<string, BatchProduct>();
   for (const [id, p] of products) productsById.set(id, toBatchProduct(p));
@@ -121,7 +135,12 @@ export function allocateLines(
   });
   return batched.flatMap((line, i) => {
     const allocation = results[i];
-    return allocation ? [{ line, allocation }] : [];
+    if (!allocation) return [];
+    const own = new Map(
+      (batches.get(line.productId) ?? []).map((b) => [b.id, b]),
+    );
+    const clearanceBp = lineClearanceBp(allocation.batches, own, today);
+    return [{ line, allocation, clearanceBp }];
   });
 }
 
@@ -185,7 +204,7 @@ export function useCartAllocation(): Map<string, Batch[]> | undefined {
   useEffect(() => {
     if (saving || ids.length === 0 || !products || !batches) return;
     const results = allocateLines(lines, products, batches, today, overdraw);
-    apply(results.map((r) => ({ key: r.line.key, allocation: r.allocation })));
+    apply(results.map(allocUpdateOf));
   }, [lines, products, batches, today, overdraw, saving, ids, apply]);
 
   return batches;

@@ -30,6 +30,11 @@ const RESOURCES = new Set([
 
 type Key = readonly unknown[];
 
+/** An open return record that settlements may hang off (a company return, src/lib/company-returns.ts). */
+const settledLater = (data: unknown) =>
+  (data as { record?: { settlement?: string } } | undefined)?.record
+    ?.settlement === "later";
+
 /**
  * After a save, bring the screens up to date with the least work.
  *   - The records the server returned go straight into the cache, so a receipt or a detail page
@@ -64,8 +69,8 @@ export function applyResultToCache(
   // 2. What is now out of date.
   client.invalidateQueries({
     refetchType: "active",
-    predicate: ({ queryKey }) => {
-      const [root, kind, resource] = queryKey as string[];
+    predicate: (query) => {
+      const [root, kind, resource] = query.queryKey as string[];
       if (root !== "data") return false;
       switch (kind) {
         case "list":
@@ -82,6 +87,11 @@ export function applyResultToCache(
                 touched.has("pharmacyProducts"))) ||
             ((resource === "sales" || resource === "purchases") &&
               touched.has("returns")) ||
+            // (A company return's own page lists its settlements, which are `returns` records. No
+            // other return has any: it was replaced above and is not asked for again.)
+            (resource === "returns" &&
+              touched.has("returns") &&
+              settledLater(query.state.data)) ||
             (resource === "sales" && touched.has("rxRecords"))
           );
         case "categories":
@@ -112,6 +122,22 @@ export function applyResultToCache(
             touched.has("stockMovements") ||
             touched.has("shortList") ||
             touched.has("suppliers")
+          );
+        case "company-returns":
+          // The company-return builder and the money stuck in returns not settled yet (pharmacy).
+          return (
+            touched.has("returns") ||
+            touched.has("batches") ||
+            touched.has("products") ||
+            touched.has("pharmacyProducts") ||
+            touched.has("suppliers")
+          );
+        case "losses":
+          // The expired / damaged register and the inspection list (pharmacy).
+          return (
+            touched.has("returns") ||
+            touched.has("batches") ||
+            touched.has("stockMovements")
           );
         case "supplier-dues":
           return (

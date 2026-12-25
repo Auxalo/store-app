@@ -43,11 +43,16 @@ export interface CashPurchase {
   voidedAt?: string | null;
 }
 export interface CashReturn {
-  kind: "sale" | "purchase";
+  /**
+   * "settlement": money a company gave later for a company return (plan §9.3). Its `cashBack` came
+   * IN by its own `method`, and counts back out on the day the settlement is cancelled.
+   */
+  kind: "sale" | "purchase" | "settlement";
   total: number;
   cashBack?: number;
   credited?: number;
-  settlement?: "cash" | "credit";
+  /** "later": a company return, which moved no money itself (its settlements do). */
+  settlement?: "cash" | "credit" | "later";
   createdAt: string;
   status?: string;
   voidedAt?: string | null;
@@ -69,7 +74,7 @@ export interface CashFlow {
   sales: number;
   /** Dues collected from customers in cash (less those cancelled today). */
   customerPayments: number;
-  /** Cash that suppliers gave back on purchase returns. */
+  /** Cash that suppliers gave back on purchase returns (at once, or settling a company return). */
   supplierRefunds: number;
   /** Cash handed back to customers on returns. */
   customerRefunds: number;
@@ -111,10 +116,18 @@ const isCash = (method: string) => method === "cash";
 /**
  * A return has no payment method of its own: its cash moved the way the bill it came from was
  * paid (a bKash sale refunded counts as bKash going out). The bill's method is looked up by the
- * loaders and put on the return here; a return whose bill is gone counts as cash.
+ * loaders and put on the return here; a return whose bill is gone (or that never had one) counts as
+ * cash. Two exceptions: a company return's settlement says itself how its money came, and the
+ * return of an exchange is paid out in cash however its bill was paid, because its new sale is taken
+ * in cash for the whole of it (src/stores/cart.ts setExchange): the drawer moves by the difference.
  */
 export function returnsWithMethod<
-  R extends { kind: "sale" | "purchase"; refId: string },
+  R extends {
+    kind: "sale" | "purchase" | "settlement";
+    refId: string;
+    method?: string;
+    exchangeSaleId?: string | null;
+  },
 >(
   returns: R[],
   saleMethods: Map<string, string>,
@@ -123,8 +136,13 @@ export function returnsWithMethod<
   return returns.map((r) => ({
     ...r,
     method:
-      (r.kind === "sale" ? saleMethods : purchaseMethods).get(r.refId) ??
-      "cash",
+      (r.kind === "settlement"
+        ? r.method
+        : r.kind === "purchase"
+          ? purchaseMethods.get(r.refId)
+          : r.exchangeSaleId
+            ? "cash"
+            : saleMethods.get(r.refId)) ?? "cash",
   }));
 }
 

@@ -1,3 +1,4 @@
+import { can } from "@/auth/permissions";
 import { type CommandPayload, OP_SCHEMA_VERSION } from "@/commands/definitions";
 import {
   batchIdentity,
@@ -5,8 +6,18 @@ import {
   costAtPrice,
   OLD_STOCK_RECEIVED,
   oldStockKey,
+  quarantineBatchId,
   resolveBatchId,
 } from "@/lib/batches";
+import {
+  companyReturnState,
+  isSettlementDoc,
+  type SettlementAmounts,
+} from "@/lib/company-returns";
+import {
+  NO_INVOICE_RETURN_PERMISSION,
+  noInvoiceUnitPrice,
+} from "@/lib/counter-returns";
 import { NO_EXPIRY } from "@/lib/expiry";
 import { divRound } from "@/lib/money";
 import { derivedSellingPrice, mrpOf } from "@/lib/packs";
@@ -47,6 +58,11 @@ import {
   purchasePriceOf,
   type StoredBatch,
 } from "./batches";
+import {
+  companyFields,
+  companyReturnCreate,
+  storedSettlement,
+} from "./company-returns";
 import { type StoredDoc, toWire } from "./master-data";
 import type { StoredMovement } from "./products";
 import { closeRowsForPurchase } from "./short-list";
@@ -87,7 +103,11 @@ const PARTY_COLLECTION = {
   supplier: "suppliers",
 } as const;
 
-export async function liveParty(ctx: ServerCtx, kind: PartyKind, id: string | null) {
+export async function liveParty(
+  ctx: ServerCtx,
+  kind: PartyKind,
+  id: string | null,
+) {
   if (!id) return null;
   return ctx.db
     .collection<StoredDoc & { name: string }>(PARTY_COLLECTION[kind])
@@ -1300,21 +1320,6 @@ async function noInvoiceReturnCreate(
   return { status: "applied", docs };
 }
 
-/** What a company return says about itself (plan §9.3), kept only when it says something. */
-const companyFields = (p: CommandPayload<"purchaseReturn.create">) => ({
-  ...(p.repName ? { repName: p.repName } : {}),
-  ...(p.slipNo ? { slipNo: p.slipNo } : {}),
-  ...(p.companyId ? { companyId: p.companyId } : {}),
-  ...(p.companyName ? { companyName: p.companyName } : {}),
-});
-
-/** How a purchase return's money went, as stored: "later" moves none now (plan §9.3). */
-const storedSettlement = (
-  p: { settlement: string },
-  split: { credited: number },
-) =>
-  p.settlement === "later" ? "later" : split.credited > 0 ? "credit" : "cash";
-
 /**
  * Goods back to the supplier from a purchase. Counted in base units (a box line can send back a
  * strip; free units can go back too). A line of a pharmacy purchase (a batch, or free goods) is
@@ -1647,7 +1652,7 @@ export async function returnVoid(
       total: number;
       cashBack?: number;
       credited?: number;
-      settlement?: "cash" | "credit";
+      settlement?: "cash" | "credit" | "later";
       status?: string;
     }
   >("returns");
@@ -1655,9 +1660,23 @@ export async function returnVoid(
     { _id: p.id, storeId: ctx.storeId },
     { session: ctx.session },
   );
-  if (!ret) return { status: "rejected", error: "NOT_FOUND" };
+  // (A settlement is cancelled with purchaseReturn.settleVoid, never as a return.)
+  if (!ret || isSettlementDoc(ret))
+    return { status: "rejected", error: "NOT_FOUND" };
   if (ret.status === "voided")
     return { status: "applied", docs: [wire("returns", ret)] };
+  // A company return that has settlements is fixed by cancelling them first (plan §9.3).
+  if (ret.kind === "purchase" && ret.settlement === "later") {
+    const settlements = await ctx.db
+      .collection<SettlementAmounts & { _id: string }>("returns")
+      .find(
+        { storeId: ctx.storeId, kind: "settlement", refId: ret._id } as never,
+        { session: ctx.session },
+      )
+      .toArray();
+    if (companyReturnState(ret, settlements).activeSettlements > 0)
+      return { status: "rejected", error: "HAS_SETTLEMENTS" };
+  }
 
   const own = await ctx.db
     .collection<StoredMovement>("stockMovements")
@@ -1769,6 +1788,8 @@ export async function returnVoid(
 export async function purchaseVoid(
   ctx: ServerCtx,
   p: CommandPayload<"purchase.void">,
+  /** Called by the settlement a replacement purchase belongs to: the only way it is cancelled. */
+  forSettlement = false,
 ): Promise<ApplyResult> {
   const purchases = ctx.db.collection<
     StoredDoc & {
@@ -1777,6 +1798,7 @@ export async function purchaseVoid(
       total: number;
       due: number;
       status?: string;
+      replacementFor?: string | null;
     }
   >("purchases");
   const purchase = await purchases.findOne(
@@ -1786,6 +1808,9 @@ export async function purchaseVoid(
   if (!purchase) return { status: "rejected", error: "NOT_FOUND" };
   if (purchase.status === "voided")
     return { status: "applied", docs: [wire("purchases", purchase)] };
+  // Goods a company gave for a return go with their settlement (purchaseReturn.settleVoid).
+  if (purchase.replacementFor && !forSettlement)
+    return { status: "rejected", error: "REPLACEMENT_PURCHASE" };
 
   const activeReturns = await ctx.db.collection("returns").countDocuments(
     {

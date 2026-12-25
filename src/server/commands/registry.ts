@@ -22,6 +22,10 @@ import {
   batchUpdate,
   stockOpening,
 } from "./batches";
+import {
+  purchaseReturnSettle,
+  purchaseReturnSettleVoid,
+} from "./company-returns";
 import { drawerSet } from "./drawer";
 import {
   type MasterConfig,
@@ -53,6 +57,7 @@ import {
 } from "./purchasing";
 import { saleCreate, saleVoid } from "./sales";
 import { shortListAdd, shortListClose, shortListUpdate } from "./short-list";
+import { stockCount } from "./stock-count";
 import type { ApplyResult, ServerCtx, ServerHandler } from "./types";
 import { unitSave } from "./units";
 
@@ -161,6 +166,7 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
   "product.rebase": (ctx, payload) => productRebase(ctx, payload),
   "stock.adjust": (ctx, payload) => stockAdjust(ctx, payload),
   "stock.opening": (ctx, payload) => stockOpening(ctx, payload),
+  "stock.count": (ctx, payload) => stockCount(ctx, payload),
   "batch.update": (ctx, payload) => batchUpdate(ctx, payload),
   "batch.transfer": (ctx, payload) => batchTransfer(ctx, payload),
   "batch.merge": (ctx, payload) => batchMerge(ctx, payload),
@@ -204,6 +210,10 @@ export const serverCommands: { [T in CommandType]: ServerHandler<T> } = {
   "payment.void": (ctx, payload) => paymentVoid(ctx, payload),
   "saleReturn.create": (ctx, payload) => saleReturnCreate(ctx, payload),
   "purchaseReturn.create": (ctx, payload) => purchaseReturnCreate(ctx, payload),
+  // A company return settled over time (plan §9.3, src/server/commands/company-returns.ts).
+  "purchaseReturn.settle": (ctx, payload) => purchaseReturnSettle(ctx, payload),
+  "purchaseReturn.settleVoid": (ctx, payload) =>
+    purchaseReturnSettleVoid(ctx, payload),
   "return.void": (ctx, payload) => returnVoid(ctx, payload),
   "purchase.void": (ctx, payload) => purchaseVoid(ctx, payload),
 

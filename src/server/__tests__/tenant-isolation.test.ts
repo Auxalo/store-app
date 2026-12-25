@@ -8,6 +8,7 @@ import { shopBillingView, submitPayment } from "../billing";
 import { clearStoreCaches } from "../cache";
 import { CATALOG_COLLECTIONS } from "../catalog/store";
 import { serverCatalogUpdates } from "../catalog-updates";
+import { countInfo } from "../count-devices";
 import {
   getRecord,
   listResource,
@@ -20,6 +21,12 @@ import { runOnlineCommand } from "../online-commands";
 import { serverTodaysOrder } from "../pharmacy-orders";
 import { pharmacyReminders } from "../pharmacy-reminders";
 import { serverProfit, serverRegister } from "../pharmacy-reports";
+import {
+  serverCompanyReturns,
+  serverInspection,
+  serverLosses,
+  serverMoneyStuck,
+} from "../pharmacy-returns";
 import { serverSummary } from "../reports";
 import { serverSupplierDues } from "../supplier-dues";
 import { handlePull } from "../sync/pull";
@@ -72,6 +79,7 @@ const TENANT = new Set([
   "appliedOps",
   "auditLogs",
   "stores",
+  "stockCounts",
   "billingPayments",
 ]);
 
@@ -100,6 +108,7 @@ const ID_LOOKUP_THEN_SHOP_CHECK = new Set([
   "ledgerEntries", // party.openingBalance: "already applied?" then storeId compared
   "stockMovements", // stock.adjust: "already applied?" then storeId compared (another shop's id is a clash)
   "shortList", // shortList.add id clash, same
+  "stockCounts", // stock.count: "already counted?" then storeId compared
 ]);
 
 const names = (filter: unknown) => JSON.stringify(filter ?? {});
@@ -201,6 +210,21 @@ const line = (productId: string, name: string, qty = 1000) => ({
   discount: 0,
 });
 
+/** A strip of a batch going back to the company. */
+const companyLine = (productId: string, batchId: string, name: string) => ({
+  itemIndex: 0,
+  productId,
+  productName: name,
+  productNameBn: "",
+  unit: "strip",
+  factor: 10,
+  qty: 1000,
+  qtyBase: 10_000,
+  unitCost: 0,
+  batchId,
+  reason: "near_expiry",
+});
+
 interface ShopData {
   product: string;
   customer: string;
@@ -215,6 +239,8 @@ interface ShopData {
   pharmacy: string;
   /** A short-list row with an advance from the customer (payment `${id}:adv`). */
   shortRow: string;
+  /** A company return of the batch, to be settled later (no purchase). */
+  companyReturn: string;
 }
 
 /** A shop with one of everything. */
@@ -402,7 +428,18 @@ async function stock(
       advance: 500,
     }),
   );
+  const companyReturn = randomUUID();
+  ok(
+    await run(who, "purchaseReturn.create", {
+      id: companyReturn,
+      supplierId: supplier,
+      settlement: "later",
+      companyName: `${tag} Pharma`,
+      lines: [companyLine(medicine, batch, `${tag} Seclo`)],
+    }),
+  );
   return {
+    companyReturn,
     product,
     customer,
     supplier,
@@ -516,6 +553,20 @@ describe("two shops in one database", () => {
     // Today's order (Phase 3).
     responses.push(await serverTodaysOrder(mongo.db, viewer));
     responses.push(await serverSupplierDues(mongo.db, viewer));
+    // Company returns, losses and counts (Phase 4).
+    responses.push(await serverCompanyReturns(mongo.db, viewer));
+    responses.push(await serverMoneyStuck(mongo.db, viewer));
+    responses.push(
+      await serverLosses(mongo.db, viewer, {
+        from: "2020-01-01",
+        to: "2030-12-31",
+      }),
+    );
+    responses.push(await serverInspection(mongo.db, viewer));
+    responses.push(await countInfo(mongo.db, shopA));
+    responses.push(
+      await getRecord(mongo.db, "returns", a.companyReturn, viewer),
+    );
 
     // Saves of every kind.
     const sold = randomUUID();
@@ -735,6 +786,61 @@ describe("two shops in one database", () => {
       }),
     );
 
+    // A company return settled with goods and money, that settlement cancelled, and a count (Phase 4).
+    const settlement = randomUUID();
+    const settled = await run(asA(), "purchaseReturn.settle", {
+      id: settlement,
+      returnId: a.companyReturn,
+      credited: 1000,
+      cashBack: 1000,
+      replacement: {
+        value: 2000,
+        date: "2026-10-02",
+        lines: [
+          {
+            productId: a.medicine,
+            productName: "AAA Seclo",
+            unit: "strip",
+            factor: 10,
+            freeQty: 1000,
+            tp: 10_000,
+            batchNo: "AAA-B1",
+            expiry: "2028-01-31",
+            batchId: a.batch,
+          },
+        ],
+      },
+    });
+    expect(settled).toMatchObject({ ok: true });
+    responses.push(settled);
+    responses.push(
+      await run(asA(), "purchaseReturn.settleVoid", {
+        settleId: settlement,
+        reason: "x",
+      }),
+    );
+    const [held, shopNow] = await Promise.all([
+      mongo.db
+        .collection("batches")
+        .findOne({ _id: a.batch as never, storeId: shopA }),
+      mongo.db.collection("stores").findOne({ _id: shopA as never }),
+    ]);
+    const counted = await run(asA(), "stock.count", {
+      id: randomUUID(),
+      asOfSyncSeq: Number(shopNow?.syncSeq),
+      lines: [
+        {
+          productId: a.medicine,
+          productName: "AAA Seclo",
+          batchId: a.batch,
+          expected: Number(held?.qty),
+          counted: 1000,
+        },
+      ],
+    });
+    expect(counted).toMatchObject({ ok: true });
+    responses.push(counted);
+
     // 1. Every command on a shop's data names the shop (the global catalog is not a shop's).
     const loose: string[] = [];
     for (const s of seen) {
@@ -763,6 +869,8 @@ describe("two shops in one database", () => {
       b.expense,
       b.pharmacy,
       b.shortRow,
+      b.companyReturn,
+      b.batch,
     ])
       expect(everything).not.toContain(mark);
   }, 60_000);
@@ -854,6 +962,73 @@ describe("two shops in one database", () => {
 
     // Saving, using shop B's ids as if they were shop A's.
     const attempts: Array<[string, string, unknown, number?]> = [
+      [
+        "a company return to their supplier",
+        "purchaseReturn.create",
+        {
+          id: randomUUID(),
+          supplierId: b.supplier,
+          settlement: "credit",
+          lines: [companyLine(a.medicine, a.batch, "x")],
+        },
+      ],
+      [
+        "a company return of their goods",
+        "purchaseReturn.create",
+        {
+          id: randomUUID(),
+          supplierId: a.supplier,
+          settlement: "later",
+          lines: [companyLine(b.medicine, b.batch, "x")],
+        },
+      ],
+      [
+        "settling their company return",
+        "purchaseReturn.settle",
+        { id: randomUUID(), returnId: b.companyReturn, credited: 100 },
+      ],
+      [
+        "cancelling their settlement",
+        "purchaseReturn.settleVoid",
+        { settleId: b.companyReturn, reason: "x" },
+      ],
+      [
+        "counting their batch",
+        "stock.count",
+        {
+          id: randomUUID(),
+          asOfSyncSeq: 1,
+          lines: [
+            {
+              productId: b.medicine,
+              batchId: b.batch,
+              expected: 0,
+              counted: 1000,
+            },
+          ],
+        },
+      ],
+      [
+        "an invoice-less return of their goods",
+        "saleReturn.create",
+        {
+          id: randomUUID(),
+          noInvoice: true,
+          restock: false,
+          notes: "x",
+          lines: [
+            {
+              itemIndex: 0,
+              productId: b.medicine,
+              productName: "x",
+              productNameBn: "",
+              unit: "tab",
+              qty: 1000,
+              unitPrice: 0,
+            },
+          ],
+        },
+      ],
       ["sale.void of their sale", "sale.void", { saleId: b.sale, reason: "x" }],
       [
         "a return of their sale",

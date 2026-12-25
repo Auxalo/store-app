@@ -148,6 +148,57 @@ async function fill(shop: string, owner: string, tag: string) {
       paymentMethod: "cash",
     }),
   );
+  // A company return settled with cash, and a stock count (Phase 4: they travel too).
+  const supplier = randomUUID();
+  const batch = batchIdFor(
+    shop,
+    medicine,
+    batchIdentity({ batchNo: `${tag}-B1`, expiry: "2028-01-31" }),
+  );
+  const returnId = randomUUID();
+  ok(
+    await run(shop, owner, "supplier.create", {
+      id: supplier,
+      name: `${tag} Depot`,
+    }),
+  );
+  ok(
+    await run(shop, owner, "purchaseReturn.create", {
+      id: returnId,
+      supplierId: supplier,
+      settlement: "later",
+      lines: [
+        {
+          itemIndex: 0,
+          productId: medicine,
+          productName: `${tag} Seclo`,
+          unit: "strip",
+          factor: 10,
+          qty: 1000,
+          qtyBase: 10_000,
+          unitCost: 0,
+          batchId: batch,
+          reason: "recall",
+        },
+      ],
+    }),
+  );
+  ok(
+    await run(shop, owner, "purchaseReturn.settle", {
+      id: randomUUID(),
+      returnId,
+      cashBack: 10_000,
+    }),
+  );
+  ok(
+    await run(shop, owner, "stock.count", {
+      id: randomUUID(),
+      asOfSyncSeq: 1,
+      lines: [
+        { productId: medicine, batchId: batch, expected: 0, counted: 39_000 },
+      ],
+    }),
+  );
   ok(
     await run(shop, owner, "expense.create", {
       id: randomUUID(),
@@ -284,6 +335,9 @@ describe("backing up and restoring one shop", () => {
     expect(result.counts.products).toBe(2);
     expect(result.counts.batches).toBe(1);
     expect(result.counts.rxRecords).toBe(1);
+    // The company return and its settlement, and the count.
+    expect(result.counts.returns).toBe(2);
+    expect(result.counts.stockCounts).toBe(1);
     expect(
       await mongo.db
         .collection("stores")

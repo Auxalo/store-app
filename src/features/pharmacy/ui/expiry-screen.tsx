@@ -345,7 +345,7 @@ function WriteOffAll({
       <span>
         {t("expiredHint")}{" "}
         <Link
-          href="/returns"
+          href="/pharmacy/returns/new"
           className="font-medium text-primary hover:underline"
         >
           {t("companyReturn")}

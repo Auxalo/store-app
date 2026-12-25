@@ -139,8 +139,9 @@ export interface CapResult {
   /** What the bill gives off: Σ(line discount + price cut) + the bill discount. */
   given: number;
   /**
-   * The most it may: divRound(Σ lineGross × allowed, 10000) + the number of lines, plus each
-   * clearance line's policy share above `allowed` (divRound(lineGross × (exemptBp − allowed), 10000)).
+   * The most it may: divRound(Σ lineGross × allowed, 10000) + the number of lines, plus what each
+   * clearance line gives above `allowed` itself, up to its policy share (divRound(lineGross ×
+   * (exemptBp − allowed), 10000)).
    */
   limit: number;
   /** How far above (0 when within). */
@@ -151,7 +152,8 @@ export interface CapResult {
  * The cashier cap on a whole bill. Each line's gross is what it is listed at (list price × qty); a
  * price typed below the list price counts as discount. One poisha per line of slack absorbs each
  * line's own rounding of its share. A clearance line's share (`exemptBp`) is policy: what it gives
- * above `allowedBp` widens the limit by the same, so it never needs a PIN.
+ * above `allowedBp` widens the limit by the same, so it never needs a PIN. Only what it really gives:
+ * a clearance nobody applied is not room for a discount on another line.
  */
 export function capCheck(
   lines: readonly CapLine[],
@@ -165,9 +167,14 @@ export function capCheck(
   for (const l of lines) {
     const lineGross = lineTotal(l.listPrice, l.qty);
     gross += lineGross;
-    given += Math.max(0, l.discount) + priceCut(l);
+    const lineGiven = Math.max(0, l.discount) + priceCut(l);
+    given += lineGiven;
     const extra = clampBp(l.exemptBp ?? 0) - allowed;
-    if (extra > 0) exempt += divRound(lineGross * extra, 10_000);
+    if (extra > 0)
+      exempt += Math.min(
+        Math.max(0, lineGiven - divRound(lineGross * allowed, 10_000)),
+        divRound(lineGross * extra, 10_000),
+      );
   }
   const limit = divRound(gross * allowed, 10_000) + exempt + lines.length;
   const over = Math.max(0, given - limit);

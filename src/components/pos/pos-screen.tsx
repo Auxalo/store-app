@@ -89,6 +89,7 @@ export function PosScreen() {
 
   const lines = useCart((s) => s.lines);
   const heldCount = useCart((s) => s.held.length);
+  const exchanging = useCart((s) => !!s.exchange);
 
   // The cart lives in the device database; load it once the screen opens.
   useEffect(() => {
@@ -165,7 +166,7 @@ export function PosScreen() {
             <Button
               className="h-12 w-full justify-between text-base"
               onClick={() => setCartOpen(true)}
-              disabled={lines.length === 0 && heldCount === 0}
+              disabled={lines.length === 0 && heldCount === 0 && !exchanging}
               data-testid="view-cart"
             >
               <span className="flex items-center gap-2">

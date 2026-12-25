@@ -9,6 +9,7 @@ import { useExpiryText } from "@/hooks/use-batches";
 import { usePackQty } from "@/hooks/use-units";
 import { useFormat } from "@/i18n/use-format";
 import { fefoCompare } from "@/lib/batches";
+import { clearanceBpOf } from "@/lib/clearance";
 import { expiryState, formatExpiry } from "@/lib/expiry";
 import { mrpOf } from "@/lib/packs";
 import { cn } from "@/lib/utils";
@@ -50,6 +51,13 @@ export function LineBatchInfo({
   const byId = new Map((batches ?? []).map((b) => [b.id, b]));
   const parts = line.batches ?? [];
   const notice = line.alloc;
+  const clearanceOf = (batchId: string | null) => {
+    const b = batchId ? byId.get(batchId) : undefined;
+    return b ? clearanceBpOf(b, today) : 0;
+  };
+  // Some of it is clearance stock and some is not: the line gets no clearance as it stands.
+  const partClearance =
+    !line.clearanceBp && parts.some((p) => clearanceOf(p.batchId) > 0);
   return (
     <div className="mt-1.5 flex flex-col gap-1" data-testid="line-batches">
       <div className="flex flex-wrap items-center gap-1">
@@ -57,6 +65,7 @@ export function LineBatchInfo({
           const b = part.batchId ? byId.get(part.batchId) : undefined;
           const expiry = part.expiry ?? b?.expiry;
           const state = expiry ? expiryState(expiry, today) : "none";
+          const clearance = clearanceOf(part.batchId);
           const label = part.batchId
             ? [
                 part.batchNo ?? b?.batchNo,
@@ -85,6 +94,14 @@ export function LineBatchInfo({
                 <Pin className="size-3" aria-label={t("pinned")} />
               ) : null}
               {label}
+              {clearance > 0 ? (
+                <span
+                  className="font-sans font-semibold text-emerald-700 dark:text-emerald-400"
+                  data-testid="batch-clearance"
+                >
+                  −{f.number(clearance / 100)}%
+                </span>
+              ) : null}
               {parts.length > 1 ? (
                 <span className="text-muted-foreground">
                   ({partText(part.qty)})
@@ -123,6 +140,11 @@ export function LineBatchInfo({
       {notice?.splitNotice ? (
         <p className="text-xs text-amber-600" data-testid="split-notice">
           {t("splitNotice", { unit: tu(line.unit as never) })}
+        </p>
+      ) : null}
+      {partClearance ? (
+        <p className="text-xs text-amber-600" data-testid="part-clearance">
+          {t("partClearance")}
         </p>
       ) : null}
       {notice?.pinnedShort ? (
@@ -222,6 +244,7 @@ export function BatchPickerDialog({
           const wrongBox = otherBox(b);
           const sellable = !expired && !setAside && b.qty > 0 && !wrongBox;
           const anchor = mrpOf(b);
+          const clearance = clearanceBpOf(b, today);
           return (
             <li key={b.id}>
               <button
@@ -253,6 +276,11 @@ export function BatchPickerDialog({
                     {qtyText(b.qty)}
                     {anchor ? ` · ${t("mrp")} ${f.money(anchor.mrp)}` : ""}
                   </span>
+                  {clearance > 0 ? (
+                    <span className="block text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                      {t("clearanceOff", { value: f.number(clearance / 100) })}
+                    </span>
+                  ) : null}
                   {expired ? (
                     <span className="block text-xs font-medium text-destructive">
                       {t("expiredCannotSell")}

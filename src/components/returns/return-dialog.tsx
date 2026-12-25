@@ -3,6 +3,7 @@
 import { useTranslations } from "next-intl";
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
+import type { CommandArgs } from "@/commands/definitions";
 import { QtyField } from "@/components/shared/qty-field";
 import { useRefusalText } from "@/components/shared/refusal-text";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
@@ -81,6 +82,16 @@ const baseOf = (c: Candidate, pick?: Pick) =>
 
 type Kind = "sale" | "purchase";
 
+/** Goods chosen to come back in exchange for a new sale (plan §8.7): the return, not saved yet. */
+export interface ExchangeGoods {
+  lines: CommandArgs<"saleReturn.create">["lines"];
+  /** What they pay toward the new sale. */
+  cashBack: number;
+  settlement: "cash" | "credit";
+  restock: boolean;
+  notes: string;
+}
+
 /**
  * Takes goods back against an invoice. It only offers what has not been returned yet, never
  * changes the original sale or purchase, and records the return as its own document.
@@ -90,11 +101,17 @@ export function ReturnDialog({
   refId,
   open,
   onClose,
+  onExchange,
 }: {
   kind: Kind;
   refId: string;
   open: boolean;
   onClose: () => void;
+  /**
+   * An exchange (pharmacy): the chosen goods are handed over instead of being saved; the counter
+   * saves them together with the new sale.
+   */
+  onExchange?: (goods: ExchangeGoods) => void;
 }) {
   const t = useTranslations();
   const f = useFormat();
@@ -269,8 +286,9 @@ export function ReturnDialog({
     kind === "sale" && data
       ? creditShare(data.creditUsed, data.saleTotal, data.refundedBefore, total)
       : 0;
-  const chosenMode: SettleMode | null =
-    mode ?? (hasParty && balance > 0 ? null : "cash");
+  const chosenMode: SettleMode | null = onExchange
+    ? "cash"
+    : (mode ?? (hasParty && balance > 0 ? null : "cash"));
   const split = splitFor(total, balance, chosenMode ?? "cash", {
     hasParty,
     creditShare: share,
@@ -345,7 +363,15 @@ export function ReturnDialog({
               }),
         };
       });
-      if (kind === "sale")
+      if (onExchange) {
+        onExchange({
+          lines: lines as never,
+          cashBack: split.cashBack,
+          settlement: split.credited > 0 ? "credit" : "cash",
+          restock,
+          notes,
+        });
+      } else if (kind === "sale")
         await run("saleReturn.create", {
           id: newId(),
           saleId: refId,
@@ -379,7 +405,7 @@ export function ReturnDialog({
     <ResponsiveDialog
       open={open}
       onOpenChange={(o) => !o && onClose()}
-      title={t("returns.title")}
+      title={t(onExchange ? "pharmacy.exchange.title" : "returns.title")}
     >
       {nothingLeft ? (
         <p className="py-4 text-sm text-muted-foreground">
@@ -412,7 +438,11 @@ export function ReturnDialog({
 
             <Field data-testid="refund-split">
               <FieldLabel>{t("returns.settlement")}</FieldLabel>
-              {hasParty ? (
+              {onExchange ? (
+                <p className="text-xs text-muted-foreground">
+                  {t("pharmacy.exchange.dialogHint")}
+                </p>
+              ) : hasParty ? (
                 <p
                   className="text-xs text-muted-foreground"
                   data-testid="party-balance-now"
@@ -479,15 +509,17 @@ export function ReturnDialog({
                 >
                   <span>
                     {t(
-                      kind === "sale"
-                        ? "returns.splitCash"
-                        : "returns.splitCashSupplier",
+                      onExchange
+                        ? "pharmacy.exchange.towardNew"
+                        : kind === "sale"
+                          ? "returns.splitCash"
+                          : "returns.splitCashSupplier",
                     )}
                   </span>
                   <span className="font-medium">{f.money(split.cashBack)}</span>
                 </li>
               </ul>
-              {hasParty ? (
+              {hasParty && !onExchange ? (
                 <div
                   className="grid gap-1.5 sm:grid-cols-3"
                   data-testid="settle-choice"
@@ -593,7 +625,11 @@ export function ReturnDialog({
                 disabled={!canSave}
                 data-testid="confirm-return"
               >
-                {t("returns.confirm")}
+                {t(
+                  onExchange
+                    ? "pharmacy.exchange.toCounter"
+                    : "returns.confirm",
+                )}
               </Button>
             </div>
           </FieldGroup>

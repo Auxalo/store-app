@@ -29,4 +29,17 @@ describe("the menu of a pharmacy", () => {
     expect(has("owner", "retail")).toBe(false);
     expect(has("owner")).toBe(false);
   });
+
+  it("shows company returns to those who buy for a pharmacy, never to a grocery", () => {
+    const has = (
+      role: "owner" | "manager" | "cashier",
+      businessType?: "retail" | "pharmacy",
+    ) =>
+      navItemsFor(role, businessType).some((i) => i.key === "companyReturns");
+    expect(has("owner", "pharmacy")).toBe(true);
+    expect(has("manager", "pharmacy")).toBe(true);
+    expect(has("cashier", "pharmacy")).toBe(false);
+    expect(has("owner", "retail")).toBe(false);
+    expect(has("owner")).toBe(false);
+  });
 });

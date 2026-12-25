@@ -4,11 +4,13 @@ import {
   purchaseStockIn,
 } from "@/db/local/purchase-effects";
 import { batchesByProducts } from "@/db/local/queries/batches";
+import { settlementsOf } from "@/db/local/queries/returns";
 import type { Batch, Product } from "@/db/local/types";
 import {
   costAtPrice,
   OLD_STOCK_RECEIVED,
   poolQty,
+  quarantineBatchId,
   resolveBatchId,
 } from "@/lib/batches";
 import { companyReturnState, isSettlementDoc } from "@/lib/company-returns";
@@ -55,7 +57,6 @@ import {
   companyFields,
   companyReturnCreate,
   settlementOf,
-  settlementsOf,
 } from "./company-returns";
 import { noInvoiceReturn } from "./counter-returns";
 import type { LocalContext } from "./registry";
@@ -162,7 +163,10 @@ export async function adjustParty(
 }
 
 /** Stock moves on this device for the products that still exist; returns which ones those are. */
-export async function liveProductIds(db: StoreDB, productIds: Iterable<string>) {
+export async function liveProductIds(
+  db: StoreDB,
+  productIds: Iterable<string>,
+) {
   const live = new Set<string>();
   for (const id of new Set(productIds)) {
     const product = await db.products.get(id);
@@ -1014,6 +1018,8 @@ export async function purchaseReturnCreate(
 
   // A line of a pack, free goods or a batch: it leaves its batch in base units, worth its share of
   // what the line really cost (see purchaseReturnValue). A plain line is kept as it always was.
+  // (Its batch is the purchased line's, whatever is asked, except that batch's quarantine twin, where
+  // expired goods wait for the company's rep: they leave from there. Same rule as the server.)
   const takenNow = new Map<number, number>();
   const input = {
     ...rawInput,
@@ -1048,7 +1054,12 @@ export async function purchaseReturnCreate(
         ...line,
         factor: factor ?? 1,
         qtyBase,
-        batchId: item.batchId ?? null,
+        batchId:
+          item.batchId &&
+          line.batchId ===
+            quarantineBatchId(ctx.storeId, item.productId, item.batchId)
+            ? line.batchId
+            : (item.batchId ?? null),
         ...(amount !== undefined
           ? { amount, unitCost: divRound(amount * 1000, line.qty) }
           : {}),

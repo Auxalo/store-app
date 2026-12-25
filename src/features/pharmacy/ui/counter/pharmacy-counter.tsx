@@ -13,6 +13,7 @@ import { defaultDiscountBp } from "@/lib/business-type";
 import { customerBpOf, lineDefaultBp } from "@/lib/discount-cap";
 import { type LineShare, useCart } from "@/stores/cart";
 import { useCounterUi } from "@/stores/counter-ui";
+import { useExchangeRequest } from "@/stores/exchange";
 import { type RepeatRequest, useRepeatBill } from "@/stores/repeat-bill";
 import { ShortListAddDialog } from "../short-list-add";
 import { AlternativesSheet } from "./alternatives-sheet";
@@ -88,7 +89,7 @@ export function PharmacyCounter({
   }, [customerId, ownBp, setCustomerBp]);
 
   // Lines not discounted by hand follow the rules: the customer's share, else the shop's default,
-  // each within the product's and its company's caps.
+  // each within the product's and its company's caps; or a higher clearance on their batches.
   useEffect(() => {
     const shares: LineShare[] = [];
     for (const l of lines) {
@@ -97,7 +98,13 @@ export function PharmacyCounter({
         maxDiscountBp: l.maxDiscountBp,
         companyId: medicines.get(l.productId)?.companyId,
       };
-      const want = lineDefaultBp(policy, product, customerBp);
+      const rule = lineDefaultBp(policy, product, customerBp);
+      // A manager's clearance on its batches is given when it is the better one.
+      const clearance = l.clearanceBp ?? 0;
+      const want =
+        clearance > rule.bp
+          ? { bp: clearance, source: "clearance" as const }
+          : rule;
       if (
         (l.discountBp ?? 0) !== want.bp ||
         (l.discountSource ?? "default") !== want.source
@@ -107,9 +114,17 @@ export function PharmacyCounter({
     if (shares.length > 0) useCart.getState().setLineShares(shares);
   }, [lines, medicines, policy, customerBp]);
 
-  // "আগের মতো দিন": once the cart has loaded from the device.
+  // "আগের মতো দিন", or goods coming back in exchange: once the cart has loaded from the device.
   useEffect(() => {
     const go = () => {
+      const swap = useExchangeRequest.getState().take();
+      if (swap) {
+        const cart = useCart.getState();
+        cart.hold();
+        if (swap.customerId)
+          cart.setCustomer(swap.customerId, swap.customerName);
+        cart.setExchange(swap.exchange);
+      }
       const request = useRepeatBill.getState().take();
       if (request)
         void repeat(request, mode, policy, {

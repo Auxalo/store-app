@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import type { Sale, SaleItem } from "@/db/local/types";
+import type { ReceiptExchange } from "@/features/pharmacy/core/receipt";
 import { printPageReceiptInWindow } from "@/lib/print/print-window";
 import {
   type PrintResult,
@@ -131,6 +132,7 @@ export function PrintButton({
   className,
   autoPrint = false,
   patientName,
+  exchange,
 }: {
   sale: Sale;
   items: SaleItem[];
@@ -139,20 +141,23 @@ export function PrintButton({
   autoPrint?: boolean;
   /** The patient's name a pharmacy sale's prescription captured. */
   patientName?: string;
+  /** The exchange it was made in (see useReceiptExchange). */
+  exchange?: ReceiptExchange;
 }) {
   const { print, printInWindow } = usePrintReceipt();
   return (
     <PrintAction
       className={className}
       autoPrint={autoPrint}
-      run={() => print(sale, items, patientName)}
-      runInWindow={() => printInWindow(sale, items, patientName)}
+      run={() => print(sale, items, patientName, exchange)}
+      runInWindow={() => printInWindow(sale, items, patientName, exchange)}
       fallback={
         <ShareReceiptButton
           sale={sale}
           items={items}
           storeName={storeName}
           patientName={patientName}
+          exchange={exchange}
           className="w-full"
         />
       }

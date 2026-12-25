@@ -294,6 +294,11 @@ export const stockCountLine = z
     /** May be below zero (a batch oversold offline). */
     expected: z.number().int().min(-1_000_000_000_000).max(1_000_000_000_000),
     counted: z.number().int().min(0).max(1_000_000_000_000),
+    /**
+     * The sequence `expected` is as of, when this line's figure was read later than the sheet (it is
+     * read again when the shelf is counted). Absent: the count's own `asOfSyncSeq`.
+     */
+    asOfSyncSeq: z.number().int().min(0).optional(),
   })
   .refine(
     (l) =>
@@ -336,5 +341,10 @@ export const stockCountInput = stockCountBase.superRefine(countLinesUnique);
 export const stockCountPayload = stockCountBase
   .extend({
     costs: z.array(z.number().int()).max(1000).optional(),
+    /**
+     * Counted batches merged since their figure was read, with the batch that holds their stock now
+     * (where the device wrote the difference). The lines keep the batch that was counted.
+     */
+    mergedInto: z.record(idSchema, idSchema).optional(),
   })
   .superRefine(countLinesUnique);

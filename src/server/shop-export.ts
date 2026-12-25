@@ -32,6 +32,7 @@ export const SHOP_COLLECTIONS = [
   "payments",
   "returns",
   "cashDrawer",
+  "stockCounts",
   "ledgerEntries",
   "auditLogs",
   "devices",

@@ -91,10 +91,12 @@ export function fitsToolbar(p: Product, n: ToolbarNarrowing): boolean {
 }
 
 /** The choices the shop's medicines offer: their companies, generics and racks (with names). */
-function useChoices() {
+export function useChoices() {
   const mode = useDataMode();
   const [choices, setChoices] = useState<{
     companies: Array<{ id: string; name: string }>;
+    /** Companies typed by the shop, for medicines the catalog does not have. */
+    typedCompanies: string[];
     generics: Array<{ id: string; name: string }>;
     shelves: string[];
   } | null>(null);
@@ -107,9 +109,12 @@ function useChoices() {
       const companyIds = new Set<string>();
       const genericIds = new Set<string>();
       const shelves = new Map<string, string>();
+      const typed = new Map<string, string>();
       for (const r of records) {
         if (r.deletedAt) continue;
         if (r.companyId) companyIds.add(r.companyId);
+        else if (r.company?.trim())
+          typed.set(normalizeSearch(r.company), r.company.trim());
         for (const g of r.genericIds ?? []) genericIds.add(g);
         const shelf = r.shelf?.trim();
         if (shelf) shelves.set(shelf.toLowerCase(), shelf);
@@ -131,6 +136,7 @@ function useChoices() {
           .filter((c): c is CatalogCompanyRow => !!c)
           .map((c) => ({ id: c.id, name: c.name }))
           .sort(byName),
+        typedCompanies: [...typed.values()].sort((a, b) => a.localeCompare(b)),
         generics: generics
           .filter((g): g is CatalogGenericRow => !!g)
           .map((g) => ({ id: g.id, name: g.name }))

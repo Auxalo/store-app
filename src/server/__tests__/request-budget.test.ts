@@ -422,6 +422,94 @@ describe("database commands per online request (warm server)", () => {
     invalidateCatalogCache(mongo.db);
   });
 
+  it("grocery sales, returns and purchases never read what Phase 4 added", async () => {
+    const milk = create();
+    await milk.result;
+    const collections: string[] = [];
+    const listen = (event: { command: Record<string, unknown> }) => {
+      const c = event.command;
+      const named = c.find ?? c.aggregate ?? c.insert ?? c.update;
+      if (typeof named === "string") collections.push(named);
+    };
+    mongo.client.on("commandStarted", listen as never);
+    const id = randomUUID();
+    const save = (type: string, input: unknown) =>
+      runOnlineCommand(mongo, actor(), {
+        operationId: randomUUID(),
+        type,
+        input,
+      });
+    try {
+      expect(
+        await save("sale.create", {
+          id,
+          lines: [lineFor(milk.id)],
+          discount: 0,
+          tendered: 10_000,
+          paymentMethod: "cash",
+          notes: "",
+        }),
+      ).toMatchObject({ ok: true });
+      // A sale does not look for the return of an exchange it does not name, nor for a count.
+      expect(collections).not.toContain("returns");
+      expect(collections).not.toContain("stockCounts");
+      expect(collections).not.toContain("batches");
+
+      // A purchase, and goods back from the sale and from the purchase.
+      collections.length = 0;
+      const purchaseId = randomUUID();
+      expect(
+        await save("purchase.create", {
+          id: purchaseId,
+          supplierId: null,
+          date: "2026-01-05",
+          lines: [
+            {
+              productId: milk.id,
+              productName: "Milk",
+              unit: "pcs",
+              qty: 2000,
+              unitCost: 4000,
+            },
+          ],
+          paid: 8000,
+        }),
+      ).toMatchObject({ ok: true });
+      const back = {
+        itemIndex: 0,
+        productId: milk.id,
+        productName: "Milk",
+        unit: "pcs",
+        qty: 1000,
+      };
+      expect(
+        await save("saleReturn.create", {
+          id: randomUUID(),
+          saleId: id,
+          lines: [{ ...back, unitPrice: 5000 }],
+        }),
+      ).toMatchObject({ ok: true });
+      const returnId = randomUUID();
+      expect(
+        await save("purchaseReturn.create", {
+          id: returnId,
+          purchaseId,
+          settlement: "cash",
+          lines: [{ ...back, unitCost: 4000 }],
+        }),
+      ).toMatchObject({ ok: true });
+      expect(await save("return.void", { id: returnId })).toMatchObject({
+        ok: true,
+      });
+      expect(collections).toContain("returns");
+      expect(collections).not.toContain("stockCounts");
+      expect(collections).not.toContain("batches");
+      expect(collections).not.toContain("pharmacyProducts");
+    } finally {
+      mongo.client.off("commandStarted", listen as never);
+    }
+  });
+
   it("in a pharmacy, a purchase into batches reads the short list once more (and writes only when it closes rows)", async () => {
     const milk = create();
     await milk.result;

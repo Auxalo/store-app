@@ -258,7 +258,7 @@ export async function saleCreate(
   // An exchange (plan §8.7): the customer return made with it must be on this device.
   if (input.exchangeOf) {
     const ret = await db.returns.get(input.exchangeOf);
-    if (!ret || ret.kind !== "sale" || ret.status === "voided")
+    if (ret?.kind !== "sale" || ret.status === "voided")
       throw new NotFoundError("return");
   }
   // Never above the printed MRP: the server refuses such a sale, so it is refused here first.

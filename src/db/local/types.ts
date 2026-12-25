@@ -133,6 +133,11 @@ export interface Batch extends SyncedBase {
    * `batch.update`): cashiers apply it without a PIN (src/lib/clearance.ts). Absent / null: none.
    */
   clearance?: BatchClearance | null;
+  /** Written by the server: the clearance before its last change, and when that was (a sale rung up before it still counts as policy). */
+  previousClearance?: BatchClearance | null;
+  clearanceChangedAt?: string | null;
+  /** When it was last set aside by `batch.update` (the inspection list); null: back on the shelf. */
+  quarantinedAt?: string | null;
 }
 
 /**

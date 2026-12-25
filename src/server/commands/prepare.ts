@@ -8,6 +8,7 @@ import {
   type LineAllocation,
 } from "@/lib/batches";
 import { batchRecalled, pharmacyProductId } from "@/lib/catalog";
+import { isSettlementDoc, settlementIds } from "@/lib/company-returns";
 import { onlineNumber, onlineSku, yearMonth } from "@/lib/doc-number";
 import { todayYmd } from "@/lib/expiry";
 import { stockQty } from "@/lib/packs";
@@ -93,6 +94,9 @@ type Lines = Array<{
   batches?: Array<{ batchId: string | null; qty: number }>;
   restock?: boolean;
   discardReason?: string;
+  /** A purchase return: the batch it leaves (its quarantine twin) and why (a company return). */
+  batchId?: string | null;
+  reason?: string;
 }>;
 interface StoredItem {
   productId: string;
@@ -132,6 +136,8 @@ function rebuildLines(
         ...base,
         ...(line.factor !== undefined ? { factor: line.factor } : {}),
         ...(line.qtyBase !== undefined ? { qtyBase: line.qtyBase } : {}),
+        ...(line.batchId ? { batchId: line.batchId } : {}),
+        ...(line.reason ? { reason: line.reason } : {}),
       };
     // A sale line can come back in any level of the product; without one it is the sold line's.
     const named = line.factor !== undefined && !!line.unit;
@@ -149,6 +155,51 @@ function rebuildLines(
     };
   });
 }
+
+/** These products of THIS shop, deleted ones too; an id that is not one of them is refused. */
+async function shopProducts(
+  ctx: ServerCtx,
+  lines: ReadonlyArray<{ productId: string }>,
+): Promise<Map<string, Doc>> {
+  const ids = [...new Set(lines.map((l) => l.productId))];
+  const found = await ctx.db
+    .collection<Doc>("products")
+    .find({ _id: { $in: ids }, storeId: ctx.storeId }, { session: ctx.session })
+    .toArray();
+  if (found.length !== ids.length) throw new PrepareRejection("NOT_FOUND");
+  return new Map(found.map((p) => [p._id, p]));
+}
+
+/** A line's product as the shop's record names it, never as the browser says. */
+const namedBy = (product: Doc | undefined) => ({
+  productName: String(product?.name ?? ""),
+  productNameBn: String(product?.nameBn ?? ""),
+});
+
+/**
+ * What a cancelled purchase takes out of stock: paid and free units in base units, from the line's
+ * batch with the cost it brought in.
+ */
+const purchaseLinesOut = (purchase: Doc) =>
+  (
+    (purchase.items as Array<{
+      productId: string;
+      qty: number;
+      factor?: number;
+      freeQty?: number;
+      batchId?: string | null;
+      landed?: number;
+    }>) ?? []
+  ).map((i) => ({
+    productId: i.productId,
+    qty: purchaseLineBase(i),
+    ...(i.batchId
+      ? {
+          batchId: i.batchId,
+          ...(typeof i.landed === "number" ? { costDelta: i.landed } : {}),
+        }
+      : {}),
+  }));
 
 /**
  * A SKU or barcode may belong to one product of the shop. Checked here, inside the same
@@ -391,6 +442,8 @@ export const preparePayload: {
   }),
   "stock.adjust": passthrough,
   "stock.opening": passthrough,
+  // (The figures it was counted against are checked again by the handler, from the shop's records.)
+  "stock.count": passthrough,
   "batch.update": withBase,
   "batch.transfer": passthrough,
   "batch.merge": passthrough,
@@ -490,7 +543,8 @@ export const preparePayload: {
   "payment.void": passthrough,
   "return.void": async (ctx, input) => {
     const ret = await find(ctx, "returns", input.id);
-    if (!ret) throw new PrepareRejection("NOT_FOUND");
+    // (A settlement is not a return: purchaseReturn.settleVoid cancels it.)
+    if (!ret || isSettlementDoc(ret)) throw new PrepareRejection("NOT_FOUND");
     const kind = ret.kind as "sale" | "purchase";
     const stored =
       (ret.lines as Array<{
@@ -546,15 +600,6 @@ export const preparePayload: {
     const purchase = await find(ctx, "purchases", input.purchaseId);
     if (!purchase) throw new PrepareRejection("NOT_FOUND");
     const linked = await find(ctx, "payments", `${input.purchaseId}:p`);
-    const items =
-      (purchase.items as Array<{
-        productId: string;
-        qty: number;
-        factor?: number;
-        freeQty?: number;
-        batchId?: string | null;
-        landed?: number;
-      }>) ?? [];
     return {
       ...input,
       supplierId: (purchase.supplierId as string | null) ?? null,
@@ -563,20 +608,26 @@ export const preparePayload: {
         linked && linked.status !== "voided" ? Number(linked.amount ?? 0) : 0,
       // What leaves stock: paid and free units in base units, from the line's batch with the cost
       // it brought in.
-      lines: items.map((i) => ({
-        productId: i.productId,
-        qty: purchaseLineBase(i),
-        ...(i.batchId
-          ? {
-              batchId: i.batchId,
-              ...(typeof i.landed === "number" ? { costDelta: i.landed } : {}),
-            }
-          : {}),
-      })),
+      lines: purchaseLinesOut(purchase),
     };
   },
 
   "saleReturn.create": async (ctx, input) => {
+    // Bought elsewhere (plan §9.1): no sale to rebuild it from. The handler prices it (the batch's
+    // cost now) and checks who may make one.
+    if (input.noInvoice) {
+      const products = await shopProducts(ctx, input.lines);
+      return {
+        ...input,
+        lines: input.lines.map((l) => ({
+          ...l,
+          ...namedBy(products.get(l.productId)),
+        })),
+        customerId: null,
+        returnNo: await documentNumber(ctx, "R"),
+      };
+    }
+    if (!input.saleId) throw new PrepareRejection("NOT_FOUND");
     const sale = await find(ctx, "sales", input.saleId);
     if (!sale || sale.status === "voided")
       throw new PrepareRejection("NOT_FOUND");
@@ -598,6 +649,20 @@ export const preparePayload: {
     };
   },
   "purchaseReturn.create": async (ctx, input) => {
+    // A company return made from the builder (plan §9.3): the handler works out what each line is
+    // worth from its batch.
+    if (!input.purchaseId) {
+      const products = await shopProducts(ctx, input.lines);
+      return {
+        ...input,
+        lines: input.lines.map((l) => ({
+          ...l,
+          ...namedBy(products.get(l.productId)),
+        })),
+        supplierId: input.supplierId ?? null,
+        returnNo: await documentNumber(ctx, "PR"),
+      };
+    }
     const purchase = await find(ctx, "purchases", input.purchaseId);
     if (!purchase) throw new PrepareRejection("NOT_FOUND");
     if (
@@ -615,6 +680,46 @@ export const preparePayload: {
       ),
       supplierId: (purchase.supplierId as string | null) ?? null,
       returnNo: await documentNumber(ctx, "PR"),
+    };
+  },
+
+  // A company return's settlement: whose account it is comes from the return, the replacement
+  // purchase's number from the shop's counter (plan §9.3).
+  "purchaseReturn.settle": async (ctx, input) => {
+    const ret = await find(ctx, "returns", input.returnId);
+    if (!ret) throw new PrepareRejection("NOT_FOUND");
+    const { replacementPurchaseId: _sent, ...rest } = input;
+    const supplierId = (ret.partyId as string | null) ?? null;
+    if (!input.replacement) return { ...rest, supplierId };
+    const products = await shopProducts(ctx, input.replacement.lines);
+    return {
+      ...rest,
+      supplierId,
+      replacement: {
+        ...input.replacement,
+        lines: input.replacement.lines.map((l) => ({
+          ...l,
+          ...namedBy(products.get(l.productId)),
+        })),
+      },
+      replacementPurchaseId: settlementIds.purchase(input.id),
+      replacementPurchaseNo: await documentNumber(ctx, "P"),
+    };
+  },
+  "purchaseReturn.settleVoid": async (ctx, input) => {
+    const s = await find(ctx, "returns", input.settleId);
+    if (s?.kind !== "settlement") throw new PrepareRejection("NOT_FOUND");
+    const purchase =
+      Number(s.replacementValue ?? 0) > 0
+        ? await find(ctx, "purchases", settlementIds.purchase(input.settleId))
+        : null;
+    return {
+      ...input,
+      returnId: String(s.returnId ?? s.refId),
+      supplierId: (s.partyId as string | null) ?? null,
+      credited: Number(s.credited ?? 0),
+      cashBack: Number(s.cashBack ?? 0),
+      lines: purchase ? purchaseLinesOut(purchase) : [],
     };
   },
 

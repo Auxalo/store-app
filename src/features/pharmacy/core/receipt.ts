@@ -3,7 +3,9 @@ import {
   type PharmacyProfile,
   pharmacistOn,
 } from "@/lib/business-type";
+import { exchangeNet } from "@/lib/counter-returns";
 import { formatExpiry, todayYmd } from "@/lib/expiry";
+import { returnSplit } from "@/lib/refund";
 
 /**
  * What a pharmacy adds to a receipt (plan §8.6), as plain text: the drug licence and the
@@ -102,3 +104,55 @@ export const receiptShowsBatch = (
   policy: Pick<PharmacyPolicy, "receiptShowBatch">,
   paper: string,
 ) => policy.receiptShowBatch && paper !== "58mm";
+
+/** The goods a sale was made in exchange for, as its receipt says it (plan §8.7). */
+export interface ReceiptExchange {
+  returnNo: string;
+  /** What the goods that came back paid toward the sale (the return's cash part). */
+  refund: number;
+  /** What of their value went back to the customer's account instead (0: none). */
+  credited?: number;
+  /** What the sale was paid in all (the refund included). */
+  paid: number;
+}
+
+/**
+ * An exchange as its sale's receipt says it. Only what the return paid out went toward the new sale:
+ * goods first bought with store credit put that part back on the account (src/lib/refund.ts).
+ */
+export function receiptExchangeOf(
+  ret: { returnNo: string } & Parameters<typeof returnSplit>[0],
+  salePaid: number,
+): ReceiptExchange {
+  const { cashBack, credited } = returnSplit(ret);
+  return {
+    returnNo: ret.returnNo,
+    refund: cashBack,
+    ...(credited > 0 ? { credited } : {}),
+    paid: salePaid,
+  };
+}
+
+/**
+ * What an exchange's receipt adds: what came back, and the one difference that changed hands (the
+ * sale itself is printed in full, as paid by the goods and the money together).
+ */
+export function receiptExchangeLines(
+  exchange: ReceiptExchange,
+  words: { returned: string; paid: string; given: string; credited: string },
+  money: (amount: number) => string,
+): string[] {
+  const { customerPays, shopPays } = exchangeNet(
+    exchange.refund,
+    exchange.paid,
+  );
+  return [
+    `${words.returned}: − ${money(exchange.refund)}`,
+    ...(exchange.credited
+      ? [`${words.credited}: ${money(exchange.credited)}`]
+      : []),
+    shopPays > 0
+      ? `${words.given}: ${money(shopPays)}`
+      : `${words.paid}: ${money(customerPays)}`,
+  ];
+}

@@ -325,10 +325,14 @@ export const COMMANDS = {
     entityIds: (p: {
       id: string;
       lines: Array<{ productId: string; batchId: string | null }>;
+      mergedInto?: Record<string, string>;
     }) => [
       p.id,
       ...new Set(p.lines.map((l) => l.productId)),
-      ...batchIds(p.lines),
+      ...batchIds([
+        ...p.lines,
+        ...Object.values(p.mergedInto ?? {}).map((batchId) => ({ batchId })),
+      ]),
     ],
   },
   // A batch's status, note, MRP, mfg date or clearance discount (an MRP raise is the owner's;

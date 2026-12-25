@@ -486,6 +486,17 @@ export async function getRecord(
     });
     if (rx) extra.rxRecords = [shape("rxRecords", rx, viewer)];
   }
+  // A company return settled over time comes with its settlements (cancelled ones too), oldest
+  // first, as on the device. No other return reads anything more.
+  if (resource === "returns" && doc.settlement === "later")
+    extra.settlements = (
+      await rows(
+        "returns",
+        { kind: "settlement", refId: id },
+        { createdAt: 1, _id: 1 },
+        200,
+      )
+    ).map((d) => shape("returns", d, viewer));
   return { record: shape(resource, doc, viewer, true), extra };
 }
 

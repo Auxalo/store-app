@@ -28,6 +28,9 @@ import type { LocalContext } from "./registry";
  * after a fresh pull) and writes only the difference, `${id}:m${i}` (type "correction", reason and
  * refType "count"), so a sale another device pushes meanwhile keeps its effect too.
  *
+ * A line may say its own `asOfSyncSeq`: its figure was read again when that shelf was counted, so
+ * what was sold before then is in the figure, and what is sold after it keeps its effect.
+ *
  * It needs the server: nothing of this device's still waiting to go and a download less than 2
  * minutes old (the screen also needs the connection; src/lib/stock-count.ts countBlock). A batch
  * found on the shelf that the records do not know is created; a missing one is counted as 0.
@@ -41,21 +44,28 @@ export async function unconfirmedOps(db: StoreDB): Promise<number> {
     .count();
 }
 
-/** Why this device cannot save a count now (CONFLICT:COUNT_OUTBOX / COUNT_STALE_PULL), or nothing. */
+/**
+ * Why this device cannot save a count now (CONFLICT:COUNT_OFFLINE / COUNT_OUTBOX /
+ * COUNT_STALE_PULL), or nothing. (The browser's own "no network" is all that is known here of the
+ * connection; the fresh download says the rest.)
+ */
 async function checkReady(db: StoreDB, nowMs: number) {
   const block = countBlock({
-    online: true,
+    online: typeof navigator === "undefined" || navigator.onLine !== false,
     pendingOps: await unconfirmedOps(db),
     lastPullAt: (await getMeta(db, "lastPullAt")) ?? 0,
     nowMs,
   });
+  if (block === "offline") throw new ConflictError("COUNT_OFFLINE");
   if (block === "outbox") throw new ConflictError("COUNT_OUTBOX");
   if (block === "stalePull") throw new ConflictError("COUNT_STALE_PULL");
 }
 
 /**
  * What a batch (or a product's pool, `batchId` null) held at `asOfSyncSeq` on this device: what it
- * holds now less every movement on it that reached the server after that.
+ * holds now less every movement on it that reached the server after that. (A movement here without a
+ * syncSeq reached it after this device's last download, so after `asOfSyncSeq` too: a count needs
+ * an empty outbox.)
  */
 export async function expectedOnDevice(
   db: StoreDB,
@@ -68,14 +78,19 @@ export async function expectedOnDevice(
       .where("batchId")
       .equals(batch.id)
       .toArray();
-    return expectedAsOf(batch.qty, moves, asOfSyncSeq);
+    return expectedAsOf(batch.qty, moves.map(placed), asOfSyncSeq);
   }
   const own = await db.batches.where("productId").equals(product.id).toArray();
   const moves = (
     await db.stockMovements.where("productId").equals(product.id).toArray()
   ).filter((m) => !m.batchId);
-  return expectedAsOf(poolQty(product, own), moves, asOfSyncSeq);
+  return expectedAsOf(poolQty(product, own), moves.map(placed), asOfSyncSeq);
 }
+
+const placed = (m: { qtyDelta: number; syncSeq?: number }) => ({
+  qtyDelta: m.qtyDelta,
+  syncSeq: m.syncSeq ?? Number.MAX_SAFE_INTEGER,
+});
 
 export async function stockCount(
   db: StoreDB,
@@ -83,23 +98,31 @@ export async function stockCount(
   input: CommandInput<"stock.count">,
   now: string,
 ): Promise<CommandPayload<"stock.count">> {
-  if ((await db.stockMovements.where("id").startsWith(`${input.id}:m`).count()) > 0)
+  if (
+    (await db.stockMovements.where("id").startsWith(`${input.id}:m`).count()) >
+    0
+  )
     throw new AlreadyExistsError("count");
   await checkReady(db, Date.parse(now));
   const today = await shopToday(db);
 
+  // A product deleted while the shelf was being counted is left out (as the server does): one of
+  // them must not cost the whole count.
   const products = new Map<string, Product>();
   for (const productId of new Set(input.lines.map((l) => l.productId))) {
     const product = await db.products.get(productId);
-    if (!product || product.deletedAt) throw new NotFoundError("product");
-    products.set(productId, product);
+    if (product && !product.deletedAt) products.set(productId, product);
   }
+  const wanted = input.lines.filter((l) => products.has(l.productId));
+  if (wanted.length === 0) throw new NotFoundError("product");
 
-  // Each line against what this device's records said at `asOfSyncSeq` (the figure the server
-  // works out from its own records too). A batch found on the shelf is made, expected 0.
+  // Each line against what this device's records said when its figure was read (the server works it
+  // out from its own records too). A batch found on the shelf is made, expected 0. A batch merged
+  // since is still the batch that was counted; only its difference goes where its stock is now.
   const lines = [];
-  const batchOf = new Map<number, Batch | null>();
-  for (const [index, line] of input.lines.entries()) {
+  const targetOf = new Map<number, string>();
+  const mergedInto: Record<string, string> = {};
+  for (const [index, line] of wanted.entries()) {
     const product = products.get(line.productId) as Product;
     let batch: Batch | null = null;
     if (line.batchId !== null) {
@@ -127,28 +150,29 @@ export async function stockCount(
         if (batch.productId !== product.id)
           throw new ConflictError("invalidBatch");
       } else {
-        const own = new Map(
-          (await db.batches.where("productId").equals(product.id).toArray()).map(
-            (b) => [b.id, b],
-          ),
-        );
-        batch = own.get(resolveBatchId(line.batchId, own)) ?? null;
-        if (!batch) throw new NotFoundError("batch");
+        batch = (await db.batches.get(line.batchId)) ?? null;
+        if (batch?.productId !== product.id) throw new NotFoundError("batch");
       }
+      const target = await holderOf(db, batch as Batch);
+      targetOf.set(index, target);
+      if (target !== batch?.id) mergedInto[line.batchId] = target;
     }
-    batchOf.set(index, batch);
     // A "new" batch this device already knows (made since the screen was opened) is counted as
     // the batch it is.
     const known =
-      !!line.newBatch && !!batch && (await db.stockMovements
-        .where("batchId")
-        .equals(batch.id)
-        .count()) > 0;
+      !!line.newBatch &&
+      !!batch &&
+      (await db.stockMovements.where("batchId").equals(batch.id).count()) > 0;
     const { newBatch, ...rest } = line;
     const expected =
       newBatch && !known
         ? 0
-        : await expectedOnDevice(db, product, batch, input.asOfSyncSeq);
+        : await expectedOnDevice(
+            db,
+            product,
+            batch,
+            line.asOfSyncSeq ?? input.asOfSyncSeq,
+          );
     lines.push({
       ...rest,
       ...(newBatch && !known ? { newBatch } : {}),
@@ -160,14 +184,25 @@ export async function stockCount(
   const deltas = countDeltas(lines);
   const costs: number[] = lines.map(() => 0);
   const specs: MovementSpec[] = [];
+  // Each batch's cost as this count moves it (two counted batches may be one by now).
+  const holds = new Map<string, Pick<Batch, "costTotal" | "costQty">>();
   for (const d of deltas) {
     const product = products.get(d.productId) as Product;
-    const batch = batchOf.get(d.index) ?? null;
+    const batchId = targetOf.get(d.index) ?? null;
     // Found stock comes in at the purchase price, missing stock leaves at the batch's average.
-    const costDelta = batch
-      ? costMove(batch, product.purchasePrice, d.delta)
-      : undefined;
-    if (costDelta !== undefined) costs[d.index] = costDelta;
+    let costDelta: number | undefined;
+    if (batchId) {
+      const held =
+        holds.get(batchId) ?? ((await db.batches.get(batchId)) as Batch);
+      costDelta = costMove(held, product.purchasePrice, d.delta);
+      if (costDelta !== undefined) {
+        costs[d.index] = costDelta;
+        holds.set(batchId, {
+          costTotal: held.costTotal + costDelta,
+          costQty: held.costQty + d.delta,
+        });
+      }
+    }
     specs.push({
       id: countMovementId(input.id, d.index),
       productId: d.productId,
@@ -176,7 +211,7 @@ export async function stockCount(
       note: input.note,
       refType: COUNT_REASON,
       refId: input.id,
-      batchId: batch?.id ?? null,
+      batchId,
       costDelta,
       reason: COUNT_REASON,
     });
@@ -200,5 +235,19 @@ export async function stockCount(
     ...input,
     lines,
     ...(costs.some((c) => c !== 0) ? { costs } : {}),
+    ...(Object.keys(mergedInto).length > 0 ? { mergedInto } : {}),
   };
+}
+
+/** The batch that holds this one's stock now: itself, unless it was merged into another. */
+async function holderOf(db: StoreDB, batch: Batch): Promise<string> {
+  if (batch.status !== "merged") return batch.id;
+  const own = new Map(
+    (await db.batches.where("productId").equals(batch.productId).toArray()).map(
+      (b) => [b.id, b],
+    ),
+  );
+  const id = resolveBatchId(batch.id, own);
+  if (!own.has(id)) throw new NotFoundError("batch");
+  return id;
 }

@@ -36,9 +36,17 @@ import {
   type RegisterReport,
   registerCsvRows,
 } from "@/reports/registers";
+import { useInspection, useLosses } from "@/reports/use-company-returns";
 import { useProfitReport, useRegister } from "@/reports/use-registers";
 import { usePreferences } from "@/stores/preferences";
 import { getCatalogDb } from "../catalog/db";
+import {
+  exportInspection,
+  exportLosses,
+  InspectionTable,
+  LossTable,
+  useLossReason,
+} from "./loss-tables";
 
 /**
  * The pharmacy registers (plan §10, §11): antibiotic, dispensing (Rx), controlled (per product,
@@ -47,7 +55,7 @@ import { getCatalogDb } from "../catalog/db";
  * server (online mode), the same rows either way.
  */
 
-type Tab = RegisterKind | "profit";
+type Tab = RegisterKind | "profit" | "losses" | "inspection";
 
 /** The longest period a register (2 years) and the profit report (1 year) cover. */
 const MAX_DAYS: Record<Tab, number> = {
@@ -56,6 +64,9 @@ const MAX_DAYS: Record<Tab, number> = {
   controlled: 731,
   purchase: 731,
   profit: 366,
+  losses: 731,
+  // Today's list: it has no period.
+  inspection: Number.POSITIVE_INFINITY,
 };
 
 const daysBetween = (from: string, to: string) =>
@@ -117,8 +128,9 @@ export function RegistersScreen() {
   const people = usePeople();
   const companyName = useCompanyNames();
 
+  const own = tab === "profit" || tab === "losses" || tab === "inspection";
   const params =
-    tab !== "profit" && valid
+    !own && valid
       ? {
           kind: tab,
           from: days.from,
@@ -136,12 +148,28 @@ export function RegistersScreen() {
       : null,
   );
   const groupName = useProfitGroupName(profit, companyName);
+  const losses = useLosses(valid ? days : null, tab === "losses");
+  const inspection = useInspection(tab === "inspection");
+  const lossReason = useLossReason();
+  const tl = useTranslations("pharmacy.losses");
+  const tb = useTranslations("pharmacy.batches");
+  // What the open tab shows, and whether it has rows to export.
+  const shown =
+    tab === "profit"
+      ? profit
+      : tab === "losses"
+        ? losses
+        : tab === "inspection"
+          ? inspection
+          : register;
 
   const tabs: Tab[] = [
     "antibiotic",
     "dispensing",
     "controlled",
     "purchase",
+    "losses",
+    "inspection",
     ...(mayProfit ? (["profit"] as const) : []),
   ];
 
@@ -191,8 +219,10 @@ export function RegistersScreen() {
           </TabsList>
         </Tabs>
       </div>
-      <RangePicker value={range} onChange={setRange} />
-      {valid ? null : (
+      {tab === "inspection" ? null : (
+        <RangePicker value={range} onChange={setRange} />
+      )}
+      {valid || tab === "inspection" ? null : (
         <p className="text-sm text-destructive" role="alert">
           {t("tooLong", { days: f.integer(MAX_DAYS[tab]) })}
         </p>
@@ -221,7 +251,7 @@ export function RegistersScreen() {
         <Button
           variant="outline"
           size="sm"
-          disabled={tab === "profit" ? !profit : !register}
+          disabled={!shown}
           onClick={() =>
             printRef.current &&
             printElementA4InWindow(printRef.current, { landscape: true })
@@ -240,6 +270,23 @@ export function RegistersScreen() {
               profit &&
               exportProfit(profit, (k) => t(k as never), days, groupName)
             }
+            data-testid="register-csv"
+          >
+            <FileDown aria-hidden />
+            {t("csvExport")}
+          </Button>
+        ) : tab === "losses" || tab === "inspection" ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={!shown || shown.rows.length === 0}
+            onClick={() => {
+              const say = (k: string) => tl(k as never);
+              if (tab === "losses" && losses)
+                exportLosses(losses, days, say, lossReason, people);
+              if (tab === "inspection" && inspection)
+                exportInspection(inspection, say, (k) => tb(k as never));
+            }}
             data-testid="register-csv"
           >
             <FileDown aria-hidden />
@@ -275,7 +322,7 @@ export function RegistersScreen() {
               {t("printProduct", { name: product.name })}
             </p>
           ) : null}
-          {days.from && days.to ? (
+          {tab !== "inspection" && days.from && days.to ? (
             <p className="text-sm">
               {f.date(`${days.from}T12:00:00Z`)} —{" "}
               {f.date(`${days.to}T12:00:00Z`)}
@@ -285,6 +332,12 @@ export function RegistersScreen() {
         {tab === "profit" ? (
           valid && mayProfit ? (
             <ProfitTable report={profit} groupName={groupName} />
+          ) : null
+        ) : tab === "inspection" ? (
+          <InspectionTable report={inspection} />
+        ) : tab === "losses" ? (
+          valid ? (
+            <LossTable report={losses} people={people} />
           ) : null
         ) : tab === "controlled" && !productId ? (
           <p className="py-6 text-center text-sm text-muted-foreground">

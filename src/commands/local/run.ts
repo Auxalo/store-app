@@ -41,61 +41,96 @@ export async function runCommand<T extends CommandType>(
   type: T,
   rawInput: CommandInput<T> | unknown,
 ): Promise<{ operationId: string }> {
-  const def = COMMANDS[type];
-  const input = def.input.parse(rawInput);
-  if (!can(ctx.role, def.permission)) throw new PermissionError(def.permission);
+  const [result] = await runCommands(db, ctx, [{ type, input: rawInput }]);
+  return result;
+}
 
+/** One command of a {@link runCommands} list. */
+export interface CommandCall {
+  type: CommandType;
+  input: unknown;
+}
+
+/**
+ * Several commands saved together, in order, in ONE transaction: all of them (each with its own
+ * queued operation) or none. An exchange is a return and a new sale made this way (plan §8.7).
+ */
+export async function runCommands(
+  db: StoreDB,
+  ctx: LocalContext,
+  calls: readonly CommandCall[],
+): Promise<Array<{ operationId: string }>> {
   const now = new Date().toISOString();
-  const operationId = newId();
-  const handler = localCommands[type] as unknown as LocalHandler;
-  // A pharmacy command's catalog facts, read before the transaction (the catalog is another
+  const steps = calls.map(({ type, input: rawInput }) => {
+    const def = COMMANDS[type];
+    const input: unknown = def.input.parse(rawInput);
+    if (!can(ctx.role, def.permission))
+      throw new PermissionError(def.permission);
+    return { type, def, input, operationId: newId() };
+  });
+  // The pharmacy commands' catalog facts, read before the transaction (the catalog is another
   // database). Nothing for a grocery command.
-  const catalog = await catalogFactsForCommand(db, ctx, type, input);
+  const readCatalog = async () => {
+    const facts: Array<LocalContext["catalog"]> = [];
+    for (const s of steps)
+      facts.push(await catalogFactsForCommand(db, ctx, s.type, s.input));
+    return facts;
+  };
 
-  const attempt = (catalog: LocalContext["catalog"]) =>
+  const apply = async (
+    step: (typeof steps)[number],
+    catalog: LocalContext["catalog"],
+  ) => {
+    const { type, def, input, operationId } = step;
+    const handler = localCommands[type] as unknown as LocalHandler;
+    const context: LocalContext = catalog ? { ...ctx, catalog } : ctx;
+    const payload = def.payload.parse(await handler(db, context, input, now));
+    const op: OutboxOp = {
+      operationId,
+      type,
+      collection: def.collection,
+      entityId: entityIdsOf(type, payload)[0],
+      entityIds: entityIdsOf(type, payload),
+      schemaVersion: OP_SCHEMA_VERSION,
+      payload,
+      actorUserId: ctx.actorUserId,
+      deviceId: ctx.deviceId,
+      createdAt: now,
+      ...(ctx.proofKey
+        ? {
+            proof: signOp(ctx.proofKey, {
+              operationId,
+              type,
+              schemaVersion: OP_SCHEMA_VERSION,
+              payload,
+              actorUserId: ctx.actorUserId,
+              deviceId: ctx.deviceId,
+              createdAt: now,
+            }),
+          }
+        : {}),
+      status: "pending",
+      attempts: 0,
+      nextAttemptAt: 0,
+    };
+    await db.outbox.add(op);
+  };
+  const attempt = (catalogs: Array<LocalContext["catalog"]>) =>
     db.transaction("rw", db.tables, async () => {
-      const context: LocalContext = catalog ? { ...ctx, catalog } : ctx;
-      const payload = def.payload.parse(await handler(db, context, input, now));
-      const op: OutboxOp = {
-        operationId,
-        type,
-        collection: def.collection,
-        entityId: entityIdsOf(type, payload)[0],
-        entityIds: entityIdsOf(type, payload),
-        schemaVersion: OP_SCHEMA_VERSION,
-        payload,
-        actorUserId: ctx.actorUserId,
-        deviceId: ctx.deviceId,
-        createdAt: now,
-        ...(ctx.proofKey
-          ? {
-              proof: signOp(ctx.proofKey, {
-                operationId,
-                type,
-                schemaVersion: OP_SCHEMA_VERSION,
-                payload,
-                actorUserId: ctx.actorUserId,
-                deviceId: ctx.deviceId,
-                createdAt: now,
-              }),
-            }
-          : {}),
-        status: "pending",
-        attempts: 0,
-        nextAttemptAt: 0,
-      };
-      await db.outbox.add(op);
+      for (const [i, step] of steps.entries()) await apply(step, catalogs[i]);
     });
 
+  const catalogs = await readCatalog();
   try {
-    await attempt(catalog);
+    await attempt(catalogs);
   } catch (error) {
-    if (!(error instanceof NeedsCatalogError) || catalog) throw error;
+    if (!(error instanceof NeedsCatalogError) || catalogs.every((c) => !!c))
+      throw error;
     // The first medicine this device sells (since the app started): nothing was written. Read its
     // catalog facts and run it again; from now on this device's sales read them up front.
     markSellsMedicines(db);
-    await attempt(await catalogFactsForCommand(db, ctx, type, input));
+    await attempt(await readCatalog());
   }
 
-  return { operationId };
+  return steps.map(({ operationId }) => ({ operationId }));
 }

@@ -2,10 +2,12 @@
 
 import { create } from "zustand";
 import { createJSONStorage, persist } from "zustand/middleware";
+import type { CommandArgs } from "@/commands/definitions";
 import { getLocalDb } from "@/db/local/db";
 import type { Product } from "@/db/local/types";
 import type { AllocationPart, LineAllocation } from "@/lib/batches";
 import type { CashRoundingSetting } from "@/lib/business-type";
+import { exchangeTender } from "@/lib/counter-returns";
 import { newId } from "@/lib/ids";
 import { divRound } from "@/lib/money";
 import {
@@ -26,6 +28,8 @@ import { computeTotals, roundingFor } from "@/lib/sale-math";
 import { NO_TAX_CONFIG, type TaxConfig, taxForProduct } from "@/lib/tax";
 import type { UnitCode } from "@/lib/units";
 import type { PaymentMethod } from "@/schemas/sale";
+
+export type DiscountSource = "default" | "customer" | "clearance" | "manual";
 
 export interface CartLine {
   /** Identifies the line on screen (the same product can appear on several lines). */
@@ -61,9 +65,15 @@ export interface CartLine {
   discountBp?: number;
   /**
    * Where that share came from: the shop's default discount, the customer's own discount (pharmacy,
-   * set by an owner or manager; both follow the shop's rules as they change), or the cashier.
+   * set by an owner or manager; both follow the shop's rules as they change), a clearance a manager
+   * put on its batches, or the cashier.
    */
-  discountSource?: "default" | "customer" | "manual";
+  discountSource?: DiscountSource;
+  /**
+   * The clearance share of the batches it comes from (a manager's, for near-expiry stock; plan
+   * §8.4): given without a PIN. Absent = none (not every unit of the line is clearance stock).
+   */
+  clearanceBp?: number;
   /** The product's own limit on its discount (0 = never discounted; absent = none). */
   maxDiscountBp?: number;
   // Batches (pharmacy). All absent on a line of a product that does not keep batches.
@@ -93,6 +103,8 @@ export interface LineAllocNotice {
 export interface LineAllocUpdate {
   key: string;
   allocation: LineAllocation;
+  /** The clearance share of its batches today (src/lib/clearance.ts lineClearanceBp); absent = 0. */
+  clearanceBp?: number;
 }
 
 /** A product with pack levels, as a cart line remembers it. */
@@ -171,6 +183,35 @@ function withAllocation(line: CartLine, a: LineAllocation): CartLine {
   });
 }
 
+/**
+ * A line with the clearance share of its batches: a discount smaller than it becomes it, unless the
+ * cashier set one by hand; when the batches no longer have one, the line is back to the shop's rules
+ * (the counter applies them again). The same line comes back when nothing changed.
+ */
+function withClearance(line: CartLine, bp: number): CartLine {
+  const own = line.clearanceBp ?? 0;
+  const followed = line.discountSource === "clearance";
+  if (bp <= 0) {
+    if (own === 0) return line;
+    const { clearanceBp: _gone, ...rest } = line;
+    return followed
+      ? withDiscount({ ...rest, discountBp: 0, discountSource: "default" })
+      : rest;
+  }
+  const takes =
+    line.discountSource !== "manual" &&
+    (followed ? line.discountBp !== bp : (line.discountBp ?? 0) < bp);
+  if (own === bp && !takes) return line;
+  return takes
+    ? withDiscount({
+        ...line,
+        clearanceBp: bp,
+        discountBp: bp,
+        discountSource: "clearance",
+      })
+    : { ...line, clearanceBp: bp };
+}
+
 /** How a product is added to the cart (pharmacy): the level and the default discount. */
 export interface AddOptions {
   /** The level to sell in (base units in one); default: the strip if it has one, else its unit. */
@@ -185,8 +226,45 @@ export interface AddOptions {
 export interface LineShare {
   key: string;
   bp: number;
-  source: "default" | "customer" | "manual";
+  source: DiscountSource;
 }
+
+/**
+ * Goods coming back in exchange for what is in the cart (plan §8.7): the return is saved together
+ * with the sale, and what it gives back pays toward it, so only the difference changes hands.
+ */
+export interface CartExchange {
+  /** The return as `saleReturn.create` takes it (its id stays the same however often it is sent). */
+  ret: {
+    id: string;
+    saleId: string;
+    lines: CommandArgs<"saleReturn.create">["lines"];
+    cashBack: number;
+    settlement: "cash" | "credit";
+    restock: boolean;
+    notes: string;
+  };
+  /** The new sale's id (the saved return names it, so it never changes). */
+  newSaleId: string;
+  /** The invoice the goods are from. */
+  invoiceNo: string;
+  /** What the goods are worth toward the new sale (poisha). */
+  refund: number;
+  /** The return is saved already and only the new sale is still to go (online, after a failure). */
+  returned?: true;
+  /**
+   * The return was sent to the server and no answer came back, so it may be saved (online).
+   * Sending it again is safe (same id); taking the exchange off cancels it first.
+   */
+  sent?: true;
+}
+
+/**
+ * The exchange's return is saved, or may be (sent, no answer): it must be finished with its sale or
+ * cancelled from its strip, so emptying the cart is not offered.
+ */
+export const exchangeUnderway = (exchange: CartExchange | null | undefined) =>
+  !!exchange?.returned || !!exchange?.sent;
 
 interface CartContents {
   lines: CartLine[];
@@ -214,6 +292,8 @@ interface CartContents {
    * kept with the cart, so a manager's PIN switch does not ask again. Null: nothing yet.
    */
   rxConfirmed?: string | null;
+  /** Goods coming back in exchange (pharmacy). Null: an ordinary sale. */
+  exchange?: CartExchange | null;
 }
 
 export interface HeldCart extends CartContents {
@@ -274,6 +354,8 @@ interface CartState extends CartContents {
   setKeepExtra: (keep: boolean) => void;
   setPaymentMethod: (method: PaymentMethod) => void;
   setNotes: (notes: string) => void;
+  /** Goods coming back in exchange for this cart (null: an ordinary sale again). */
+  setExchange: (exchange: CartExchange | null) => void;
   clear: () => void;
   hold: () => void;
   resume: (id: string) => void;
@@ -293,6 +375,7 @@ const empty: CartContents = {
   notes: "",
   rx: null,
   rxConfirmed: null,
+  exchange: null,
 };
 
 const contentsOf = (s: CartContents): CartContents => ({
@@ -308,6 +391,7 @@ const contentsOf = (s: CartContents): CartContents => ({
   notes: s.notes,
   rx: s.rx ?? null,
   rxConfirmed: s.rxConfirmed ?? null,
+  exchange: s.exchange ?? null,
 });
 
 /** The cart is kept in the device database, so a reload, crash or power cut never loses it. */
@@ -365,6 +449,7 @@ export const useCart = create<CartState>()(
                 ? l.discount === 0 && bp === 0
                 : // The shop's rules set it (they are applied again after the add).
                   l.discountSource === "customer" ||
+                  l.discountSource === "clearance" ||
                   (l.discountSource === "default" && l.discountBp === bp)),
           );
           // It moves to the end (the newest), which the cart shows at the top.
@@ -458,8 +543,12 @@ export const useCart = create<CartState>()(
             : {
                 lines: s.lines.map((l) => {
                   if (l.key !== key) return l;
-                  // Never more than the product allows (0 = never discounted).
-                  const cap = Math.max(0, l.maxDiscountBp ?? 10_000);
+                  // Never more than the product allows (0 = never discounted), or its clearance.
+                  const cap = Math.max(
+                    0,
+                    l.maxDiscountBp ?? 10_000,
+                    l.clearanceBp ?? 0,
+                  );
                   const share = Math.min(Math.max(0, Math.round(bp)), cap);
                   return withDiscount({
                     ...l,
@@ -518,12 +607,15 @@ export const useCart = create<CartState>()(
       applyAllocations: (updates) =>
         set((s) => {
           if (s.saving || updates.length === 0) return {};
-          const byKey = new Map(updates.map((u) => [u.key, u.allocation]));
+          const byKey = new Map(updates.map((u) => [u.key, u]));
           let changed = false;
           const lines = s.lines.map((l) => {
-            const a = byKey.get(l.key);
-            if (!a) return l;
-            const next = withAllocation(l, a);
+            const u = byKey.get(l.key);
+            if (!u) return l;
+            const next = withClearance(
+              withAllocation(l, u.allocation),
+              u.clearanceBp ?? 0,
+            );
             if (next !== l) changed = true;
             return next;
           });
@@ -581,13 +673,22 @@ export const useCart = create<CartState>()(
       setTendered: (tendered) => set((s) => (s.saving ? {} : { tendered })),
       setKeepExtra: (keepExtra) => set((s) => (s.saving ? {} : { keepExtra })),
       setPaymentMethod: (paymentMethod) =>
-        set((s) => (s.saving ? {} : { paymentMethod })),
+        // An exchange is settled in cash: its refund leaves the drawer, so the sale pays into it.
+        set((s) => (s.saving || s.exchange ? {} : { paymentMethod })),
       setNotes: (notes) => set((s) => (s.saving ? {} : { notes })),
+      setExchange: (exchange) =>
+        set((s) =>
+          s.saving
+            ? {}
+            : exchange
+              ? { exchange, paymentMethod: "cash", keepExtra: false }
+              : { exchange: null, tendered: null },
+        ),
       clear: () => set((s) => (s.saving ? {} : { ...empty, attempt: null })),
 
       hold: () => {
         const s = get();
-        if (s.saving || s.lines.length === 0) return;
+        if (s.saving || (s.lines.length === 0 && !s.exchange)) return;
         set({
           held: [
             ...s.held,
@@ -602,7 +703,7 @@ export const useCart = create<CartState>()(
           if (!target || s.saving) return {};
           // The cart being replaced goes on hold rather than being lost.
           const parked =
-            s.lines.length > 0
+            s.lines.length > 0 || s.exchange
               ? [
                   {
                     ...contentsOf(s),
@@ -613,6 +714,8 @@ export const useCart = create<CartState>()(
               : [];
           const { id: _id, heldAt: _heldAt, ...contents } = target;
           return {
+            // (One held before exchanges existed has none.)
+            exchange: null,
             ...contents,
             held: [...s.held.filter((h) => h.id !== id), ...parked],
           };
@@ -673,6 +776,30 @@ export function cartRounding(
 }
 
 /**
+ * What pays for the cart: the money handed over (null: exactly the total) and the store credit. In
+ * an exchange the goods coming back pay their share like cash, and store credit is left alone.
+ */
+export function cartPays(
+  s: Pick<
+    CartContents,
+    "tendered" | "customerId" | "useCredit" | "credit" | "exchange"
+  >,
+): { tendered: number | null; credit: number } {
+  if (s.exchange)
+    return {
+      tendered:
+        s.tendered === null
+          ? null
+          : exchangeTender(s.exchange.refund, 0, s.tendered).tendered,
+      credit: 0,
+    };
+  return {
+    tendered: s.tendered,
+    credit: s.customerId && s.useCredit ? s.credit : 0,
+  };
+}
+
+/**
  * Totals for the cart as it stands. `rounding`: the shop's cash rounding (a step alone = nearest;
  * 0 = none); `tax`: the shop's tax setup.
  */
@@ -682,11 +809,12 @@ export function cartTotals(
   tax: TaxConfig = NO_TAX_CONFIG,
 ) {
   const lines = taxedLines(s.lines, tax);
+  const pays = cartPays(s);
   return computeTotals(
     lines,
     s.discount,
-    s.tendered ?? Number.MAX_SAFE_INTEGER,
-    s.customerId && s.useCredit ? s.credit : 0,
+    pays.tendered ?? Number.MAX_SAFE_INTEGER,
+    pays.credit,
     cartRounding(lines, s.discount, rounding, tax.inclusive),
     tax.inclusive,
   );

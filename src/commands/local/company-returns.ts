@@ -69,16 +69,6 @@ export const companyFields = (input: {
   ...(input.companyName ? { companyName: input.companyName } : {}),
 });
 
-/** A company return's settlements on this device (they share its `refId`), cancelled ones too. */
-export async function settlementsOf(
-  db: StoreDB,
-  returnId: string,
-): Promise<ReturnSettlementDoc[]> {
-  return (await db.returns.where("refId").equals(returnId).toArray()).filter(
-    (r) => isSettlementDoc(r),
-  ) as unknown as ReturnSettlementDoc[];
-}
-
 // ---------------------------------------------------------------------------------------------
 // purchaseReturn.create without a purchase
 
@@ -155,7 +145,11 @@ export async function companyReturnCreate(
       refType: "purchase_return",
       refId: input.id,
       batchId: line.batchId,
-      costDelta: line.batchId ? -line.amount : undefined,
+      // (A batch with no costed stock moves no cost: src/lib/batches.ts costFromBatch.)
+      costDelta:
+        line.batchId && (byId.get(line.batchId)?.costQty ?? 0) > 0
+          ? -line.amount
+          : undefined,
     });
   }
   await addMovements(db, ctx, specs, now);
@@ -314,9 +308,10 @@ export async function purchaseReturnSettle(
     method: input.method,
     writeOff: input.writeOff,
     replacementValue,
-    replacementPurchaseId: replacement ? settlementIds.purchase(input.id) : null,
-    total:
-      input.credited + input.cashBack + input.writeOff + replacementValue,
+    replacementPurchaseId: replacement
+      ? settlementIds.purchase(input.id)
+      : null,
+    total: input.credited + input.cashBack + input.writeOff + replacementValue,
     lines: [],
     settlement: input.credited > 0 ? "credit" : "cash",
     restock: false,
@@ -342,7 +337,9 @@ export async function purchaseReturnSettle(
   };
 }
 
-type Replacement = NonNullable<CommandInput<"purchaseReturn.settle">["replacement"]>;
+type Replacement = NonNullable<
+  CommandInput<"purchaseReturn.settle">["replacement"]
+>;
 
 /**
  * Replacement goods (rows 54): a purchase `${settleId}:pu` from the return's supplier with only free

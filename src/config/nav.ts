@@ -12,6 +12,7 @@ import {
   type LucideIcon,
   Package,
   PackagePlus,
+  PackageX,
   Receipt,
   RefreshCw,
   Settings,
@@ -40,6 +41,7 @@ export type NavKey =
   | "orders"
   | "shortList"
   | "returns"
+  | "companyReturns"
   | "customers"
   | "suppliers"
   | "money"
@@ -159,6 +161,14 @@ export const navItems: readonly NavItem[] = [
     phase: 5,
   },
   {
+    key: "companyReturns",
+    href: "/pharmacy/returns",
+    icon: PackageX,
+    group: "transactions",
+    phase: 10,
+    only: "pharmacy",
+  },
+  {
     key: "customers",
     href: "/customers",
     icon: Users,
@@ -253,6 +263,7 @@ const NAV_PERMISSION: Partial<Record<NavKey, Permission>> = {
   orders: "purchase.manage",
   shortList: "purchase.manage",
   returns: "sale.void",
+  companyReturns: "purchase.manage",
   suppliers: "purchase.manage",
   money: "report.view",
   expenses: "expense.manage",

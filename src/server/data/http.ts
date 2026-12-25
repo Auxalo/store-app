@@ -18,6 +18,8 @@ import { storeTimeZone, type Viewer } from "./service";
 const BOOLEAN_PARAMS = new Set([
   "dueOnly",
   "creditOnly",
+  // Company returns whose money comes later.
+  "laterOnly",
   "review",
   // The short list: only the advances still to be used.
   "advanceOnly",

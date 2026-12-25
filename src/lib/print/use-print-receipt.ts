@@ -5,6 +5,7 @@ import { useCallback, useMemo } from "react";
 import { useProfile } from "@/auth/use-auth";
 import type { StoreProfile } from "@/components/settings/settings-screen";
 import type { Sale, SaleItem } from "@/db/local/types";
+import type { ReceiptExchange } from "@/features/pharmacy/core/receipt";
 import { usePaymentMethods } from "@/hooks/use-payment-methods";
 import { usePharmacyReceipt } from "@/hooks/use-pharmacy";
 import { useSetting } from "@/hooks/use-setting";
@@ -101,11 +102,17 @@ export function usePrintReceipt() {
   );
 
   const saleModel = useCallback(
-    (sale: Sale, items: SaleItem[], patientName?: string) =>
+    (
+      sale: Sale,
+      items: SaleItem[],
+      patientName?: string,
+      exchange?: ReceiptExchange,
+    ) =>
       buildReceiptModel({
         sale,
         items,
         patientName,
+        exchange,
         storeName: storeName ?? "",
         profile,
         footer,
@@ -122,7 +129,9 @@ export function usePrintReceipt() {
       sale: Sale,
       items: SaleItem[],
       patientName?: string,
-    ): Promise<PrintResult> => printModel(saleModel(sale, items, patientName)),
+      exchange?: ReceiptExchange,
+    ): Promise<PrintResult> =>
+      printModel(saleModel(sale, items, patientName, exchange)),
     [printModel, saleModel],
   );
   /** A sale's receipt through the print window, whatever this device is set to (the way out when direct printing fails). */
@@ -131,8 +140,9 @@ export function usePrintReceipt() {
       sale: Sale,
       items: SaleItem[],
       patientName?: string,
+      exchange?: ReceiptExchange,
     ): Promise<PrintResult> =>
-      printModelInWindow(saleModel(sale, items, patientName)),
+      printModelInWindow(saleModel(sale, items, patientName, exchange)),
     [printModelInWindow, saleModel],
   );
 

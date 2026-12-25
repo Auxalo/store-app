@@ -83,6 +83,10 @@ export async function serverFlowInputs(
     cashBack: 1,
     credited: 1,
     settlement: 1,
+    // How a company return's settlement says its cash came (no other return has one).
+    method: 1,
+    // Set on the return of an exchange, which is paid out in cash.
+    exchangeSaleId: 1,
     status: 1,
     createdAt: 1,
     voidedAt: 1,
@@ -137,7 +141,9 @@ export async function serverFlowInputs(
   // A refund moves money the way its bill was paid, so look the bills up.
   const methodsOf = async (collection: string, kind: "sale" | "purchase") => {
     const ids = [
-      ...new Set(returns.filter((r) => r.kind === kind).map((r) => r.refId)),
+      ...new Set(
+        returns.filter((r) => r.kind === kind && r.refId).map((r) => r.refId),
+      ),
     ];
     if (ids.length === 0) return new Map<string, string>();
     const bills = await find<{ paymentMethod?: string }>(

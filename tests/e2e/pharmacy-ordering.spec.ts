@@ -341,7 +341,8 @@ test("pharmacy ordering: TP+VAT and MRP−% suppliers, extra cost spread, pay-by
   await expect(renata.getByTestId("order-line")).toHaveCount(1);
   await expect(renata.getByTestId("order-line")).toContainText(maxpro);
   await expect(renata.getByTestId("order-line")).toContainText("ক্রেতা চেয়েছেন");
-  await expect(renata.getByTestId("order-qty")).toHaveText("2 পাতা");
+  // 2 strips asked for, ordered in whole boxes, rounded up (plan §7.6).
+  await expect(renata.getByTestId("order-qty")).toHaveText(bn("1 বক্স"));
   await expect(square).toContainText("Square");
   await expect(square).toContainText("স্কয়ার ডিপো");
   await expect(square.getByTestId("order-line")).toHaveCount(1);
@@ -367,7 +368,7 @@ test("pharmacy ordering: TP+VAT and MRP−% suppliers, extra cost spread, pay-by
       "সেবা ফার্মেসি",
       "",
       `*${renataName}*`,
-      `১. ${maxpro} — 2 পাতা`,
+      `১. ${maxpro} — ১ বক্স`,
       "",
       `*${squareName}*`,
       `১. ${fexo} — ২ বক্স`,

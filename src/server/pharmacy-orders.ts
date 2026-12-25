@@ -47,7 +47,7 @@ export interface TodaysOrder {
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** The catalog items and companies these records name, as the reorder rules read them. */
-async function serverCatalog(
+export async function serverReorderCatalog(
   db: Db,
   catalogIds: Iterable<string | null | undefined>,
   companyIds: Iterable<string | null | undefined>,
@@ -210,7 +210,7 @@ export async function serverTodaysOrder(
   const shortRows = wanted.map(
     (r) => ({ ...r, id: String(r._id) }) as unknown as ShortListOrderRow,
   );
-  const catalog = await serverCatalog(
+  const catalog = await serverReorderCatalog(
     db,
     [...rows.map((r) => r.catalogId), ...shortRows.map((r) => r.catalogId)],
     [...rows.map((r) => r.companyId), ...shortRows.map((r) => r.companyId)],
