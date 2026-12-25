@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { isDefaultUnit, isPharmacyUnit } from "@/lib/units";
 
 /** The code of a unit: a built-in one ("kg") or one the shop added ("u_<id>"). */

@@ -59,6 +59,22 @@ What a build does:
 5. Writes forms, companies, generics and items; if anything changed, writes gzipped NDJSON chunks
    (2000 rows each), then the manifest. Older versions' chunks are kept for one more version (a
    device mid-download can finish), then removed.
+6. Also stores what changed since the version before (its **change list**, `medCatalogChanges`): the
+   new and changed rows, and the ids of the removed ones. The last 6 are kept.
+
+## Updates on the devices
+
+A device at most 6 versions behind downloads only what changed (`/api/catalog/delta`); a few hundred
+rows instead of the whole catalog. It downloads the whole snapshot when it has none, is further
+behind, when the row format (`schema`) changed, when more than 3000 rows changed, or when a change
+list is missing. The build's last line says which it will be: `delta of 312 changed and 4 removed
+rows`, or `no delta (devices download the whole snapshot)`.
+
+Rows also carry search tokens for misspelt words: the sound of the brand, generic and company names
+("seclo" and "seklo" are both `~scl`; a vowel at the start is always `a`, so এইস and "Ace" are both
+`~as`). Any later change to these rules (`phoneticSkeleton` in `src/lib/catalog-tokens.ts`) changes
+most rows again. **The first build after that was added changes every row**, so
+it is a whole download for every device, once.
 
 The build prints unmapped dosage forms (they become "Other"); add their spelling to the `forms`
 section of `overrides.json`, or to `scripts/catalog/forms.ts` if it is common.
@@ -107,8 +123,9 @@ For each open entry, decide:
 |---|---|
 | `GET /api/catalog/manifest` | `{ version, schema, builtAt, counts, chunks: [{ url, rows, sha256, bytes }] }`, `Cache-Control: no-cache`; `404 {code:"NO_CATALOG"}` before the first build |
 | `GET /api/catalog/chunk/<version>/<n>` | the gzipped NDJSON chunk, `Content-Type: application/gzip`, **no Content-Encoding**, `Cache-Control: public, max-age=31536000, immutable`, `ETag` / `X-Content-SHA256` |
+| `GET /api/catalog/delta?since=<version>` | `{ full: false, from, version, schema, builtAt, counts, changed: [rows], removed: [{ t, id }] }`, or `{ full: true, version, schema, reason }` (`tooOld`, `schema`, `tooBig`, `unknownVersion`): download the snapshot. `Cache-Control: no-cache`; `400 {code:"INVALID_INPUT"}` without a whole number, `404 {code:"NO_CATALOG"}` before the first build |
 
-Both are limited to 60 requests a minute per address (`429 {code:"RATE_LIMITED"}`). The device
+Together they are limited to 60 requests a minute per address (`429 {code:"RATE_LIMITED"}`). The device
 decompresses a chunk itself and checks the sha256 of the gzipped bytes against the manifest. Each
 line is one row tagged `t`: `form`, `company`, `generic`, then `item` (`src/schemas/catalog.ts`).
 

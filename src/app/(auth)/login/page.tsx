@@ -17,6 +17,7 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { useBrand } from "@/hooks/use-brand";
 import { type LoginInput, loginSchema } from "@/schemas/auth";
 import { useActiveUser } from "@/stores/active-user";
 
@@ -38,6 +39,7 @@ async function supportSignIn(values: LoginInput): Promise<boolean> {
 export default function LoginPage() {
   const t = useTranslations("auth");
   const router = useRouter();
+  const pharmacy = useBrand().key === "pharmacy";
   const [formError, setFormError] = useState<string | null>(null);
   const {
     register,
@@ -157,6 +159,15 @@ export default function LoginPage() {
           {t("createStore")}
         </Link>
       </p>
+      {pharmacy ? (
+        <Link
+          href="/pharmacy-info"
+          className="text-center text-sm text-muted-foreground underline-offset-4 hover:underline"
+          data-testid="about-pharmacy"
+        >
+          {t("aboutPharmacy")}
+        </Link>
+      ) : null}
     </>
   );
 }

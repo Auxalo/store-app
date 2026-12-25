@@ -9,11 +9,12 @@ import { useState } from "react";
 import { useForm } from "react-hook-form";
 import { toast } from "sonner";
 import { useDebounceValue } from "usehooks-ts";
-import { z } from "zod";
+import * as z from "zod";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
 import { EmptyState } from "@/components/shared/empty-state";
 import { ValidationError } from "@/components/shared/field-text";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { ListToolbar } from "@/components/shared/list-toolbar";
 import { ListError, LoadMore } from "@/components/shared/load-more";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
@@ -104,8 +105,10 @@ const FIELDS: Record<PartyKind, string[]> = {
 // A pharmacy's suppliers: what is overdue or due this week, above the list.
 const SupplierDuesSummary = dynamic(
   () =>
-    import("@/features/pharmacy/ui/supplier-pharmacy").then(
-      (m) => m.SupplierDuesSummary,
+    lazyPart(
+      import("@/features/pharmacy/ui/supplier-pharmacy").then(
+        (m) => m.SupplierDuesSummary,
+      ),
     ),
   { ssr: false },
 );

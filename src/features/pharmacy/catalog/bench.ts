@@ -15,6 +15,8 @@ export const BENCH_QUERIES = [
   "azithromycin",
   "ceftriaxone inj",
   "fexo 120",
+  "নাপা",
+  "seklo",
 ];
 
 export interface BenchRow {
@@ -35,7 +37,7 @@ export async function benchCatalogSearch(
     let hits = 0;
     for (let i = 0; i < rounds; i++) {
       const start = performance.now();
-      hits = (await searchCatalog(db, query)).length;
+      hits = (await searchCatalog(db, query, { logMisses: false })).length;
       times.push(performance.now() - start);
     }
     times.sort((a, b) => a - b);

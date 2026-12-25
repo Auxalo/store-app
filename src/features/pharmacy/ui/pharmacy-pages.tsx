@@ -30,6 +30,11 @@ const CatalogScreen = dynamic(
   { ssr: false, loading },
 );
 
+const CatalogReviewScreen = dynamic(
+  () => import("./catalog-review-screen").then((m) => m.CatalogReviewScreen),
+  { ssr: false, loading },
+);
+
 const PharmacyPolicyScreen = dynamic(
   () => import("./policy-screen").then((m) => m.PharmacyPolicyScreen),
   { ssr: false, loading },
@@ -122,6 +127,15 @@ export function CatalogPage() {
   return (
     <PharmacyOnly permission="product.edit">
       <CatalogScreen />
+    </PharmacyOnly>
+  );
+}
+
+/** Medicines not in the catalog or quick-added; linking or approving one is a product edit. */
+export function CatalogReviewPage() {
+  return (
+    <PharmacyOnly permission="product.edit">
+      <CatalogReviewScreen />
     </PharmacyOnly>
   );
 }

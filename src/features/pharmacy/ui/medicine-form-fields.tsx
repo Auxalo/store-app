@@ -21,6 +21,7 @@ import {
   CatalogBanner,
   CatalogHitText,
   CustomBadge,
+  SimilarNote,
   useCatalogSearch,
 } from "./catalog-ui";
 import { useLinkedCatalog, usePharmacyRecord } from "./medicine-records";
@@ -70,6 +71,7 @@ export function CatalogFirst({
         />
       </div>
       {!ready ? <CatalogBanner /> : null}
+      <SimilarNote hits={hits ?? []} />
       {hits && hits.length > 0 ? (
         <ul className="flex flex-col gap-1">
           {hits.map((hit) => (

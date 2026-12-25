@@ -78,7 +78,11 @@ export const MED_SYSTEMS = [
 ] as const;
 export type MedSystem = (typeof MED_SYSTEMS)[number];
 
-/** The catalog row format (bump when a row changes incompatibly: devices then re-download). */
+/**
+ * The catalog row format (bump when a row changes incompatibly: devices then re-download, and an
+ * app of the new format refuses a catalog built in the old one until the operator builds again).
+ * New search tokens do not need it: they change every row, so the next build is a new version.
+ */
 export const CATALOG_SCHEMA_VERSION = 1;
 /** Rows per snapshot chunk. */
 export const CATALOG_CHUNK_ROWS = 2000;

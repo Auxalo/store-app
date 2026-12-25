@@ -2,7 +2,7 @@
 
 import { CloudDownload, Loader2, Snowflake } from "lucide-react";
 import { useTranslations } from "next-intl";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import type { CatalogItemRow } from "@/db/local/types";
@@ -11,13 +11,14 @@ import type { CatalogStatus, RxClass } from "@/lib/catalog";
 import { planCatalogQuery } from "@/lib/catalog-tokens";
 import { cn } from "@/lib/utils";
 import { getCatalogDb } from "../catalog/db";
+import { noteCatalogMiss } from "../catalog/miss-log";
 import {
   type CatalogProgress,
   catalogFraction,
   catalogReady,
   useCatalogProgress,
 } from "../catalog/progress";
-import { type CatalogHit, searchCatalog } from "../catalog/search";
+import { type CatalogHit, searchCatalogOutcome } from "../catalog/search";
 import {
   catalogSyncUnderway,
   loadCatalogProgress,
@@ -30,6 +31,9 @@ import {
  * the catalog page): where the download is, searching it, and the badges a medicine carries.
  * Pharmacy-only: loaded through next/dynamic or from /pharmacy/** pages.
  */
+
+/** The shop's list may show the answer to the letters before for a moment: wait it out. */
+const NOTE_MISS_AFTER_MS = 500;
 
 let progressLoaded = false;
 
@@ -46,19 +50,26 @@ export function useCatalogStatus(): CatalogProgress {
   return progress;
 }
 
-/** Searches the catalog as the query changes (undefined: not downloaded yet, or still asking). */
+/**
+ * Searches the catalog as the query changes (undefined: not downloaded yet, or still asking). One
+ * that finds nothing is noted for the operator (../catalog/miss-log.ts), unless the shop's own list
+ * beside it answers it: a soap the shop sells is no medicine to learn.
+ */
 export function useCatalogSearch(
   query: string,
   options: {
     exclude?: ReadonlySet<string>;
     limit?: number;
     enabled?: boolean;
+    /** Whether the shop's own list found this query (null: still looking; left out: no such list). */
+    shopFound?: boolean | null;
   } = {},
 ): { ready: boolean; hits: CatalogHit[] | undefined } {
   const progress = useCatalogStatus();
   const ready = catalogReady(progress);
-  const { exclude, limit = 12, enabled = true } = options;
+  const { exclude, limit = 12, enabled = true, shopFound = false } = options;
   const [hits, setHits] = useState<CatalogHit[] | undefined>();
+  const [missed, setMissed] = useState<string | null>(null);
   const q = query.trim();
   const version = progress.version;
   useEffect(() => {
@@ -73,13 +84,31 @@ export function useCatalogSearch(
     let cancelled = false;
     // `version`: a new snapshot swapped in answers again.
     void version;
-    searchCatalog(getCatalogDb(), q, { exclude, limit })
-      .then((found) => !cancelled && setHits(found))
+    searchCatalogOutcome(getCatalogDb(), q, { exclude, limit })
+      .then((found) => {
+        if (cancelled) return;
+        setHits(found.hits);
+        setMissed(found.missed ? q : null);
+      })
       .catch(() => !cancelled && setHits([]));
     return () => {
       cancelled = true;
     };
   }, [q, ready, enabled, exclude, limit, version]);
+
+  // Noted once, when the shop's list has answered too (either may be first).
+  const miss = missed === q && shopFound === false ? q : null;
+  const noted = useRef<string | null>(null);
+  useEffect(() => {
+    if (missed !== q) noted.current = null;
+    if (miss === null || noted.current === miss) return;
+    const timer = setTimeout(() => {
+      noted.current = miss;
+      // (A log that cannot be written never fails a search.)
+      void noteCatalogMiss(getCatalogDb(), miss).catch(() => undefined);
+    }, NOTE_MISS_AFTER_MS);
+    return () => clearTimeout(timer);
+  }, [miss, missed, q]);
   return { ready, hits };
 }
 
@@ -247,6 +276,24 @@ export function CatalogHitText({ hit }: { hit: CatalogHit }) {
         {catalogSubline(hit.item, hit.company?.short || hit.company?.name)}
       </span>
     </span>
+  );
+}
+
+/**
+ * Above results found only by how the words sound ("seklo" → Seclo): they are guesses at a
+ * medicine, so say so. Nothing for results that match what was typed.
+ */
+export function SimilarNote({ hits }: { hits: readonly CatalogHit[] }) {
+  const t = useTranslations("pharmacy.catalog");
+  if (hits[0]?.stage !== "phonetic") return null;
+  return (
+    <p
+      className="text-xs text-amber-700 dark:text-amber-400"
+      role="note"
+      data-testid="catalog-similar"
+    >
+      {t("similar")}
+    </p>
   );
 }
 

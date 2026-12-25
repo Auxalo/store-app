@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { MAX_COMMISSION_BP, MAX_VAT_BP, TP_MODES } from "@/lib/tp-modes";
 import { idSchema } from "./common";
 

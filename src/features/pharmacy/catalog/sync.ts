@@ -1,11 +1,19 @@
 import type { EntityTable } from "dexie";
 import type { CatalogGenericRow } from "@/db/local/types";
 import { CATALOG_SCHEMA_VERSION } from "@/lib/catalog";
-import { catalogWords } from "@/lib/catalog-tokens";
+import {
+  catalogDeltaApplies,
+  catalogUpdateKind,
+  splitCatalogDelta,
+} from "@/lib/catalog-delta";
+import { catalogWords, phoneticSkeleton } from "@/lib/catalog-tokens";
 import {
   type CatalogChunkRow,
+  type CatalogDelta,
   type CatalogManifest,
   catalogChunkRow,
+  catalogDeltaPath,
+  catalogDeltaSchema,
   catalogManifestSchema,
 } from "@/schemas/catalog";
 import {
@@ -25,14 +33,20 @@ import { type CatalogProgress, useCatalogProgress } from "./progress";
  * after login (src/auth/use-auth.tsx) and from the catalog page ("update now", "Download now").
  *
  *   manifest → is the live catalog this version? done.
- *            → else download each chunk (gzipped NDJSON), check its sha256, write its rows into the
- *              staging tables and note `lastChunk`, one chunk per idle moment;
+ *            → a few versions behind (Phase 5)? ask for the changes since then (a delta) and write
+ *              them into the live tables in ONE transaction, with the new version;
+ *            → else, or when the delta cannot be used for any reason, download each chunk (gzipped
+ *              NDJSON), check its sha256, write its rows into the staging tables and note
+ *              `lastChunk`, one chunk per idle moment;
  *            → when all are in, swap staging into the live tables in ONE transaction.
  *
  * - Interrupted (closed tab, lost signal, a bad chunk)? The next run resumes after `lastChunk`.
  * - A new version while downloading? The staging is thrown away and the new one starts.
+ * - Another tab at it too? They take turns (startCatalogSync). Where they cannot, every write checks
+ *   in its own transaction that the staging is still what this run left, and the swap that it holds
+ *   every chunk: the two then share one download, and half a catalog is never swapped in.
  * - Data Saver on? Nothing is downloaded until the person taps "Download now" (`force`).
- * - Phase 1C downloads the whole snapshot again on every version (about 1.5 MB gz, monthly).
+ * - The whole snapshot (about 1.5 MB gz) always works; a delta only saves downloading it.
  */
 
 /** The manifest is asked at most this often, unless forced ("update now"). */
@@ -40,6 +54,8 @@ export const CATALOG_CHECK_EVERY_MS = 12 * 60 * 60 * 1000;
 /** Free space wanted before importing (the plan's 10–20 MB). */
 export const CATALOG_FREE_BYTES = 20 * 1024 * 1024;
 const MANIFEST_URL = "/api/catalog/manifest";
+/** Times a download starts over when another tab threw its staging away. */
+const MAX_STARTS = 3;
 /** Rows copied per step of the swap. */
 const SWAP_PAGE = 2000;
 
@@ -205,19 +221,16 @@ export function parseChunk(text: string): {
   return out;
 }
 
-/** A row with its brand words (the device-only `bw` index; see DeviceCatalogItem). */
+/** A row with its brand words and their sounds (the device-only `bw` index; see DeviceCatalogItem). */
 export function withBrandWords<T extends { brand: string; brandBn?: string }>(
   row: T,
 ): T & { bw: string[] } {
-  return {
-    ...row,
-    bw: [
-      ...new Set([
-        ...catalogWords(row.brand),
-        ...catalogWords(row.brandBn ?? ""),
-      ]),
-    ],
-  };
+  const words = [
+    ...catalogWords(row.brand),
+    ...catalogWords(row.brandBn ?? ""),
+  ];
+  const sounds = words.map(phoneticSkeleton).filter((s) => s !== null);
+  return { ...row, bw: [...new Set([...words, ...sounds])] };
 }
 
 async function getBytes(
@@ -254,13 +267,54 @@ export async function fetchCatalogManifest(
   return parsed.data;
 }
 
-/** Downloads, checks and stages chunk `n`, then notes it as done (one transaction). */
+const stagingTables = (db: CatalogDB) => [
+  db.stageItems,
+  db.stageGenerics,
+  db.stageCompanies,
+  db.stageForms,
+  db.meta,
+];
+
+/** Whether what is staged belongs to this manifest's download. */
+const isDownloadOf = (
+  staging: StagingState | null,
+  manifest: CatalogManifest,
+): staging is StagingState =>
+  staging?.version === manifest.version &&
+  staging.schema === manifest.schema &&
+  staging.chunks === manifest.chunks.length;
+
+/** The staging of this download as far as it is; anything else staged is thrown away. */
+async function beginStaging(
+  db: CatalogDB,
+  manifest: CatalogManifest,
+): Promise<StagingState> {
+  return db.transaction("rw", stagingTables(db), async () => {
+    const staged = await readStagingState(db);
+    if (isDownloadOf(staged, manifest)) return staged;
+    await clearStaging(db);
+    const staging: StagingState = {
+      version: manifest.version,
+      schema: manifest.schema,
+      chunks: manifest.chunks.length,
+      lastChunk: -1,
+      bytes: 0,
+    };
+    await db.meta.put({ key: CATALOG_META.staging, value: staging });
+    return staging;
+  });
+}
+
+/**
+ * Downloads, checks and stages chunk `n`, then notes it as done (one transaction). Returns where
+ * the staging is now: further on when another tab staged this chunk first (nothing is then written),
+ * null when it was thrown away.
+ */
 async function stageChunk(
   deps: CatalogSyncDeps,
   manifest: CatalogManifest,
-  staging: StagingState,
   n: number,
-): Promise<StagingState> {
+): Promise<StagingState | null> {
   const chunk = manifest.chunks[n];
   const response = await getBytes(deps, chunk.url);
   const bytes = new Uint8Array(await response.arrayBuffer());
@@ -273,30 +327,27 @@ async function stageChunk(
     throw new CatalogSyncError("BAD_CHUNK");
   }
   const { db } = deps;
-  const next: StagingState = {
-    ...staging,
-    lastChunk: n,
-    bytes: staging.bytes + bytes.length,
-    ...(rows.skipped > 0
-      ? { skipped: (staging.skipped ?? 0) + rows.skipped }
-      : {}),
-  };
   // A row this version cannot read is left out, never fatal (a newer build may send what an older
   // app does not know): said out loud, and counted on the catalog's state.
   if (rows.skipped > 0)
     console.warn(
       `Medicine catalog v${manifest.version} chunk ${n}: ${rows.skipped} row(s) could not be read and were left out.`,
     );
-  await db.transaction(
+  return db.transaction(
     "rw",
-    [
-      db.stageItems,
-      db.stageGenerics,
-      db.stageCompanies,
-      db.stageForms,
-      db.meta,
-    ],
-    async () => {
+    stagingTables(db),
+    async (): Promise<StagingState | null> => {
+      const staging = await readStagingState(db);
+      if (!isDownloadOf(staging, manifest)) return null;
+      if (staging.lastChunk !== n - 1) return staging;
+      const next: StagingState = {
+        ...staging,
+        lastChunk: n,
+        bytes: staging.bytes + bytes.length,
+        ...(rows.skipped > 0
+          ? { skipped: (staging.skipped ?? 0) + rows.skipped }
+          : {}),
+      };
       if (rows.items.length) await db.stageItems.bulkPut(rows.items as never);
       if (rows.generics.length)
         await db.stageGenerics.bulkPut(rows.generics as never);
@@ -304,31 +355,21 @@ async function stageChunk(
         await db.stageCompanies.bulkPut(rows.companies as never);
       if (rows.forms.length) await db.stageForms.bulkPut(rows.forms as never);
       await db.meta.put({ key: CATALOG_META.staging, value: next });
+      return next;
     },
   );
-  return next;
 }
 
 async function clearStaging(db: CatalogDB) {
-  await db.transaction(
-    "rw",
-    [
-      db.stageItems,
-      db.stageGenerics,
-      db.stageCompanies,
-      db.stageForms,
-      db.meta,
-    ],
-    async () => {
-      await Promise.all([
-        db.stageItems.clear(),
-        db.stageGenerics.clear(),
-        db.stageCompanies.clear(),
-        db.stageForms.clear(),
-        db.meta.delete(CATALOG_META.staging),
-      ]);
-    },
-  );
+  await db.transaction("rw", stagingTables(db), async () => {
+    await Promise.all([
+      db.stageItems.clear(),
+      db.stageGenerics.clear(),
+      db.stageCompanies.clear(),
+      db.stageForms.clear(),
+      db.meta.delete(CATALOG_META.staging),
+    ]);
+  });
 }
 
 /** Copies a staging table into its live table, page by page (inside the caller's transaction). */
@@ -355,16 +396,22 @@ async function copyTable<T extends { id: string }>(
 /**
  * The finished download becomes the live catalog, in one transaction: search sees the old catalog
  * until the moment it sees the whole new one. Rows the shop's medicines point at that the new
- * snapshot no longer has are kept, marked retired (their names still show on old products).
+ * snapshot no longer has are kept, marked retired (their names still show on old products). Null,
+ * and nothing written, when the staging does not hold every chunk (another tab threw it away).
  */
 async function swapIn(
   deps: CatalogSyncDeps,
   manifest: CatalogManifest,
-  staging: StagingState,
-): Promise<CatalogState> {
+): Promise<CatalogState | null> {
   const { db } = deps;
   const referenced = [...new Set(await deps.referencedIds())];
-  return db.transaction("rw", db.tables, async (): Promise<CatalogState> => {
+  return db.transaction("rw", db.tables, async () => {
+    const staging = await readStagingState(db);
+    if (
+      !isDownloadOf(staging, manifest) ||
+      staging.lastChunk !== manifest.chunks.length - 1
+    )
+      return null;
     const old = referenced.length
       ? (await db.items.bulkGet(referenced)).filter((r) => !!r)
       : [];
@@ -410,10 +457,188 @@ async function swapIn(
       forms: forms.length,
       bytes: staging.bytes,
       ...(staging.skipped ? { skipped: staging.skipped } : {}),
+      whole: true,
     };
     await db.meta.put({ key: CATALOG_META.state, value: state });
     return state;
   });
+}
+
+/** Downloads what is missing of the snapshot and swaps it in; null when another tab got in between. */
+async function downloadSnapshot(
+  deps: CatalogSyncDeps,
+  manifest: CatalogManifest,
+): Promise<CatalogState | null> {
+  let staging: StagingState | null = await beginStaging(deps.db, manifest);
+  deps.report({
+    status: "downloading",
+    chunksDone: staging.lastChunk + 1,
+    bytesDone: staging.bytes,
+  });
+  while (staging.lastChunk + 1 < manifest.chunks.length) {
+    await deps.idle();
+    staging = await stageChunk(deps, manifest, staging.lastChunk + 1);
+    if (!staging) return null;
+    deps.report({
+      chunksDone: staging.lastChunk + 1,
+      bytesDone: staging.bytes,
+    });
+  }
+  deps.report({ status: "swapping" });
+  await deps.idle();
+  return swapIn(deps, manifest);
+}
+
+/**
+ * Whether the live catalog has fewer rows than the server says its version has, though it was never
+ * checked to be whole (see CatalogState.whole). It may have more: the shop's retired medicines.
+ */
+function fallsShort(live: CatalogState, manifest: CatalogManifest): boolean {
+  if (live.whole) return false;
+  const { counts } = manifest;
+  if (live.forms === 0 && counts?.forms !== 0) return true;
+  if (!counts || live.version !== manifest.version) return false;
+  const missing = (["items", "generics", "companies", "forms"] as const).reduce(
+    (sum, table) => sum + Math.max(0, (counts[table] ?? 0) - live[table]),
+    0,
+  );
+  return missing > (live.skipped ?? 0);
+}
+
+/**
+ * The changes since the live catalog's version, or null when they cannot be used: the server says
+ * to take the whole snapshot (or is too old to know deltas), or the answer does not read, does not
+ * start from this device's version or does not reach the manifest's. The whole snapshot is then
+ * right. Offline, or asked to slow down, it throws: the download would fail the same way, and the
+ * run is tried again later.
+ */
+async function fetchDelta(
+  deps: CatalogSyncDeps,
+  live: CatalogState,
+  manifest: CatalogManifest,
+): Promise<Extract<CatalogDelta, { full: false }> | null> {
+  let body: unknown;
+  try {
+    const response = await getBytes(deps, catalogDeltaPath(live.version), {
+      cache: "no-cache",
+    });
+    body = await response.json().catch(() => null);
+  } catch (error) {
+    if (
+      error instanceof CatalogSyncError &&
+      error.code !== "OFFLINE" &&
+      error.code !== "HTTP_429"
+    )
+      return null;
+    throw error;
+  }
+  const parsed = catalogDeltaSchema.safeParse(body);
+  if (!parsed.success) return null;
+  const delta = parsed.data;
+  return catalogDeltaApplies(delta, live) && delta.version >= manifest.version
+    ? delta
+    : null;
+}
+
+/**
+ * Writes a delta into the live tables, with the version it leads to, in one transaction: search
+ * sees the catalog before it or after it, never between. Null when the catalog moved on meanwhile
+ * (another tab updated it): nothing is written.
+ */
+async function applyDelta(
+  deps: CatalogSyncDeps,
+  delta: Extract<CatalogDelta, { full: false }>,
+): Promise<CatalogState | null> {
+  const { db } = deps;
+  // Asked only when an item left the snapshot: the shop's own medicines are then kept, retired.
+  const dropsItems = delta.removed.some((ref) => ref.t === "item");
+  const plan = splitCatalogDelta(
+    delta,
+    new Set(dropsItems ? await deps.referencedIds() : []),
+  );
+  const putItems = plan.items.put.map((row) => withBrandWords(row));
+  return db.transaction(
+    "rw",
+    [db.items, db.generics, db.companies, db.forms, db.meta],
+    async (): Promise<CatalogState | null> => {
+      const live = await readCatalogState(db);
+      if (!live || !catalogDeltaApplies(delta, live)) return null;
+      const retired = (await db.items.bulkGet(plan.retire))
+        .filter((r) => !!r)
+        .map((r) => ({ ...r, status: "retired" as const }));
+      await Promise.all([
+        db.items.bulkDelete(plan.items.delete),
+        db.generics.bulkDelete(plan.generics.delete),
+        db.companies.bulkDelete(plan.companies.delete),
+        db.forms.bulkDelete(plan.forms.delete),
+      ]);
+      await Promise.all([
+        db.items.bulkPut([...putItems, ...retired] as DeviceCatalogItem[]),
+        db.generics.bulkPut(plan.generics.put as CatalogGenericRow[]),
+        db.companies.bulkPut(plan.companies.put),
+        db.forms.bulkPut(plan.forms.put),
+      ]);
+      const [items, generics, companies, forms] = await Promise.all([
+        db.items.count(),
+        db.generics.count(),
+        db.companies.count(),
+        db.forms.count(),
+      ]);
+      const { builtAt: _builtAt, ...rest } = live;
+      const state: CatalogState = {
+        ...rest,
+        version: delta.version,
+        schema: delta.schema,
+        ...(delta.builtAt ? { builtAt: delta.builtAt } : {}),
+        importedAt: new Date(deps.now()).toISOString(),
+        items,
+        generics,
+        companies,
+        forms,
+        deltaFrom: delta.from,
+      };
+      await db.meta.put({ key: CATALOG_META.state, value: state });
+      return state;
+    },
+  );
+}
+
+/**
+ * Brings the live catalog to the manifest's version with a delta. Null when that did not work out
+ * and the whole snapshot is needed.
+ */
+async function updateByDelta(
+  deps: CatalogSyncDeps,
+  live: CatalogState,
+  manifest: CatalogManifest,
+): Promise<CatalogSyncResult | null> {
+  const delta = await fetchDelta(deps, live, manifest);
+  if (!delta) return null;
+  await deps.idle();
+  let state: CatalogState | null;
+  try {
+    state = await applyDelta(deps, delta);
+  } catch (error) {
+    // Nothing of it was written (one transaction).
+    console.warn("The medicine catalog update could not be applied:", error);
+    return null;
+  }
+  const now = state ?? (await readCatalogState(deps.db));
+  if (!now || now.version < manifest.version) return null;
+  // (It brought a half catalog up to date: that stays half.)
+  if (fallsShort(now, manifest)) return null;
+  // A half-downloaded snapshot is of no use any more.
+  if (await readStagingState(deps.db)) await clearStaging(deps.db);
+  deps.report({
+    status: "ready",
+    version: now.version,
+    target: null,
+    items: now.items,
+    importedAt: now.importedAt,
+  });
+  return state
+    ? { status: "updated", version: state.version, items: state.items }
+    : { status: "upToDate", version: now.version };
 }
 
 /** Whether there is room for the import (true when the browser does not say). */
@@ -474,11 +699,11 @@ export async function syncCatalog(
     const manifest = await fetchCatalogManifest(deps);
     await db.meta.put({ key: CATALOG_META.checkedAt, value: deps.now() });
 
-    if (
-      live &&
-      live.version === manifest.version &&
-      live.schema === manifest.schema
-    ) {
+    const kind =
+      live && fallsShort(live, manifest)
+        ? "full"
+        : catalogUpdateKind(live, manifest);
+    if (live && kind === "none") {
       if (pending) await clearStaging(db);
       deps.report({ status: "ready", target: null });
       return { status: "upToDate", version: live.version };
@@ -497,6 +722,15 @@ export async function syncCatalog(
       deps.report({ status: "paused" });
       return { status: "paused" };
     }
+    if (live && kind === "delta") {
+      deps.report({
+        status: "downloading",
+        chunksDone: 0,
+        bytesDone: 0,
+      });
+      const updated = await updateByDelta(deps, live, manifest);
+      if (updated) return updated;
+    }
     if (!(await hasRoom(env, Math.max(CATALOG_FREE_BYTES, bytesTotal * 12)))) {
       deps.report({ status: "noSpace" });
       return { status: "noSpace" };
@@ -504,48 +738,38 @@ export async function syncCatalog(
     // Ask the browser not to evict it under storage pressure (best effort).
     await env.persist?.().catch(() => false);
 
-    // Resume the same version; anything else staged is thrown away.
-    let staging: StagingState;
-    if (
-      pending &&
-      pending.version === manifest.version &&
-      pending.chunks === manifest.chunks.length
-    )
-      staging = pending;
-    else {
-      if (pending) await clearStaging(db);
-      staging = {
-        version: manifest.version,
-        schema: manifest.schema,
-        chunks: manifest.chunks.length,
-        lastChunk: -1,
-        bytes: 0,
-      };
-      await db.meta.put({ key: CATALOG_META.staging, value: staging });
+    const ready = (state: CatalogState) =>
+      deps.report({
+        status: "ready",
+        version: state.version,
+        target: null,
+        items: state.items,
+        importedAt: state.importedAt,
+      });
+    const before = await readCatalogState(db);
+    for (let start = 0; start < MAX_STARTS; start++) {
+      const state = await downloadSnapshot(deps, manifest);
+      if (state) {
+        ready(state);
+        return {
+          status: "updated",
+          version: state.version,
+          items: state.items,
+        };
+      }
+      // Another tab threw the staging away: because it has updated the catalog itself, or else to
+      // start over, and so does this one.
+      const now = await readCatalogState(db);
+      if (
+        now &&
+        (now.version !== before?.version ||
+          now.importedAt !== before.importedAt)
+      ) {
+        ready(now);
+        return { status: "upToDate", version: now.version };
+      }
     }
-
-    deps.report({
-      status: "downloading",
-      chunksDone: staging.lastChunk + 1,
-      bytesDone: staging.bytes,
-    });
-    for (let n = staging.lastChunk + 1; n < manifest.chunks.length; n++) {
-      await deps.idle();
-      staging = await stageChunk(deps, manifest, staging, n);
-      deps.report({ chunksDone: n + 1, bytesDone: staging.bytes });
-    }
-
-    deps.report({ status: "swapping" });
-    await deps.idle();
-    const state = await swapIn(deps, manifest, staging);
-    deps.report({
-      status: "ready",
-      version: state.version,
-      target: null,
-      items: state.items,
-      importedAt: state.importedAt,
-    });
-    return { status: "updated", version: state.version, items: state.items };
+    throw new CatalogSyncError("BUSY");
   } catch (error) {
     const code =
       error instanceof CatalogSyncError
@@ -561,6 +785,35 @@ export async function syncCatalog(
 // ---------------------------------------------------------------------------------------------
 // One run at a time, and when to run
 
+const LOCK_NAME = "hishab-catalog-sync";
+/** A tab waits this long for another's run (it may be frozen in the background), then goes on. */
+const LOCK_WAIT_MS = 2 * 60_000;
+
+/**
+ * One tab at a time, where the browser can say so: the second then finds the catalog up to date
+ * instead of downloading it too. Without it, or when the wait was too long, the run goes ahead: the
+ * checks in its transactions keep the catalog right all the same.
+ */
+export async function oneTabAtATime<T>(run: () => Promise<T>): Promise<T> {
+  const locks = (globalThis as { navigator?: Navigator }).navigator?.locks;
+  if (!locks) return run();
+  let result: Promise<T> | undefined;
+  const waited = new AbortController();
+  const timer = setTimeout(() => waited.abort(), LOCK_WAIT_MS);
+  try {
+    await locks.request(LOCK_NAME, { signal: waited.signal }, async () => {
+      clearTimeout(timer);
+      result = run();
+      await result;
+    });
+  } catch {
+    // The wait was too long, or locks are not allowed here; a failure of the run is its own result.
+  } finally {
+    clearTimeout(timer);
+  }
+  return result ?? run();
+}
+
 let running: Promise<CatalogSyncResult> | null = null;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let retries = 0;
@@ -572,7 +825,7 @@ export function startCatalogSync(
   deps: Partial<CatalogSyncDeps> = {},
 ): Promise<CatalogSyncResult> {
   if (running) return running;
-  running = syncCatalog(options, deps).finally(() => {
+  running = oneTabAtATime(() => syncCatalog(options, deps)).finally(() => {
     running = null;
   });
   void running.then((result) => {

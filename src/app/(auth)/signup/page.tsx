@@ -7,8 +7,9 @@ import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { useForm } from "react-hook-form";
-import type { z } from "zod";
+import type * as z from "zod";
 import { authClient } from "@/auth/client";
+import { BusinessTypeCards } from "@/components/auth/business-type-cards";
 import { MessengerIcon } from "@/components/shared/developer-links";
 import { ValidationError } from "@/components/shared/field-text";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
@@ -20,8 +21,10 @@ import {
   FieldLabel,
 } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
+import { businessTypeForHost } from "@/config/brand";
 import { DEVELOPER } from "@/config/developer";
 import { SIGNUP_OPEN } from "@/config/signup";
+import type { BusinessType } from "@/lib/business-type";
 import { ownerSignupSchema } from "@/schemas/auth";
 import { useActiveUser } from "@/stores/active-user";
 
@@ -29,6 +32,10 @@ export default function SignupPage() {
   const t = useTranslations("auth");
   const td = useTranslations("developer");
   const router = useRouter();
+  // This page renders on the device only, so its address is known: it suggests the kind of shop.
+  const [businessType, setBusinessType] = useState<BusinessType>(() =>
+    businessTypeForHost(globalThis.location?.hostname),
+  );
   const [closedOpen, setClosedOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const {
@@ -62,7 +69,7 @@ export default function SignupPage() {
       response = await fetch("/api/stores", {
         method: "POST",
         headers: { "content-type": "application/json" },
-        body: JSON.stringify(values),
+        body: JSON.stringify({ ...values, businessType }),
       });
     } catch {
       setFormError(t("needInternetToSignIn"));
@@ -152,6 +159,8 @@ export default function SignupPage() {
 
       <form onSubmit={onSubmit} noValidate>
         <FieldGroup>
+          <BusinessTypeCards value={businessType} onChange={setBusinessType} />
+
           <Field data-invalid={!!errors.storeName}>
             <FieldLabel htmlFor="storeName">{t("storeName")}</FieldLabel>
             <Input

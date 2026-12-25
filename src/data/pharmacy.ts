@@ -3,8 +3,10 @@
 import { useQuery } from "@tanstack/react-query";
 import { useLiveQuery } from "dexie-react-hooks";
 import { getLocalDb, type StoreDB } from "@/db/local/db";
+import type { Product } from "@/db/local/types";
+import { DataError } from "./errors";
 import { useDataModeStore } from "./mode-store";
-import { fetchPage } from "./online";
+import { fetchPage, fetchRecord } from "./online";
 import { parseListParams } from "./spec";
 
 /**
@@ -85,4 +87,66 @@ export function useShopCatalogIds(): ReadonlySet<string> | undefined {
     staleTime: 60_000,
   });
   return mode === "online" ? online.data : local;
+}
+
+/** A product that can be sold: not deleted, hidden or replaced by another. */
+const sellable = (p: Product | null | undefined): p is Product =>
+  !!p && !p.deletedAt && p.isActive !== false && !p.replacedBy;
+
+/** The shop's products of these catalog medicines, in the order of `ids` (offline mode). */
+export async function localProductsOfCatalog(
+  ids: readonly string[],
+  db: StoreDB = getLocalDb(),
+): Promise<Product[]> {
+  if (ids.length === 0) return [];
+  const records = (
+    await db.pharmacyProducts
+      .where("catalogId")
+      .anyOf([...ids])
+      .toArray()
+  )
+    .filter((r) => !r.deletedAt)
+    .sort(
+      (a, b) =>
+        ids.indexOf(a.catalogId as string) - ids.indexOf(b.catalogId as string),
+    );
+  return (await db.products.bulkGet(records.map((r) => r.productId))).filter(
+    sellable,
+  );
+}
+
+/** The same from the server (online mode). For a few ids: it asks for each. */
+export async function onlineProductsOfCatalog(
+  ids: readonly string[],
+  signal?: AbortSignal,
+): Promise<Product[]> {
+  const found = await Promise.all(
+    ids.map(async (catalogId) => {
+      const { items } = await fetchPage(
+        "pharmacyProducts",
+        parseListParams("pharmacyProducts", { catalogId }),
+        null,
+        PAGE,
+        signal,
+      );
+      return Promise.all(
+        items
+          .filter((r) => !r.deletedAt)
+          .map((r) =>
+            fetchRecord("products", String(r.productId), signal).catch(
+              (error: unknown) => {
+                // Its product is gone: not one to suggest.
+                if (error instanceof DataError && error.status === 404)
+                  return null;
+                throw error;
+              },
+            ),
+          ),
+      );
+    }),
+  );
+  return found
+    .flat()
+    .map((r) => r?.record as unknown as Product | null | undefined)
+    .filter(sellable);
 }

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { isBuiltinMethod, isFixedMethod } from "@/lib/payment-methods";
 
 /** The code of a payment method: a built-in one ("cash") or one the shop added ("m_<id>"). */

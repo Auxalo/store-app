@@ -23,6 +23,7 @@ import { useProfile } from "@/auth/use-auth";
 import { PartyPicker } from "@/components/parties/party-picker";
 import { MoneyField } from "@/components/pos/money-field";
 import { BackLink } from "@/components/shared/back-link";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { QtyField } from "@/components/shared/qty-field";
 import { useRefusalText } from "@/components/shared/refusal-text";
 import {
@@ -70,7 +71,11 @@ import { QuickProductDialog } from "./quick-product-dialog";
 // A pharmacy's purchase grid (batches, expiry, MRP) and opening stock: never loaded for a grocery shop.
 const PurchaseGrid = dynamic(
   () =>
-    import("@/features/pharmacy/ui/purchase-grid").then((m) => m.PurchaseGrid),
+    lazyPart(
+      import("@/features/pharmacy/ui/purchase-grid").then(
+        (m) => m.PurchaseGrid,
+      ),
+    ),
   { ssr: false },
 );
 

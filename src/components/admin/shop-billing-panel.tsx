@@ -64,16 +64,20 @@ export function ShopBillingPanel({
       }
     });
   }, []);
-  useEffect(() => {
-    setPlanId(billing.planId ?? "");
-    setUntil(dayKey(billing.paidUntil));
-    setGrace(billing.graceDays === null ? "" : String(billing.graceDays));
-    setPrice(
-      billing.customPrice && billing.price !== null
-        ? String(billing.price / 100)
-        : "",
-    );
-  }, [billing]);
+  // Each field follows its own saved value only: the shop is read again after every save, and that
+  // must not put the old value back over something typed in another field meanwhile.
+  const savedPlan = billing.planId ?? "";
+  const savedUntil = dayKey(billing.paidUntil);
+  const savedGrace =
+    billing.graceDays === null ? "" : String(billing.graceDays);
+  const savedPrice =
+    billing.customPrice && billing.price !== null
+      ? String(billing.price / 100)
+      : "";
+  useEffect(() => setPlanId(savedPlan), [savedPlan]);
+  useEffect(() => setUntil(savedUntil), [savedUntil]);
+  useEffect(() => setGrace(savedGrace), [savedGrace]);
+  useEffect(() => setPrice(savedPrice), [savedPrice]);
 
   async function call(
     path: string,

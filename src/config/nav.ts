@@ -8,6 +8,7 @@ import {
   ClipboardPen,
   CreditCard,
   LayoutDashboard,
+  ListChecks,
   ListOrdered,
   type LucideIcon,
   Package,
@@ -36,6 +37,7 @@ export type NavKey =
   | "categories"
   | "inventory"
   | "expiry"
+  | "catalogReview"
   | "sales"
   | "purchases"
   | "orders"
@@ -118,6 +120,14 @@ export const navItems: readonly NavItem[] = [
     key: "expiry",
     href: "/pharmacy/expiry",
     icon: CalendarClock,
+    group: "catalog",
+    phase: 10,
+    only: "pharmacy",
+  },
+  {
+    key: "catalogReview",
+    href: "/pharmacy/review",
+    icon: ListChecks,
     group: "catalog",
     phase: 10,
     only: "pharmacy",
@@ -257,6 +267,7 @@ const NAV_PERMISSION: Partial<Record<NavKey, Permission>> = {
   dashboard: "dashboard.view",
   categories: "product.edit",
   expiry: "stock.adjust",
+  catalogReview: "product.edit",
   purchases: "purchase.manage",
   // Today's order is a buyer's screen. The short list itself is open to cashiers (they add from the
   // counter, and the page lets them in), but kept out of their menu like the rest of purchasing.

@@ -1,6 +1,6 @@
 import "server-only";
 import { type Db, ObjectId } from "mongodb";
-import type { z } from "zod";
+import type * as z from "zod";
 import { getAuth } from "@/auth/server";
 import type { createStaffSchema, updateStaffSchema } from "@/schemas/staff";
 import { clearStoreCaches } from "./cache";

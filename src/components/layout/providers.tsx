@@ -7,6 +7,7 @@ import { useIsClient } from "usehooks-ts";
 import { Toaster } from "@/components/ui/sonner";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { I18nProvider } from "@/i18n/provider";
+import { BrandDocument } from "./brand-document";
 import { ConnectivityWatcher } from "./connectivity-watcher";
 import { ErrorReporter } from "./error-reporter";
 import { PrinterLinkSetup } from "./printer-link-setup";
@@ -37,6 +38,7 @@ export function Providers({ children }: { children: ReactNode }) {
         {isClient ? (
           <I18nProvider>
             <TooltipProvider>
+              <BrandDocument />
               <ConnectivityWatcher />
               <ErrorReporter />
               <SwUpdateNotifier />

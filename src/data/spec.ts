@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { BATCH_STATUSES } from "@/lib/batches";
 import { isSettlementDoc } from "@/lib/company-returns";
 import { DEFAULT_TIME_ZONE } from "@/lib/constants";

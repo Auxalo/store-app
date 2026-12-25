@@ -1,4 +1,4 @@
-import { type ZodType, z } from "zod";
+import * as z from "zod";
 import {
   BUSINESS_TYPE_SETTING_KEY,
   BUSINESS_TYPES,
@@ -73,7 +73,7 @@ export const pharmacyPolicySchema = z.object({
  * part of the command's own schema), so a broken value never reaches a shop. Any other key takes any
  * JSON value, as before.
  */
-export const SETTING_SCHEMAS: Record<string, ZodType> = {
+export const SETTING_SCHEMAS: Record<string, z.ZodType> = {
   [BUSINESS_TYPE_SETTING_KEY]: z.enum(BUSINESS_TYPES),
   [CASH_ROUNDING_SETTING_KEY]: z.object({
     mode: z.enum(CASH_ROUNDING_MODES),

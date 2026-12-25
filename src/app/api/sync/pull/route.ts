@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
+import * as z from "zod";
 import { getSyncDeps } from "@/server/deps";
 import { requireDevice } from "@/server/device-request";
 import { errorResponse, HttpError } from "@/server/http";

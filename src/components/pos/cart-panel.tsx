@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 import { useEffect, useRef } from "react";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -40,17 +41,28 @@ import {
   lineStockQty,
   useCart,
 } from "@/stores/cart";
-import { LineBatchInfo } from "./batch-ui";
 import { CustomerPicker } from "./customer-picker";
 import { MoneyField } from "./money-field";
 import { QtyInput } from "./qty-input";
 import type { useCompleteSale } from "./use-complete-sale";
 
+// Which batch a line comes from: only for a product that keeps batches.
+const LineBatchInfo = dynamic(
+  () =>
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/batch-ui").then(
+        (m) => m.LineBatchInfo,
+      ),
+    ),
+  { ssr: false },
+);
 // What the medicine catalog says about a line (banned, recalled, suspended): a pharmacy only.
 const LineCatalogRule = dynamic(
   () =>
-    import("@/features/pharmacy/ui/line-catalog-rule").then(
-      (m) => m.LineCatalogRule,
+    lazyPart(
+      import("@/features/pharmacy/ui/line-catalog-rule").then(
+        (m) => m.LineCatalogRule,
+      ),
     ),
   { ssr: false },
 );
@@ -58,38 +70,48 @@ const LineCatalogRule = dynamic(
 // course, selling at a loss, alternatives) and the bill's "% ছাড়" button.
 const CartRxField = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
-      (m) => m.CartRxField,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
+        (m) => m.CartRxField,
+      ),
     ),
   { ssr: false },
 );
 const LineExtras = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
-      (m) => m.LineExtras,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
+        (m) => m.LineExtras,
+      ),
     ),
   { ssr: false },
 );
 const BillPercentButton = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
-      (m) => m.BillPercentButton,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/cart-pharmacy").then(
+        (m) => m.BillPercentButton,
+      ),
     ),
   { ssr: false },
 );
 // Goods coming back in exchange for the cart (a pharmacy).
 const ExchangeStrip = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/exchange-strip").then(
-      (m) => m.ExchangeStrip,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/exchange-strip").then(
+        (m) => m.ExchangeStrip,
+      ),
     ),
   { ssr: false },
 );
 // How much of the customer's store credit is an advance left on the short list (a pharmacy).
 const ShortListAdvanceNote = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/short-list-counter").then(
-      (m) => m.ShortListAdvanceNote,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/short-list-counter").then(
+        (m) => m.ShortListAdvanceNote,
+      ),
     ),
   { ssr: false },
 );

@@ -7,13 +7,14 @@ import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { Controller, useForm } from "react-hook-form";
 import { toast } from "sonner";
-import { z } from "zod";
+import * as z from "zod";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
 import { peekSku } from "@/commands/local/sku";
 import { UnitDialog } from "@/components/customize/unit-dialog";
 import { BackLink } from "@/components/shared/back-link";
 import { ValidationError } from "@/components/shared/field-text";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { useRefusalText } from "@/components/shared/refusal-text";
 import { Button } from "@/components/ui/button";
 import {
@@ -70,15 +71,19 @@ import { usePreferences } from "@/stores/preferences";
 // chain, rack). Loaded only on a pharmacy: a grocery form never downloads them.
 const CatalogFirst = dynamic(
   () =>
-    import("@/features/pharmacy/ui/medicine-form-fields").then(
-      (m) => m.CatalogFirst,
+    lazyPart(
+      import("@/features/pharmacy/ui/medicine-form-fields").then(
+        (m) => m.CatalogFirst,
+      ),
     ),
   { ssr: false },
 );
 const MedicineFormFields = dynamic(
   () =>
-    import("@/features/pharmacy/ui/medicine-form-fields").then(
-      (m) => m.MedicineFormFields,
+    lazyPart(
+      import("@/features/pharmacy/ui/medicine-form-fields").then(
+        (m) => m.MedicineFormFields,
+      ),
     ),
   { ssr: false },
 );

@@ -23,15 +23,13 @@ import {
   purchaseReturnSettleVoid,
 } from "./company-returns";
 import { drawerSet } from "./drawer";
-import {
-  keepMedicineBatches,
-  medicineCreate,
-  medicineQuickAdd,
-  medicineUpdate,
-  productRebase,
-} from "./medicine";
 import { paymentMethodSave } from "./payment-methods";
-import { addProduct, applyProductChanges } from "./products";
+import type { PharmacyCommand } from "./pharmacy-commands";
+import {
+  addProduct,
+  applyProductChanges,
+  keepMedicineBatches,
+} from "./products";
 import {
   expenseCreate,
   expenseVoid,
@@ -54,8 +52,6 @@ import {
   saleCreate,
   saleVoid,
 } from "./sales";
-import { shortListAdd, shortListClose, shortListUpdate } from "./short-list";
-import { stockCount } from "./stock-count";
 import { unitSave } from "./units";
 
 export interface LocalContext {
@@ -78,14 +74,17 @@ export interface LocalContext {
  * Applies a command's effect to the device database and returns the payload to queue.
  * Runs inside the same transaction as the queue write, so both happen or neither does.
  */
-type LocalHandler<T extends CommandType> = (
+export type LocalHandler<T extends CommandType> = (
   db: StoreDB,
   ctx: LocalContext,
   input: CommandInput<T>,
   now: string,
 ) => Promise<CommandPayload<T>>;
 
-export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
+/** Every command a grocery may run too. The pharmacy's own are in ./pharmacy-commands. */
+export const localCommands: {
+  [T in Exclude<CommandType, PharmacyCommand>]: LocalHandler<T>;
+} = {
   "category.create": async (db, ctx, input, now) => {
     if (await db.categories.get(input.id))
       throw new AlreadyExistsError("category");
@@ -168,17 +167,8 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     return { ...input, baseVersion: doc.version };
   },
 
-  "medicine.create": (db, ctx, input, now) =>
-    medicineCreate(db, ctx, input, now),
-  "medicine.update": (db, ctx, input, now) =>
-    medicineUpdate(db, ctx, input, now),
-  "medicine.quickAdd": (db, ctx, input, now) =>
-    medicineQuickAdd(db, ctx, input, now),
-  "product.rebase": (db, ctx, input, now) => productRebase(db, ctx, input, now),
-
   "stock.adjust": (db, ctx, input, now) => stockAdjust(db, ctx, input, now),
   "stock.opening": (db, ctx, input, now) => stockOpening(db, ctx, input, now),
-  "stock.count": (db, ctx, input, now) => stockCount(db, ctx, input, now),
   "batch.update": (db, ctx, input, now) => batchUpdate(db, ctx, input, now),
   "batch.transfer": (db, ctx, input, now) => batchTransfer(db, ctx, input, now),
   "batch.merge": (db, ctx, input, now) => batchMerge(db, ctx, input, now),
@@ -217,12 +207,6 @@ export const localCommands: { [T in CommandType]: LocalHandler<T> } = {
     purchaseReturnSettleVoid(db, ctx, input, now),
   "return.void": (db, ctx, input, now) => returnVoid(db, ctx, input, now),
   "purchase.void": (db, ctx, input, now) => purchaseVoid(db, ctx, input, now),
-
-  "shortList.add": (db, ctx, input, now) => shortListAdd(db, ctx, input, now),
-  "shortList.update": (db, ctx, input, now) =>
-    shortListUpdate(db, ctx, input, now),
-  "shortList.close": (db, ctx, input, now) =>
-    shortListClose(db, ctx, input, now),
 
   "unit.save": (db, ctx, input, now) => unitSave(db, ctx, input, now),
   "paymentMethod.save": (db, ctx, input, now) =>

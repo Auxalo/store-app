@@ -44,6 +44,8 @@ export interface LabelInput {
   barcode: string;
   /** Shown only when given (already formatted, e.g. "৳৯০"). */
   price?: string;
+  /** One small line under everything (a pharmacy's MRP and nearest expiry); only when given. */
+  detail?: string;
   /** The shop's name, on one small line at the top; only when given. */
   shop?: string;
 }
@@ -155,6 +157,9 @@ export function layoutLabel(
   const nameLine = Math.round(nameSize * 1.15);
   const textW = width - 2 * EDGE;
 
+  const detailSize = shopSize;
+  const detail = input.detail?.trim() ?? "";
+
   const withPrice = Boolean(input.price);
   const shop = input.shop?.trim()
     ? fitName(input.shop.trim(), textW, 1, (t) =>
@@ -166,6 +171,7 @@ export function layoutLabel(
     (shop ? shopLine : 0) +
     codeSize +
     (withPrice ? priceSize + 2 : 0) +
+    (detail ? detailSize + 2 : 0) +
     EDGE;
   // Two lines of name if the name needs them and the bars still have room, else one. The bars get
   // all the height the name does not use.
@@ -227,7 +233,7 @@ export function layoutLabel(
     bold: false,
   });
   y += codeSize;
-  if (withPrice && input.price)
+  if (withPrice && input.price) {
     ops.push({
       kind: "text",
       text: input.price,
@@ -236,5 +242,20 @@ export function layoutLabel(
       size: priceSize,
       bold: true,
     });
+    y += priceSize + 2;
+  }
+  if (detail) {
+    // Shrunk to fit, then cut: the MRP comes first, so it is the last thing lost.
+    let size = detailSize;
+    while (size > 12 && measure(detail, false, size) > textW) size -= 1;
+    ops.push({
+      kind: "text",
+      text: fitName(detail, textW, 1, (t) => measure(t, false, size))[0],
+      x: width / 2,
+      y: y + 2,
+      size,
+      bold: false,
+    });
+  }
   return { ok: true, width, height, ops, barcode, module };
 }

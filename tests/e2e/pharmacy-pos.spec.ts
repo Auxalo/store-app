@@ -24,7 +24,10 @@ async function becomePharmacy(page: Page) {
   const choice = page.getByTestId("business-type-pharmacy");
   await expect(choice).toBeEnabled();
   await choice.click();
-  await expect(choice).toHaveAttribute("aria-pressed", "true");
+  // (First the device saves the pharmacy screens.)
+  await expect(choice).toHaveAttribute("aria-pressed", "true", {
+    timeout: 60_000,
+  });
   await expect(page.getByTestId("pharmacy-policy")).toBeVisible();
 }
 

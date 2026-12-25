@@ -1,6 +1,7 @@
 import "server-only";
 import { getAuth } from "@/auth/server";
 import type { BillingMode } from "@/billing/state";
+import { appUrlFor } from "@/config/brand";
 import { getDb } from "@/db/server/mongo";
 import {
   BUSINESS_TYPE_SETTING_KEY,
@@ -41,8 +42,8 @@ export interface BillingStart {
 /**
  * Creates a store and its owner. Used by public signup, the operator panel and `pnpm shop:create`;
  * staff accounts reuse `createStoreUser`. Rolls the store back if the user cannot be created.
- * `businessType` (the operator panel and `--type pharmacy`) makes it a pharmacy from the start;
- * public signup always makes a retail shop (the owner can switch in Customize).
+ * `businessType` (chosen at signup, in the operator panel, or `--type pharmacy`) makes it a pharmacy
+ * from the start; without it the shop is a retail one (the owner can switch in Customize).
  */
 export async function createStoreWithOwner(
   input: OwnerSignupInput & { businessType?: BusinessType },
@@ -99,14 +100,15 @@ export async function createStoreWithOwner(
       role: "owner",
       email: input.email,
     });
-    // A welcome mail with the username (never the password), best effort.
+    // A welcome mail with the username (never the password), best effort. A pharmacy's link opens
+    // the pharmacy address, when there is one.
     if (input.email) {
-      const base = serverEnv().BETTER_AUTH_URL ?? "";
+      const base = appUrlFor(input.businessType, serverEnv());
       const mail = welcomeMail(
         input.ownerName,
         input.storeName,
         username,
-        base ? `${base.replace(/\/$/, "")}/login` : "",
+        base ? `${base}/login` : "",
       );
       await sendMail({ to: input.email, ...mail });
     }

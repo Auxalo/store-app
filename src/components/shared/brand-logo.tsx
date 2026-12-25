@@ -1,7 +1,10 @@
+"use client";
+
 import Image from "next/image";
+import { useBrand } from "@/hooks/use-brand";
 import { cn } from "@/lib/utils";
 
-/** The app's logo (public/logo.png): the shop front mark, with the outside of the shape transparent. */
+/** The app's logo (the brand's of this address, public/logo.png): the shop front mark, with the outside of the shape transparent. */
 export function BrandLogo({
   className,
   size = 32,
@@ -9,9 +12,10 @@ export function BrandLogo({
   className?: string;
   size?: number;
 }) {
+  const { logo } = useBrand();
   return (
     <Image
-      src="/logo.png"
+      src={logo}
       alt=""
       width={size}
       height={size}

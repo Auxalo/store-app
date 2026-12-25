@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import type { BillingStamp } from "@/billing/state";
 import type { SyncCollection } from "@/commands/definitions";
 import { idSchema, isoDateSchema } from "./common";

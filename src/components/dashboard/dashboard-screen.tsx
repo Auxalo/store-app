@@ -18,6 +18,7 @@ import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
 import { BarChart } from "@/components/reports/bar-chart";
 import { KpiCard } from "@/components/reports/kpi-card";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -42,8 +43,10 @@ import { StoreWorth } from "./store-worth";
 // A pharmacy's expiry and stock cards: never loaded for a grocery shop.
 const PharmacyDashboardCards = dynamic(
   () =>
-    import("@/features/pharmacy/ui/dashboard-cards").then(
-      (m) => m.PharmacyDashboardCards,
+    lazyPart(
+      import("@/features/pharmacy/ui/dashboard-cards").then(
+        (m) => m.PharmacyDashboardCards,
+      ),
     ),
   { ssr: false },
 );

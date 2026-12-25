@@ -1,8 +1,17 @@
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
+import {
+  type CatalogChangeList,
+  catalogChangeList,
+  planCatalogDelta,
+} from "@/lib/catalog-delta";
 import { catalogTokens } from "@/lib/catalog-tokens";
 import { MED_FORMS } from "@/lib/med-forms";
-import { type CatalogManifest, catalogChunkPath } from "@/schemas/catalog";
+import {
+  type CatalogDelta,
+  type CatalogManifest,
+  catalogChunkPath,
+} from "@/schemas/catalog";
 
 /**
  * TEST DATA ONLY: a hand-written handful of well-known Bangladeshi medicines (no prices) and, for
@@ -195,6 +204,8 @@ export function syntheticItems(n: number): Row[] {
 export interface Snapshot {
   manifest: CatalogManifest;
   files: Map<string, Uint8Array>;
+  /** The NDJSON lines it was made from (what the build compares two versions by). */
+  lines: string[];
 }
 
 /** A snapshot as the server serves it: chunks of gzipped NDJSON and their sha256. */
@@ -220,13 +231,47 @@ export function buildSnapshot(
       bytes: bytes.length,
     });
   }
-  return { manifest: { version, schema: 1, chunks }, files };
+  return {
+    manifest: { version, schema: 1, chunks },
+    files,
+    lines: rows.map((row) => JSON.stringify(row)),
+  };
 }
 
-/** A fetch that serves a snapshot (and counts what was asked). */
+/** The change lists the build stores between these versions (oldest first). */
+export function changeLists(snapshots: Snapshot[]): CatalogChangeList[] {
+  return snapshots.slice(1).map((after, i) => {
+    const before = snapshots[i];
+    return catalogChangeList({
+      version: after.manifest.version,
+      schema: after.manifest.schema,
+      previous: before.manifest,
+      before: before.lines,
+      after: after.lines,
+    });
+  });
+}
+
+/** What the server answers a device on version `since`, when these versions were published. */
+export const deltaBetween =
+  (snapshots: Snapshot[]) =>
+  (since: number): CatalogDelta =>
+    planCatalogDelta({
+      since,
+      live: (snapshots.at(-1) as Snapshot).manifest,
+      lists: changeLists(snapshots),
+    });
+
+/**
+ * A fetch that serves a snapshot (and counts what was asked). `delta`: what the delta endpoint
+ * answers (a Response as it is); without it there is no such endpoint, as on an older server.
+ */
 export function serve(
   snapshot: () => Snapshot,
-  options: { failAt?: Set<string> } = {},
+  options: {
+    failAt?: Set<string>;
+    delta?: (since: number) => unknown;
+  } = {},
 ) {
   const asked: string[] = [];
   const fetchImpl = (async (input: RequestInfo | URL) => {
@@ -238,6 +283,13 @@ export function serve(
       return new Response(JSON.stringify(snap.manifest), {
         headers: { "content-type": "application/json" },
       });
+    const since = /^\/api\/catalog\/delta\?since=(\d+)$/.exec(url)?.[1];
+    if (since && options.delta) {
+      const answer = options.delta(Number(since));
+      return answer instanceof Response
+        ? answer
+        : new Response(JSON.stringify(answer));
+    }
     const file = snap.files.get(url);
     if (!file) return new Response("not found", { status: 404 });
     return new Response(file as BodyInit, {

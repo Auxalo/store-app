@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 
 /** Entity ids are client-generated uuid v7 strings (also the Mongo _id). */
 export const idSchema = z.string().min(1).max(64);

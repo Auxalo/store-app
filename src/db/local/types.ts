@@ -169,6 +169,11 @@ export interface PharmacyProduct extends SyncedBase {
   courseQty?: number;
   /** Quick-added by a cashier: a manager should check it. */
   review?: boolean;
+  /**
+   * A custom medicine (no `catalogId`) someone checked: it leaves the "not in catalog" review list
+   * (src/lib/catalog-review.ts). Means nothing once the product is linked.
+   */
+  customOk?: boolean;
   /** Added by `medicine.quickAdd` (kept after the review; counts toward the daily limit). */
   quickAdd?: boolean;
   /** Which fields the shop changed from the catalog's ("generic", "strength", "rxClass", ...). */

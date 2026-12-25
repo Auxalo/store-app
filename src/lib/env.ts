@@ -1,5 +1,5 @@
 import "server-only";
-import { z } from "zod";
+import * as z from "zod";
 
 const schema = z.object({
   MONGODB_URI: z.string().min(1, "MONGODB_URI is required"),
@@ -8,6 +8,9 @@ const schema = z.object({
     .string()
     .min(32, "BETTER_AUTH_SECRET must be at least 32 characters"),
   BETTER_AUTH_URL: z.url().optional(),
+  // The pharmacy app's own address, for links in a pharmacy's mails (src/config/brand.ts appUrlFor;
+  // blank or missing: BETTER_AUTH_URL).
+  PHARMACY_APP_URL: z.union([z.literal(""), z.url()]).optional(),
   // Email (all optional: without them "forgot password" says to contact the developer).
   // MAIL_TRANSPORT=outbox keeps mails in the database instead of sending them (tests, local tries).
   SMTP_HOST: z.string().optional(),

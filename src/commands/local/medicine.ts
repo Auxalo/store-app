@@ -145,23 +145,6 @@ async function addPharmacy(
 }
 
 /**
- * A medicine keeps its batches: product.update never turns trackBatch off for a product that has a
- * pharmacy record (its banned / recall rules and register snapshot go by it). The change is dropped,
- * the rest of the edit applies, as on the server (src/server/commands/medicines.ts).
- */
-export async function keepMedicineBatches<C extends { trackBatch?: unknown }>(
-  db: StoreDB,
-  productId: string,
-  changes: C,
-): Promise<C> {
-  if (changes.trackBatch !== false) return changes;
-  const ph = await db.pharmacyProducts.get(pharmacyProductId(productId));
-  if (!ph || ph.deletedAt) return changes;
-  const { trackBatch: _dropped, ...rest } = changes;
-  return rest as C;
-}
-
-/**
  * Stock on the shelf when a medicine is added: one opening batch (its id checked against its batch
  * no. and expiry, as on the server) and the movement `${productId}:m0`, at the cost given or the
  * product's purchase price.

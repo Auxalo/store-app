@@ -21,6 +21,7 @@ import {
   useSidebar,
 } from "@/components/ui/sidebar";
 import { navGroups, navItemsFor } from "@/config/nav";
+import { useBrandName } from "@/hooks/use-brand";
 import { useBusinessType } from "@/hooks/use-business-type";
 import { useShopName } from "@/hooks/use-shop-name";
 import { AppSidebarFooter } from "./app-sidebar-footer";
@@ -32,6 +33,7 @@ export function AppSidebar() {
   const profile = useProfile();
   const businessType = useBusinessType();
   const shopName = useShopName();
+  const appName = useBrandName();
   const { setOpenMobile, isMobile } = useSidebar();
   // Billing shows only for a shop that has it; while locked, every other entry leads to it.
   const billingMode = useBillingStore((s) => s.stamp?.mode ?? "off");
@@ -42,19 +44,15 @@ export function AppSidebar() {
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
-            <SidebarMenuButton
-              size="lg"
-              asChild
-              tooltip={shopName ?? t("app.name")}
-            >
+            <SidebarMenuButton size="lg" asChild tooltip={shopName ?? appName}>
               <Link href="/dashboard" onClick={() => setOpenMobile(false)}>
                 <BrandLogo size={32} className="size-8" />
                 <div className="grid flex-1 text-left leading-tight">
                   <span className="truncate font-medium">
-                    {shopName ?? t("app.name")}
+                    {shopName ?? appName}
                   </span>
                   <span className="truncate text-xs text-muted-foreground">
-                    {t("app.name")}
+                    {appName}
                   </span>
                 </div>
               </Link>

@@ -37,6 +37,7 @@ export function LabelPreview({
   name,
   barcode,
   price,
+  detail,
   shop,
   size,
   className,
@@ -44,6 +45,8 @@ export function LabelPreview({
   name: string;
   barcode: string;
   price?: string;
+  /** The small line under the price (a pharmacy's MRP and nearest expiry). */
+  detail?: string;
   shop?: string;
   size: LabelSize;
   className?: string;
@@ -54,7 +57,7 @@ export function LabelPreview({
 
   useEffect(() => {
     let cancelled = false;
-    renderLabel({ name, barcode, price, shop }, size, FINE_SCALE)
+    renderLabel({ name, barcode, price, detail, shop }, size, FINE_SCALE)
       .then((r) => {
         if (cancelled) return;
         setShown(
@@ -69,7 +72,7 @@ export function LabelPreview({
     return () => {
       cancelled = true;
     };
-  }, [name, barcode, price, shop, size]);
+  }, [name, barcode, price, detail, shop, size]);
 
   return (
     <div

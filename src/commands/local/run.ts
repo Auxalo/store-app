@@ -68,6 +68,16 @@ export async function runCommands(
       throw new PermissionError(def.permission);
     return { type, def, input, operationId: newId() };
   });
+  // The handlers, those of the pharmacy's own commands loaded now: nothing may be waited for inside
+  // the transaction but the database itself.
+  const handlers = (
+    steps.every(({ type }) => type in localCommands)
+      ? localCommands
+      : {
+          ...localCommands,
+          ...(await import("./pharmacy-commands")).pharmacyCommands,
+        }
+  ) as Record<CommandType, unknown>;
   // The pharmacy commands' catalog facts, read before the transaction (the catalog is another
   // database). Nothing for a grocery command.
   const readCatalog = async () => {
@@ -82,7 +92,7 @@ export async function runCommands(
     catalog: LocalContext["catalog"],
   ) => {
     const { type, def, input, operationId } = step;
-    const handler = localCommands[type] as unknown as LocalHandler;
+    const handler = handlers[type] as LocalHandler;
     const context: LocalContext = catalog ? { ...ctx, catalog } : ctx;
     const payload = def.payload.parse(await handler(db, context, input, now));
     const op: OutboxOp = {

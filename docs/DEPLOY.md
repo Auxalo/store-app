@@ -18,6 +18,7 @@ A short runbook. The app is one Next.js project (pages plus `/api` routes) and o
 | `MONGODB_DB` | no | Database name (default `store_app`). |
 | `BETTER_AUTH_SECRET` | yes | 32+ random characters (`openssl rand -base64 32`). Changing it signs everyone out. |
 | `BETTER_AUTH_URL` | yes in production | The public origin, e.g. `https://app.example.com`. The server refuses to start answering without it (Vercel preview deployments may leave it out). Requests from the very address they are sent to are always accepted, so opening the app on another address (a preview or alias) still signs out correctly. |
+| `PHARMACY_APP_URL` | no | The pharmacy app's own address, e.g. `https://pharmacy.hishab.trade` (section 17). Links in a pharmacy's mails open it; without it they open `BETTER_AUTH_URL`. |
 | `SENTRY_DSN` | no | Turns on error reporting to Sentry (see section 15). Nothing is sent without it. |
 | `SKIP_RUNTIME_INDEXES` | no | Set to `1` after running `pnpm db:indexes` as part of a deploy: servers then skip the start-up index check (about 70 index commands, run once on every cold start otherwise). **Run `pnpm db:indexes` again after any release that adds an index, or the new index will not exist.** |
 | `RATE_LIMIT_READ_PER_MIN`, `RATE_LIMIT_WRITE_PER_MIN` | no | Per-device request limits (default 600 and 180). |
@@ -46,6 +47,7 @@ Never set `E2E_DISABLE_RATE_LIMIT` in production: it exists only for the automat
 
 - Deploying a new version is safe at any time. Open apps pick up the new version on their next launch and show an "update available" notice; nothing is lost because unsent work stays in the on-device queue.
 - Database changes: the server accepts operations from older app versions (each operation carries a schema version). If you ever need to break compatibility, raise the minimum supported version; older apps then show "please update" and keep their unsent work.
+- **After deploying the release with catalog deltas and tolerant search**, run `pnpm catalog:build` once ([CATALOG.md](CATALOG.md)): the misspelling search ("seklo" finds Seclo) works on what the build writes. That one update is a full download for each device; later ones are small.
 - On-device storage migrations run automatically when the new version opens (they are covered by tests).
 
 ## 6. Day-to-day checks
@@ -115,6 +117,8 @@ The long reports are worked out from every sale in the range, so they grow with 
 
 For now new shops cannot sign themselves up. The create-shop page is there, but pressing "Create shop" shows who to contact (the developer's name, website and WhatsApp, from `src/config/developer.ts`), and the server refuses `POST /api/stores` with 403 `SIGNUP_CLOSED`. To open it again, set `NEXT_PUBLIC_SIGNUP_ENABLED=1` **at build time** (pages are built ahead, so the page must be rebuilt) and redeploy. The test server and `pnpm db:seed` are not affected by the closed state (the tests build with it open; the seed does not use the endpoint).
 
+When sign-up is open, the form asks what kind of shop it is (a general store or a pharmacy). On the pharmacy address the pharmacy is preselected; a request that does not say gets the kind its address suggests.
+
 To create a shop yourself while sign-up is closed, run `pnpm shop:create` on a computer that has the project and the database settings in `.env.local`. It asks for the shop name, the owner's name, the username to sign in with and a password (typed without showing), shows which database it will write to, and asks you to type "yes". The owner then signs in with that username and password and is guided through first-time setup. A username that is already used is refused without leaving anything half-made.
 
 ## 14. Backup and restore of one shop
@@ -150,3 +154,31 @@ There is no payment gateway. A shop sends money with bKash or Nagad **Send Money
 - **The example plan prices** (৳500 / ৳2,700 / ৳5,000) are placeholders: set yours in *Settings* before turning billing on for anyone.
 - **Turning billing on for an existing shop**: its Billing tab -> *Paid* gives it the trial first; or set an end date.
 - Billing lives on the shop's own record, which only the operator changes (never in the shop's settings, which the shop can write). Restoring a shop from a backup keeps its current billing and pause.
+
+## 17. The pharmacy address
+
+The same deployment also answers on `pharmacy.hishab.trade` (any host whose first label is `pharmacy` works the same way). There it shows the pharmacy name and colour, installs as "Trade Hishab Pharmacy" and preselects the pharmacy at sign-up. **What a shop can do never depends on the address, only on the shop's own type**: a pharmacy works on the main address, and a grocery on the pharmacy one.
+
+To set it up:
+
+1. Add the domain to the same project on the host, with its DNS record.
+2. Set `PHARMACY_APP_URL=https://pharmacy.hishab.trade` and redeploy. Leave `BETTER_AUTH_URL` as it is.
+3. Open `https://pharmacy.hishab.trade/manifest.webmanifest`: the name must be "Trade Hishab Pharmacy". On the main address it must still be "Trade Hishab".
+
+The sign-in server always accepts `https://pharmacy.hishab.trade` and the address in `PHARMACY_APP_URL`. If the pharmacy lives somewhere else, set the variable.
+
+**The two addresses are two separate apps to a browser.** Each has its own sign-in, on-device database, service worker and unsent queue. Someone who uses both on one phone signs in twice and uses **two of the shop's device places**. So choose one address per shop. Before moving a device to the other address, let it send everything (Sync status shows nothing waiting), sign in on the new address, then cut the old one off in Settings → Devices.
+
+### What a device saves for offline use
+
+Every device saves the app itself. The screens only a pharmacy uses are left out, and a pharmacy's device saves them as well, after sign-in, when the shop becomes a pharmacy, and when an app update arrives (a cache named `pharmacy-<build>`). The build works out which files those are and prints it:
+
+```
+Precache split: 109 files for every shop, 50 for pharmacies only.
+```
+
+- The build **fails** if a file a core page needs would be left out, or if it finds no pharmacy files (a new Next version may write its build differently: see `src/app/serwist/pharmacy-split.ts`).
+- On a device that has pharmacy screens, an update installs only when the new version's are all saved too. If one cannot be, the old version keeps working and the browser tries the update again later.
+- A general store's device must be online to become a pharmacy: it first saves the pharmacy screens. Going back to a general store works offline.
+- "not found in the build, so saved by every shop" is only a warning: the app works, grocery devices just download those files too.
+- When this was added (December 2026), what a grocery device saves went from 234 files, 6.6 MB (2.2 MB compressed) to 172 files, 4.9 MB (1.7 MB compressed).

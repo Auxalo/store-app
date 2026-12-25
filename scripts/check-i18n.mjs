@@ -1,13 +1,21 @@
 // Fails when en.json and bn.json drift apart (missing keys, or different {placeholders}).
 import { readFileSync } from "node:fs";
 
-const load = (name) =>
+const read = (file) =>
   JSON.parse(
     readFileSync(
-      new URL(`../src/i18n/messages/${name}.json`, import.meta.url),
+      new URL(`../src/i18n/messages/${file}.json`, import.meta.url),
       "utf8",
     ),
   );
+// The pharmacy's texts are a file of their own (src/i18n/messages.ts): no part may be in both.
+const load = (name) => {
+  const [core, pharmacy] = [read(name), read(`${name}.pharmacy`)];
+  for (const part of Object.keys(pharmacy))
+    if (part in core)
+      problems.push(`"${part}" is in ${name}.json and ${name}.pharmacy.json`);
+  return { ...core, ...pharmacy };
+};
 const flatten = (obj, prefix = "") =>
   Object.entries(obj).flatMap(([k, v]) =>
     typeof v === "object" && v !== null
@@ -18,9 +26,9 @@ const flatten = (obj, prefix = "") =>
 const placeholders = (s) =>
   [...new Set([...s.matchAll(/\{(\w+)/g)].map((m) => m[1]))].sort().join(",");
 
+const problems = [];
 const en = new Map(flatten(load("en")));
 const bn = new Map(flatten(load("bn")));
-const problems = [];
 
 for (const key of en.keys())
   if (!bn.has(key)) problems.push(`bn.json is missing "${key}"`);

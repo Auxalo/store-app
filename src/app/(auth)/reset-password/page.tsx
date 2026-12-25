@@ -7,7 +7,7 @@ import { useSearchParams } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { Suspense, useState } from "react";
 import { useForm } from "react-hook-form";
-import { z } from "zod";
+import * as z from "zod";
 import { authClient } from "@/auth/client";
 import { ValidationError } from "@/components/shared/field-text";
 import { Button } from "@/components/ui/button";

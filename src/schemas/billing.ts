@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { normalizeTrxId } from "@/billing/state";
 import { bnToEn } from "@/lib/numerals";
 import { isValidPhone, normalizePhone } from "@/lib/phone";

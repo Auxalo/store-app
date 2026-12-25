@@ -2,6 +2,7 @@
 
 import { AlertTriangle, Clock, Layers, Pin } from "lucide-react";
 import { useTranslations } from "next-intl";
+import type { CompletePending } from "@/components/pos/use-complete-sale";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
 import { Button } from "@/components/ui/button";
 import type { Batch } from "@/db/local/types";
@@ -15,12 +16,11 @@ import { mrpOf } from "@/lib/packs";
 import { cn } from "@/lib/utils";
 import { useActiveUser } from "@/stores/active-user";
 import { type CartLine, useCart } from "@/stores/cart";
-import type { CompletePending } from "./use-complete-sale";
 
 /**
  * The batch side of a cart line (pharmacy): which batch it comes from (batch no. · MM/YY, amber
  * when it expires within 90 days), and what the allocation says about it. Only rendered for a
- * line of a product that keeps batches.
+ * line of a product that keeps batches, so a grocery's counter never loads this.
  */
 export function LineBatchInfo({
   line,

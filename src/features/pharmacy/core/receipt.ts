@@ -44,7 +44,7 @@ export const saleDay = (createdAt: string, timeZone: string) =>
 export function pharmacyReceiptHeader(
   profile: PharmacyProfile,
   day: string,
-  words: PharmacyReceiptWords,
+  words: Omit<PharmacyReceiptWords, "batch" | "expiry">,
 ): string[] {
   const lines: string[] = [];
   if (profile.drugLicenceNo.trim())

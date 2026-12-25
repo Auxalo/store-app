@@ -1,6 +1,6 @@
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
-import { z } from "zod";
+import * as z from "zod";
 import { emailSchema } from "@/schemas/auth";
 import { getSyncDeps } from "@/server/deps";
 import { errorResponse, HttpError, readJson } from "@/server/http";

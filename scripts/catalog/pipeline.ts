@@ -1,5 +1,5 @@
 import { createHash, getRandomValues } from "node:crypto";
-import { gzipSync } from "node:zlib";
+import { gunzipSync, gzipSync } from "node:zlib";
 import { Binary, type Db } from "mongodb";
 import {
   CATALOG_CHUNK_ROWS,
@@ -11,12 +11,17 @@ import {
   type RxClass,
   SHIPPED_STATUSES,
 } from "@/lib/catalog";
+import {
+  CATALOG_DELTA_MAX_VERSIONS,
+  catalogChangeList,
+} from "@/lib/catalog-delta";
 import { catalogTokens, genericTokens } from "@/lib/catalog-tokens";
 import { base32 } from "@/lib/ids";
 import { catalogChunkRow } from "@/schemas/catalog";
 import {
   CATALOG_COL,
   invalidateCatalogCache,
+  type StoredCatalogChanges,
   type StoredCatalogChunk,
   type StoredCatalogItem,
   type StoredCatalogMeta,
@@ -48,7 +53,8 @@ import {
  *     ULID-like: time + random).
  *  4. Apply overrides (classes, statuses, packs, ...), compute the search tokens.
  *  5. When anything changed: bump the version and write the snapshot chunks (2,000 rows each,
- *     gzipped NDJSON, sha256 of the gzipped bytes), then switch the manifest to it.
+ *     gzipped NDJSON, sha256 of the gzipped bytes) and what changed since the version before (its
+ *     change list, `medCatalogChanges`: GET /api/catalog/delta), then switch the manifest to it.
  */
 
 /** The meta document that says a build is under way (see buildCatalog, step 5). */
@@ -95,6 +101,8 @@ export interface BuildReport {
   chunks: number;
   /** Items shipped in the snapshot. */
   shipped: number;
+  /** What a device on the version before downloads as a delta (missing: the whole snapshot). */
+  delta?: { changed: number; removed: number };
 }
 
 /** A ULID-like id: 48 bits of time and 80 random bits, 26 base32 characters (never reused). */
@@ -126,6 +134,22 @@ interface Candidate {
   system: MedSystem;
   looseKey: string;
   matchKey: string;
+}
+
+/** The snapshot of a published version, line by line; null when a chunk of it is gone. */
+async function snapshotLines(
+  db: Db,
+  meta: StoredCatalogMeta,
+): Promise<string[] | null> {
+  const chunks = await db
+    .collection<StoredCatalogChunk>(CATALOG_COL.chunks)
+    .find({ version: meta.version })
+    .sort({ n: 1 })
+    .toArray();
+  if (chunks.length !== meta.chunks.length) return null;
+  return chunks.flatMap((c) =>
+    gunzipSync(c.data.buffer).toString("utf8").trim().split("\n"),
+  );
 }
 
 /** What a device gets of an item (the snapshot row, without `t`). */
@@ -649,6 +673,34 @@ export async function buildCatalog(
     );
     chunks.push({ n, rows: part.length, sha256, bytes: gz.length });
   }
+  // What changed since the published version, for devices that have it (its snapshot against this
+  // one). Without a readable snapshot to compare with there is no list, and they download it all.
+  let delta: BuildReport["delta"];
+  const before = meta ? await snapshotLines(db, meta) : null;
+  if (meta && before) {
+    const list = catalogChangeList({
+      version,
+      schema: CATALOG_SCHEMA_VERSION,
+      previous: { version: meta.version, schema: meta.schema },
+      before,
+      after: lines,
+    });
+    const { changed: changedRows, removed: removedRows, ...facts } = list;
+    await db.collection<StoredCatalogChanges>(CATALOG_COL.changes).replaceOne(
+      { _id: version },
+      {
+        ...facts,
+        data: new Binary(
+          gzipSync(
+            JSON.stringify({ changed: changedRows, removed: removedRows }),
+          ),
+        ),
+      },
+      { upsert: true },
+    );
+    if (!list.full)
+      delta = { changed: changedRows.length, removed: removedRows.length };
+  }
   // The tables (after the snapshot: until the manifest switches, nothing reads them as published).
   if (unique.size > 0)
     await db.collection(CATALOG_COL.raw).bulkWrite(
@@ -720,9 +772,13 @@ export async function buildCatalog(
   await chunkCol.deleteMany({
     version: { $lte: version - (options.keepVersions ?? 2) },
   });
+  // And the change lists no delta reaches back to.
+  await db
+    .collection<StoredCatalogChanges>(CATALOG_COL.changes)
+    .deleteMany({ version: { $lte: version - CATALOG_DELTA_MAX_VERSIONS } });
   invalidateCatalogCache(db);
   log(
-    `Catalog version ${version}: ${added} new, ${updated} changed, ${retired} retired, ${unchanged} unchanged; ${review.length} for review; ${chunks.length} chunks.`,
+    `Catalog version ${version}: ${added} new, ${updated} changed, ${retired} retired, ${unchanged} unchanged; ${review.length} for review; ${chunks.length} chunks; ${delta ? `delta of ${delta.changed} changed and ${delta.removed} removed rows` : "no delta (devices download the whole snapshot)"}.`,
   );
   return {
     version,
@@ -736,5 +792,6 @@ export async function buildCatalog(
     counts,
     chunks: chunks.length,
     shipped: shippedItems.length,
+    ...(delta ? { delta } : {}),
   };
 }

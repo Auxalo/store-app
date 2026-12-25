@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { z } from "zod";
+import type * as z from "zod";
 import { listParamsSchemas, RESOURCES } from "@/data/spec";
 import { paramsFromSearch } from "@/server/data/http";
 

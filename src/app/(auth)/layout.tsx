@@ -1,7 +1,6 @@
 "use client";
 
 import { usePathname, useRouter } from "next/navigation";
-import { useTranslations } from "next-intl";
 import { type ReactNode, useEffect } from "react";
 import { can } from "@/auth/permissions";
 import { useAuth } from "@/auth/use-auth";
@@ -10,9 +9,10 @@ import { BrandLogo } from "@/components/shared/brand-logo";
 import { DeveloperLinks } from "@/components/shared/developer-links";
 import { FullScreenLoader } from "@/components/shared/full-screen-loader";
 import { homeFor } from "@/config/nav";
+import { useBrandName } from "@/hooks/use-brand";
 
 export default function AuthLayout({ children }: { children: ReactNode }) {
-  const t = useTranslations("app");
+  const appName = useBrandName();
   const auth = useAuth();
   const router = useRouter();
   const pathname = usePathname();
@@ -37,7 +37,7 @@ export default function AuthLayout({ children }: { children: ReactNode }) {
       <header className="flex items-center justify-between py-3">
         <div className="flex items-center gap-2 font-semibold">
           <BrandLogo size={32} className="size-8" />
-          {t("name")}
+          {appName}
         </div>
         <LanguageSwitch />
       </header>

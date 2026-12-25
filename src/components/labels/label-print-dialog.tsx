@@ -19,6 +19,7 @@ import {
   useCreateBarcode,
   useLabelShop,
   usePrintLabels,
+  useShelfDetail,
 } from "@/hooks/use-labels";
 import { useFormat } from "@/i18n/use-format";
 import { isPriceCode } from "@/lib/labels/barcode";
@@ -30,6 +31,7 @@ import {
   CopiesStepper,
   LabelPaperPicker,
   LabelPriceSwitch,
+  LabelShelfSwitch,
   LabelShopSwitch,
   LabelSizePicker,
 } from "./label-controls";
@@ -42,6 +44,9 @@ interface LabelProduct {
   barcode: string;
   sellingPrice: number;
   version?: number;
+  mrp?: number | null;
+  mrpPer?: number | null;
+  trackBatch?: boolean;
 }
 
 const QUICK = [1, 10, 20, 50];
@@ -66,6 +71,7 @@ export function LabelPrintDialog({
   const size = clampSize(usePreferences((s) => s.labelSize));
   const showPrice = usePreferences((s) => s.labelShowPrice);
   const shop = useLabelShop();
+  const detail = useShelfDetail(product);
   const createBarcode = useCreateBarcode();
   const { print, download, busy, paper } = usePrintLabels();
   const problemText = useProblemText();
@@ -129,6 +135,7 @@ export function LabelPrintDialog({
           name={product.name}
           barcode={product.barcode}
           price={price}
+          detail={detail}
           shop={shop}
           size={size}
         />
@@ -199,6 +206,7 @@ export function LabelPrintDialog({
         <LabelPaperPicker total={copies} />
         <LabelSizePicker />
         <LabelPriceSwitch />
+        <LabelShelfSwitch />
         <LabelShopSwitch />
 
         <div className="flex flex-col gap-2">

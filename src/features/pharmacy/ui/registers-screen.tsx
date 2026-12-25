@@ -37,6 +37,7 @@ import {
   registerCsvRows,
 } from "@/reports/registers";
 import { useInspection, useLosses } from "@/reports/use-company-returns";
+import { useTurnoverVsVat } from "@/reports/use-pharmacy-info";
 import { useProfitReport, useRegister } from "@/reports/use-registers";
 import { usePreferences } from "@/stores/preferences";
 import { getCatalogDb } from "../catalog/db";
@@ -47,6 +48,7 @@ import {
   LossTable,
   useLossReason,
 } from "./loss-tables";
+import { exportTurnover, TurnoverTable } from "./turnover-table";
 
 /**
  * The pharmacy registers (plan §10, §11): antibiotic, dispensing (Rx), controlled (per product,
@@ -55,7 +57,7 @@ import {
  * server (online mode), the same rows either way.
  */
 
-type Tab = RegisterKind | "profit" | "losses" | "inspection";
+type Tab = RegisterKind | "profit" | "losses" | "inspection" | "turnover";
 
 /** The longest period a register (2 years) and the profit report (1 year) cover. */
 const MAX_DAYS: Record<Tab, number> = {
@@ -67,6 +69,8 @@ const MAX_DAYS: Record<Tab, number> = {
   losses: 731,
   // Today's list: it has no period.
   inspection: Number.POSITIVE_INFINITY,
+  // The last 12 months.
+  turnover: Number.POSITIVE_INFINITY,
 };
 
 const daysBetween = (from: string, to: string) =>
@@ -128,7 +132,9 @@ export function RegistersScreen() {
   const people = usePeople();
   const companyName = useCompanyNames();
 
-  const own = tab === "profit" || tab === "losses" || tab === "inspection";
+  // Two tabs have no period to choose.
+  const undated = tab === "inspection" || tab === "turnover";
+  const own = tab === "profit" || tab === "losses" || undated;
   const params =
     !own && valid
       ? {
@@ -150,9 +156,11 @@ export function RegistersScreen() {
   const groupName = useProfitGroupName(profit, companyName);
   const losses = useLosses(valid ? days : null, tab === "losses");
   const inspection = useInspection(tab === "inspection");
+  const turnover = useTurnoverVsVat(tab === "turnover");
   const lossReason = useLossReason();
   const tl = useTranslations("pharmacy.losses");
   const tb = useTranslations("pharmacy.batches");
+  const tt = useTranslations("pharmacy.turnover");
   // What the open tab shows, and whether it has rows to export.
   const shown =
     tab === "profit"
@@ -161,7 +169,9 @@ export function RegistersScreen() {
         ? losses
         : tab === "inspection"
           ? inspection
-          : register;
+          : tab === "turnover"
+            ? turnover
+            : register;
 
   const tabs: Tab[] = [
     "antibiotic",
@@ -170,6 +180,7 @@ export function RegistersScreen() {
     "purchase",
     "losses",
     "inspection",
+    "turnover",
     ...(mayProfit ? (["profit"] as const) : []),
   ];
 
@@ -219,10 +230,8 @@ export function RegistersScreen() {
           </TabsList>
         </Tabs>
       </div>
-      {tab === "inspection" ? null : (
-        <RangePicker value={range} onChange={setRange} />
-      )}
-      {valid || tab === "inspection" ? null : (
+      {undated ? null : <RangePicker value={range} onChange={setRange} />}
+      {valid || undated ? null : (
         <p className="text-sm text-destructive" role="alert">
           {t("tooLong", { days: f.integer(MAX_DAYS[tab]) })}
         </p>
@@ -275,7 +284,7 @@ export function RegistersScreen() {
             <FileDown aria-hidden />
             {t("csvExport")}
           </Button>
-        ) : tab === "losses" || tab === "inspection" ? (
+        ) : tab === "losses" || undated ? (
           <Button
             variant="outline"
             size="sm"
@@ -286,6 +295,8 @@ export function RegistersScreen() {
                 exportLosses(losses, days, say, lossReason, people);
               if (tab === "inspection" && inspection)
                 exportInspection(inspection, say, (k) => tb(k as never));
+              if (tab === "turnover" && turnover)
+                exportTurnover(turnover, (k) => tt(k as never));
             }}
             data-testid="register-csv"
           >
@@ -322,7 +333,7 @@ export function RegistersScreen() {
               {t("printProduct", { name: product.name })}
             </p>
           ) : null}
-          {tab !== "inspection" && days.from && days.to ? (
+          {!undated && days.from && days.to ? (
             <p className="text-sm">
               {f.date(`${days.from}T12:00:00Z`)} —{" "}
               {f.date(`${days.to}T12:00:00Z`)}
@@ -335,6 +346,8 @@ export function RegistersScreen() {
           ) : null
         ) : tab === "inspection" ? (
           <InspectionTable report={inspection} />
+        ) : tab === "turnover" ? (
+          <TurnoverTable report={turnover} />
         ) : tab === "losses" ? (
           valid ? (
             <LossTable report={losses} people={people} />

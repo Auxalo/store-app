@@ -36,6 +36,8 @@ interface PreferencesState {
   labelShowPrice: boolean;
   /** The shop's name on top of each label. */
   labelShowShop: boolean;
+  /** A pharmacy's labels say the MRP and the nearest expiry (src/lib/labels/shelf-line.ts). */
+  labelShowShelf: boolean;
   /**
    * What labels are printed on: a sticker roll, a receipt roll or A4 (src/lib/labels/label-sheet.ts).
    * null until chosen: then it follows the receipt printer set up on this device.
@@ -45,6 +47,7 @@ interface PreferencesState {
   setLabelSize: (size: { w: number; h: number }) => void;
   setLabelShowPrice: (show: boolean) => void;
   setLabelShowShop: (show: boolean) => void;
+  setLabelShowShelf: (show: boolean) => void;
   /** The dashboard's store-worth amounts are shown as dots until tapped. */
   hideWorth: boolean;
   /** The shop's currency, copied here from its settings so money shows right at first paint. */
@@ -75,11 +78,13 @@ export const usePreferences = create<PreferencesState>()(
       labelSize: { w: 40, h: 30 },
       labelShowPrice: false,
       labelShowShop: false,
+      labelShowShelf: false,
       labelPaper: null,
       setLabelPaper: (labelPaper) => set({ labelPaper }),
       setLabelSize: (labelSize) => set({ labelSize }),
       setLabelShowPrice: (labelShowPrice) => set({ labelShowPrice }),
       setLabelShowShop: (labelShowShop) => set({ labelShowShop }),
+      setLabelShowShelf: (labelShowShelf) => set({ labelShowShelf }),
       hideWorth: false,
       currency: DEFAULT_CURRENCY_CODE,
       setCurrency: (currency) => set({ currency }),

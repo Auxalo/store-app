@@ -12,9 +12,10 @@ import { CATALOG_META, type CatalogState, type StagingState } from "./keys";
 export { CATALOG_META, type CatalogState, type StagingState } from "./keys";
 
 /**
- * A catalog row as kept on this device: the shipped row plus `bw`, its brand words (worked out on
- * import, never shipped), so a broad query ("na") can find brand matches by index instead of
- * reading every row that has a word starting with "na".
+ * A catalog row as kept on this device: the shipped row plus `bw`, its brand words and how they
+ * sound ("seclo", "~scl"; worked out on import, never shipped), so a broad query ("na", or a
+ * misspelt one looked up as "~np") can find brand matches by index instead of reading every row
+ * that has a word starting with it.
  */
 export type DeviceCatalogItem = CatalogItemRow & { bw?: string[] };
 
@@ -29,7 +30,8 @@ export type DeviceCatalogItem = CatalogItemRow & { bw?: string[] };
  * Live tables (`items`, `generics`, `companies`, `forms`) are what search reads. A download goes
  * into the `stage*` tables chunk by chunk (it can stop and resume: `meta.staging`), and is swapped
  * into the live tables in ONE transaction when complete, so search never goes blank and never
- * sees half a catalog (src/features/pharmacy/catalog/sync.ts).
+ * sees half a catalog (src/features/pharmacy/catalog/sync.ts). A small update (a delta) is written
+ * straight into the live tables, also in one transaction.
  */
 export class CatalogDB extends Dexie {
   items!: EntityTable<DeviceCatalogItem, "id">;

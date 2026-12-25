@@ -1,11 +1,22 @@
+import { promisify } from "node:util";
+import { gunzip } from "node:zlib";
 import type { Binary, Db } from "mongodb";
 import type { CatalogStatus, MedSystem, RxClass } from "@/lib/catalog";
-import { type CatalogManifest, catalogChunkPath } from "@/schemas/catalog";
+import {
+  CATALOG_DELTA_MAX_VERSIONS,
+  type CatalogChangeList,
+  planCatalogDelta,
+} from "@/lib/catalog-delta";
+import {
+  type CatalogDelta,
+  type CatalogManifest,
+  catalogChunkPath,
+} from "@/schemas/catalog";
 
 /**
  * The medicine catalog on the server (plan §4.2): global, read-only registry data with NO
  * `storeId`. The operator's build (scripts/catalog/build.ts) writes it; the app only reads it (the
- * public manifest and chunk endpoints, and the ban/recall rule at the counter). The tenant-isolation
+ * public manifest, chunk and delta endpoints, and the ban/recall rule at the counter). The tenant-isolation
  * test lists these collections as global: nothing in them belongs to a shop.
  */
 export const CATALOG_COL = {
@@ -21,6 +32,8 @@ export const CATALOG_COL = {
   review: "medCatalogReview",
   /** The snapshot chunks of each version (gzipped NDJSON). */
   chunks: "medCatalogChunks",
+  /** What each of the last versions changed (its change list, gzipped JSON). */
+  changes: "medCatalogChanges",
 } as const;
 
 export const CATALOG_COLLECTIONS: readonly string[] =
@@ -63,6 +76,14 @@ export interface StoredCatalogChunk {
   rows: number;
   sha256: string;
   bytes: number;
+  data: Binary;
+}
+
+/** A version's change list (src/lib/catalog-delta.ts), `_id` the version. */
+export interface StoredCatalogChanges
+  extends Omit<CatalogChangeList, "changed" | "removed"> {
+  _id: number;
+  /** Gzipped JSON: `{ changed, removed }`. */
   data: Binary;
 }
 
@@ -118,6 +139,7 @@ export function invalidateCatalogCache(db?: Db) {
   metaCache.delete(db);
   blockedCache.delete(db);
   factsCache.delete(db);
+  deltaCache.delete(db);
 }
 
 async function currentMeta(db: Db): Promise<StoredCatalogMeta | null> {
@@ -181,6 +203,81 @@ const CHUNK_CACHE_SIZE = 48;
 const chunkCache = new Map<
   string,
   { db: Db; value: { bytes: Uint8Array; sha256: string } }
+>();
+
+const unzip = promisify(gunzip);
+
+/**
+ * A delta is sent as one JSON answer; past this size (a server function may answer with 4.5 MB at
+ * most) the device downloads the snapshot, chunk by chunk.
+ */
+const DELTA_MAX_BYTES = 4_000_000;
+
+/**
+ * `GET /api/catalog/delta?since=N` as JSON text: the rows that changed after version `since`, or
+ * `full: true` when the device must download the snapshot. Null before the first build. The few
+ * answers a version can give (one per version behind) are remembered, so many devices asking the
+ * day after a build cost one read each kind.
+ */
+export async function catalogDelta(
+  db: Db,
+  since: number,
+): Promise<string | null> {
+  const meta = await currentMeta(db);
+  if (!meta) return null;
+  const { version, schema } = meta;
+  // Only these can be answered with rows; the others need no read and are not worth remembering.
+  const within =
+    since >= 1 &&
+    since < version &&
+    version - since <= CATALOG_DELTA_MAX_VERSIONS;
+  let answers = deltaCache.get(db);
+  if (!answers || answers.version !== version) {
+    answers = { version, bySince: new Map() };
+    deltaCache.set(db, answers);
+  }
+  const known = within ? answers.bySince.get(since) : undefined;
+  if (known) return known;
+
+  const lists: CatalogChangeList[] = [];
+  if (within)
+    for (const doc of await db
+      .collection<StoredCatalogChanges>(CATALOG_COL.changes)
+      .find({ version: { $gt: since, $lte: version } })
+      .toArray()) {
+      const { _id, data, ...facts } = doc;
+      lists.push({
+        ...facts,
+        ...(JSON.parse((await unzip(data.buffer)).toString("utf8")) as Pick<
+          CatalogChangeList,
+          "changed" | "removed"
+        >),
+      });
+    }
+  const delta = planCatalogDelta({
+    since,
+    live: {
+      version,
+      schema,
+      builtAt: meta.builtAt,
+      counts: meta.counts,
+    },
+    lists,
+  });
+  let text = JSON.stringify(delta);
+  if (Buffer.byteLength(text) > DELTA_MAX_BYTES)
+    text = JSON.stringify({
+      full: true,
+      version,
+      schema,
+      reason: "tooBig",
+    } satisfies CatalogDelta);
+  if (within) answers.bySince.set(since, text);
+  return text;
+}
+const deltaCache = new WeakMap<
+  Db,
+  { version: number; bySince: Map<number, string> }
 >();
 
 /** A catalog item that the counter does not simply sell (plan §4.7). */

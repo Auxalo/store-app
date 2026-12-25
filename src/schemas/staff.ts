@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { passwordSchema, usernameSchema } from "./auth";
 
 /** A PIN hash as produced by `hashPin` on the device (base64 salt and hash). */

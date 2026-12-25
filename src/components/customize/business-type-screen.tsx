@@ -7,7 +7,9 @@ import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { toast } from "sonner";
 import { can } from "@/auth/permissions";
-import { useProfile } from "@/auth/use-auth";
+import { pharmacyFilesSaved } from "@/auth/pharmacy-files";
+import { preparePharmacy, useProfile } from "@/auth/use-auth";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { useRefusalText } from "@/components/shared/refusal-text";
 import { Button } from "@/components/ui/button";
 import { useBusinessType } from "@/hooks/use-business-type";
@@ -25,15 +27,19 @@ import { cn } from "@/lib/utils";
 // loaded only when a shop becomes (or is) a pharmacy.
 const PharmacyPolicyForm = dynamic(
   () =>
-    import("@/features/pharmacy/ui/policy-screen").then(
-      (m) => m.PharmacyPolicyForm,
+    lazyPart(
+      import("@/features/pharmacy/ui/policy-screen").then(
+        (m) => m.PharmacyPolicyForm,
+      ),
     ),
   { ssr: false },
 );
 const PharmacyWizard = dynamic(
   () =>
-    import("@/features/pharmacy/ui/pharmacy-wizard").then(
-      (m) => m.PharmacyWizard,
+    lazyPart(
+      import("@/features/pharmacy/ui/pharmacy-wizard").then(
+        (m) => m.PharmacyWizard,
+      ),
     ),
   { ssr: false },
 );
@@ -80,7 +86,14 @@ export function BusinessTypeScreen() {
     if (id === "pharmacy" && problem) return;
     setSaving(true);
     try {
+      // The pharmacy's screens are not on a general store's device (src/auth/pharmacy-files.ts), and
+      // the counter needs them the moment the shop is a pharmacy, offline too: so they come first.
+      if (id === "pharmacy" && !(await pharmacyFilesSaved())) {
+        toast.error(t("needsInternet"));
+        return;
+      }
       await setting.set(id);
+      if (id === "pharmacy") preparePharmacy();
       toast.success(t("saved"));
       // A shop that has just become a pharmacy is walked through what to do next.
       setWizard(id === "pharmacy");
@@ -114,6 +127,7 @@ export function BusinessTypeScreen() {
               <button
                 type="button"
                 aria-pressed={selected}
+                aria-busy={saving}
                 disabled={!mayChange || saving || blocked}
                 onClick={() => void choose(type.id)}
                 data-testid={`business-type-${type.id}`}

@@ -25,6 +25,7 @@ import {
   useCreateBarcode,
   useLabelShop,
   usePrintLabels,
+  useShelfDetail,
 } from "@/hooks/use-labels";
 import { useFormat } from "@/i18n/use-format";
 import { isPriceCode } from "@/lib/labels/barcode";
@@ -37,6 +38,7 @@ import {
   CopiesStepper,
   LabelPaperPicker,
   LabelPriceSwitch,
+  LabelShelfSwitch,
   LabelShopSwitch,
   LabelSizePicker,
 } from "./label-controls";
@@ -194,6 +196,7 @@ export function BulkLabelDialog({
 
   const focus = focusId ? picked.get(focusId) : [...picked.values()].at(-1);
   const focusProduct = focus ? live(focus.product.id, focus.product) : null;
+  const detail = useShelfDetail(focusProduct);
 
   return (
     <ResponsiveDialog
@@ -378,6 +381,7 @@ export function BulkLabelDialog({
               name={focusProduct.name}
               barcode={focusProduct.barcode}
               price={showPrice ? f.money(focusProduct.sellingPrice) : undefined}
+              detail={detail}
               shop={shop}
               size={size}
             />
@@ -389,6 +393,7 @@ export function BulkLabelDialog({
           <LabelPaperPicker total={total} />
           <LabelSizePicker />
           <LabelPriceSwitch />
+          <LabelShelfSwitch />
           <LabelShopSwitch />
         </div>
       </div>

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { signupBusinessType } from "@/config/brand";
 import { SIGNUP_OPEN } from "@/config/signup";
 import { ownerSignupSchema } from "@/schemas/auth";
 import { clientAddress } from "@/server/client-address";
@@ -14,7 +15,10 @@ export const dynamic = "force-dynamic";
 // A small request: stop it early rather than let it hold a function instance.
 export const maxDuration = 10;
 
-/** Public owner onboarding: creates a store and its owner account. */
+/**
+ * Public owner onboarding: creates a store and its owner account. The kind of shop is the one
+ * chosen on the form; without one (an older page), the address it was sent to says.
+ */
 export async function POST(request: Request) {
   // Shop creation is closed for now (see src/config/signup.ts).
   if (!SIGNUP_OPEN)
@@ -35,7 +39,13 @@ export async function POST(request: Request) {
     );
   }
   try {
-    const result = await createStoreWithOwner(parsed.data);
+    const result = await createStoreWithOwner({
+      ...parsed.data,
+      businessType: signupBusinessType(
+        parsed.data.businessType,
+        request.headers.get("host"),
+      ),
+    });
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
     if (error instanceof UsernameTakenError) {

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
+import * as z from "zod";
 import { parseDeviceCookie } from "@/server/devices";
 import { checkRateLimit } from "@/server/rate-limit";
 import { noteRequest } from "@/server/request-context";

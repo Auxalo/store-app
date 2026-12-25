@@ -3,11 +3,13 @@
 import {
   AlertTriangle,
   BookOpenCheck,
+  ChevronRight,
   CloudDownload,
   Loader2,
   RefreshCw,
   Trash2,
 } from "lucide-react";
+import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
@@ -26,6 +28,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { useFormat } from "@/i18n/use-format";
+import { useCatalogReview } from "@/reports/use-pharmacy-info";
 import {
   type CatalogState,
   deleteCatalogDb,
@@ -38,6 +41,7 @@ import {
   useCatalogProgress,
 } from "../catalog/progress";
 import { NO_CATALOG, startCatalogSync } from "../catalog/sync";
+import { CatalogMisses } from "./catalog-misses";
 import { useCatalogStatus } from "./catalog-ui";
 import { LinkProducts } from "./link-products";
 
@@ -60,6 +64,8 @@ export function CatalogScreen() {
   const f = useFormat();
   const { role } = useProfile();
   const progress = useCatalogStatus();
+  const editor = can(role, "product.edit");
+  const toCheck = useCatalogReview(editor)?.length;
   const [state, setState] = useState<CatalogState | null>(null);
   const [removing, setRemoving] = useState(false);
   const ready = catalogReady(progress);
@@ -168,6 +174,16 @@ export function CatalogScreen() {
               )}
             />
           ) : null}
+          {state ? (
+            <Row
+              label={t("updateKind")}
+              value={
+                state.deltaFrom === undefined
+                  ? t("updateFull")
+                  : t("updateDelta", { v: f.integer(state.deltaFrom) })
+              }
+            />
+          ) : null}
         </dl>
         <div className="flex flex-wrap gap-2">
           <Button
@@ -204,7 +220,28 @@ export function CatalogScreen() {
         </p>
       </section>
 
-      {can(role, "product.edit") && ready ? <LinkProducts /> : null}
+      {editor && toCheck !== undefined ? (
+        <Link
+          href="/pharmacy/review"
+          className="flex items-center gap-3 rounded-xl border bg-card p-4 hover:bg-muted/40"
+          data-testid="open-review"
+        >
+          <span className="min-w-0 flex-1">
+            <span className="block font-medium">{t("reviewLink")}</span>
+            <span className="block text-sm text-muted-foreground">
+              {t("reviewLinkBody", { n: f.integer(toCheck) })}
+            </span>
+          </span>
+          <ChevronRight
+            className="size-5 shrink-0 text-muted-foreground rtl:rotate-180"
+            aria-hidden
+          />
+        </Link>
+      ) : null}
+
+      {editor && ready ? <LinkProducts /> : null}
+
+      {ready ? <CatalogMisses /> : null}
 
       <AlertDialog open={removing} onOpenChange={setRemoving}>
         <AlertDialogContent>

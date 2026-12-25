@@ -4,12 +4,14 @@ import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { ClipboardCheck, Package, Plus, ScanBarcode } from "lucide-react";
 import dynamic from "next/dynamic";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useTranslations } from "next-intl";
 import { useEffect, useRef, useState } from "react";
 import { useDebounceValue } from "usehooks-ts";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
 import { EmptyState } from "@/components/shared/empty-state";
+import { lazyPart } from "@/components/shared/lazy-part";
 import {
   type FilterField,
   type FilterValues,
@@ -53,15 +55,27 @@ const BulkLabelDialog = dynamic(
 // The catalog's "আপডেট আছে" badges (a pharmacy): worked out once for the list.
 const CatalogUpdatesFeeder = dynamic(
   () =>
-    import("@/features/pharmacy/ui/catalog-updates").then(
-      (m) => m.CatalogUpdatesFeeder,
+    lazyPart(
+      import("@/features/pharmacy/ui/catalog-updates").then(
+        (m) => m.CatalogUpdatesFeeder,
+      ),
+    ),
+  { ssr: false },
+);
+// The shop's own medicines a misspelt search probably means.
+const ShopGuesses = dynamic(
+  () =>
+    lazyPart(
+      import("@/features/pharmacy/ui/shop-guesses").then((m) => m.ShopGuesses),
     ),
   { ssr: false },
 );
 const MedicineFilters = dynamic(
   () =>
-    import("@/features/pharmacy/ui/medicine-filters").then(
-      (m) => m.MedicineFilters,
+    lazyPart(
+      import("@/features/pharmacy/ui/medicine-filters").then(
+        (m) => m.MedicineFilters,
+      ),
     ),
   { ssr: false },
 );
@@ -107,6 +121,7 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
   const canCreate = can(role, "product.create");
   const canAdjust = can(role, "stock.adjust");
 
+  const router = useRouter();
   const prefetch = usePrefetchRecord();
   const categories = useCategories();
   const categoryName = new Map(
@@ -445,6 +460,17 @@ export function ProductCatalog({ mode }: { mode: "products" | "inventory" }) {
           ) : null}
         </div>
       )}
+
+      {pharmacy &&
+      q &&
+      !medicineFilter &&
+      list.status === "ready" &&
+      items.length === 0 ? (
+        <ShopGuesses
+          query={q}
+          onPick={(p) => router.push(`/products/view?id=${p.id}`)}
+        />
+      ) : null}
 
       <StockAdjustDialog
         product={adjusting}

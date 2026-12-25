@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { MAX_FACTOR, mrpProblem, packProblem } from "@/lib/packs";
 import { batchIdSchema, newBatchSchema } from "./batch";
 import { idSchema } from "./common";

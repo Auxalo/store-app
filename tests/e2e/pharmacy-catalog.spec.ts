@@ -49,7 +49,10 @@ async function becomePharmacy(page: Page) {
   const choice = page.getByTestId("business-type-pharmacy");
   await expect(choice).toBeEnabled();
   await choice.click();
-  await expect(choice).toHaveAttribute("aria-pressed", "true");
+  // (First the device saves the pharmacy screens.)
+  await expect(choice).toHaveAttribute("aria-pressed", "true", {
+    timeout: 60_000,
+  });
   await expect(page.getByTestId("pharmacy-policy")).toBeVisible();
 }
 
@@ -88,6 +91,14 @@ test("pharmacy catalog: download, 'napa 500' below the divider, add to the shop,
   // The device downloads the catalog (it shows the server's version).
   const version = await serverCatalogVersion(page);
   await catalogDownloaded(page, version);
+
+  // A misspelt name and a name typed in Bangla find their medicine too.
+  await page.goto("/pos");
+  await expect(page.getByTestId("pos")).toBeVisible();
+  await search(page).fill("seklo");
+  await expect(catalogHit(page, "Seclo").first()).toBeVisible();
+  await search(page).fill("নাপা");
+  await expect(catalogHit(page, "Napa").first()).toBeVisible();
 
   // POS: "napa 500" finds nothing in the shop, and the catalog below the divider.
   await page.goto("/pos");

@@ -1,3 +1,5 @@
+import Dexie from "dexie";
+import { CATALOG_DB_NAME } from "@/lib/catalog";
 import type { StoreDB } from "./db";
 
 /**
@@ -6,7 +8,7 @@ import type { StoreDB } from "./db";
  * shop it belongs to are kept (a different shop signing in next then gets a new identity, and the
  * same shop simply downloads its data again). Nothing of one shop can be seen by the next person.
  * The medicine catalog is public registry data in its own database and is kept (see
- * clearDeviceData).
+ * clearDeviceData), but not the searches that found nothing in it: those are this shop's words.
  */
 export async function clearShopData(db: StoreDB): Promise<void> {
   const keep = (
@@ -16,6 +18,13 @@ export async function clearShopData(db: StoreDB): Promise<void> {
     await Promise.all(db.tables.map((table) => table.clear()));
     await db.syncMeta.bulkPut(keep);
   });
+  // (A grocery's device has no catalog, and gets none here.)
+  if (await Dexie.exists(CATALOG_DB_NAME).catch(() => false)) {
+    const { CATALOG_META, getCatalogDb } = await import(
+      "@/features/pharmacy/catalog/db"
+    );
+    await getCatalogDb().meta.delete(CATALOG_META.misses);
+  }
 }
 
 /**

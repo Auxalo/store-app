@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
+import * as z from "zod";
 import { can } from "@/auth/permissions";
 import { RX_PATIENT_PERMISSION } from "@/lib/rx";
 import { requireActor } from "@/server/actor-request";

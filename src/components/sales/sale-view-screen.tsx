@@ -14,6 +14,7 @@ import { ReturnDialog } from "@/components/returns/return-dialog";
 import { ReturnList } from "@/components/returns/return-list";
 import { VoidSaleDialog } from "@/components/sales/void-sale-dialog";
 import { BackLink } from "@/components/shared/back-link";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { ListError } from "@/components/shared/load-more";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -29,8 +30,10 @@ import { isFullyReturned, returnSplit } from "@/lib/refund";
 // "আগের মতো দিন" (a pharmacy): a new cart from this sale at today's prices.
 const RepeatSaleButton = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/repeat-bill").then(
-      (m) => m.RepeatSaleButton,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/repeat-bill").then(
+        (m) => m.RepeatSaleButton,
+      ),
     ),
   { ssr: false },
 );
@@ -38,15 +41,19 @@ const RepeatSaleButton = dynamic(
 // "বদল" (a pharmacy): goods back and new ones in their place, the difference paid once.
 const ExchangeButton = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/exchange-button").then(
-      (m) => m.ExchangeButton,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/exchange-button").then(
+        (m) => m.ExchangeButton,
+      ),
     ),
   { ssr: false },
 );
 const ExchangeLinks = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/exchange-button").then(
-      (m) => m.ExchangeLinks,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/exchange-button").then(
+        (m) => m.ExchangeLinks,
+      ),
     ),
   { ssr: false },
 );

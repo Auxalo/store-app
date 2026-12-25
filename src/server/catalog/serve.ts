@@ -1,13 +1,14 @@
 import type { Db } from "mongodb";
+import { catalogDeltaQuerySchema } from "@/schemas/catalog";
 import { clientAddress } from "../client-address";
 import { HttpError } from "../http";
 import { checkBudget } from "../rate-limit";
-import { catalogChunk, catalogManifest } from "./store";
+import { catalogChunk, catalogDelta, catalogManifest } from "./store";
 
 /**
  * The public catalog endpoints (plan §4.3): registry data, so no sign-in. Each address may ask 60
- * times a minute (a full download is about 20 chunks and the manifest). The manifest is never
- * cached (a new version must be seen); a chunk never changes once written (its address names the
+ * times a minute (a full download is about 20 chunks and the manifest). The manifest and the delta
+ * are never cached (a new version must be seen); a chunk never changes once written (its address names the
  * version), so it is cached for a year by browsers and any CDN.
  *
  * Chunks are sent as stored: gzipped NDJSON, `Content-Type: application/gzip`, WITHOUT
@@ -33,7 +34,10 @@ function limit(request: Request, now?: number) {
 }
 
 const json = (status: number, body: unknown, cache = MANIFEST_CACHE) =>
-  new Response(JSON.stringify(body), {
+  jsonText(status, JSON.stringify(body), cache);
+
+const jsonText = (status: number, body: string, cache = MANIFEST_CACHE) =>
+  new Response(body, {
     status,
     headers: {
       "Content-Type": "application/json; charset=utf-8",
@@ -60,6 +64,30 @@ export async function manifestResponse(
   const manifest = await catalogManifest(db);
   if (!manifest) return json(404, { code: "NO_CATALOG" });
   return json(200, manifest);
+}
+
+/**
+ * `GET /api/catalog/delta?since=N` (Phase 5): what changed after version N, or `full: true` when the
+ * device should download the snapshot (more than 6 versions behind, another row format, too many
+ * rows, an unknown version). 400 without a whole-number `since`, 404 NO_CATALOG before the first
+ * build.
+ */
+export async function deltaResponse(
+  db: Db,
+  request: Request,
+): Promise<Response> {
+  try {
+    limit(request);
+  } catch (error) {
+    return failure(error);
+  }
+  const query = catalogDeltaQuerySchema.safeParse(
+    Object.fromEntries(new URL(request.url).searchParams),
+  );
+  if (!query.success) return json(400, { code: "INVALID_INPUT" }, "no-store");
+  const delta = await catalogDelta(db, query.data.since);
+  if (!delta) return json(404, { code: "NO_CATALOG" });
+  return jsonText(200, delta);
 }
 
 const INT = /^\d{1,9}$/;

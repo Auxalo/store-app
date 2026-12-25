@@ -103,6 +103,12 @@ export function applyResultToCache(
           return [...touched].some((c) => REPORT_SOURCES.has(c));
         case "catalog-updates":
           return touched.has("products") || touched.has("pharmacyProducts");
+        case "catalog-review":
+          // The "not in catalog" review list (pharmacy).
+          return touched.has("products") || touched.has("pharmacyProducts");
+        case "turnover":
+          // Turnover by month (sales less sale returns).
+          return touched.has("sales") || touched.has("returns");
         case "registers":
           // The pharmacy registers (sales, prescriptions, stock movements, purchases).
           return (

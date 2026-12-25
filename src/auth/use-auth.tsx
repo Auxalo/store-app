@@ -8,9 +8,11 @@ import {
   useMemo,
   useState,
 } from "react";
+import { needPharmacyTexts } from "@/i18n/pharmacy-texts";
 import { businessTypeOf } from "@/lib/business-type";
 import { authClient } from "./client";
 import { isRole } from "./permissions";
+import { savePharmacyFiles } from "./pharmacy-files";
 import {
   type CachedProfile,
   clearProfile,
@@ -67,18 +69,18 @@ export function useAuth(): AuthState {
           ...(store.name ? { storeName: store.name } : {}),
           businessType,
         });
-        if (businessType === "pharmacy") startCatalogDownload();
+        if (businessType === "pharmacy") preparePharmacy();
       })
       .catch(() => {});
   }, [liveKey]);
 
-  // A pharmacy shop keeps the medicine catalog on the device: checked after login (a grocery shop
-  // never loads the catalog code, let alone downloads anything).
+  // A pharmacy shop keeps its screens and the medicine catalog on the device: checked after login (a
+  // grocery shop never loads the catalog code, let alone downloads anything).
   const pharmacy =
     (live?.businessType ?? (live ? undefined : cached?.businessType)) ===
     "pharmacy";
   useEffect(() => {
-    if (pharmacy) startCatalogDownload();
+    if (pharmacy) preparePharmacy();
   }, [pharmacy]);
 
   const unreachable =
@@ -96,8 +98,13 @@ export function useAuth(): AuthState {
   return { status: "unauthenticated", profile: null };
 }
 
-/** Checks (and if needed downloads) the medicine catalog at the next quiet moment. */
-function startCatalogDownload() {
+/**
+ * What a pharmacy shop needs besides the app: its texts, its screens (the service worker saves them)
+ * and the medicine catalog (checked, and if needed downloaded, at the next quiet moment).
+ */
+export function preparePharmacy() {
+  needPharmacyTexts();
+  savePharmacyFiles();
   void import("@/features/pharmacy/catalog/sync")
     .then((m) => m.scheduleCatalogSync())
     .catch(() => {});

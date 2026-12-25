@@ -30,6 +30,24 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   // Only the Docker build (self-hosting) asks for the standalone server; Vercel builds are unchanged.
   ...(process.env.DOCKER_BUILD === "1" && { output: "standalone" as const }),
+  async rewrites() {
+    return {
+      // The pharmacy address installs as the pharmacy app (plan §3.4): its own manifest, picked by
+      // the host alone (the same rule as isPharmacyHost, src/config/brand.ts), so the page stays
+      // static and no function runs. "beforeFiles" because /manifest.webmanifest is itself a file of
+      // the app (src/app/manifest.ts): a plain rewrite is only tried after those. Nothing else is
+      // rewritten, "/" least of all (the start page and the offline fallback).
+      beforeFiles: [
+        {
+          source: "/manifest.webmanifest",
+          has: [{ type: "host" as const, value: "pharmacy\\..*" }],
+          destination: "/manifest-pharmacy.webmanifest",
+        },
+      ],
+      afterFiles: [],
+      fallback: [],
+    };
+  },
   async headers() {
     return [
       {

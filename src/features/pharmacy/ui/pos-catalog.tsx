@@ -11,7 +11,12 @@ import { useCart } from "@/stores/cart";
 import { useCounterUi } from "@/stores/counter-ui";
 import type { CatalogHit } from "../catalog/search";
 import { AddToShopSheet } from "./add-to-shop-sheet";
-import { CatalogBanner, CatalogHitText, useCatalogSearch } from "./catalog-ui";
+import {
+  CatalogBanner,
+  CatalogHitText,
+  SimilarNote,
+  useCatalogSearch,
+} from "./catalog-ui";
 
 /**
  * The catalog half of a pharmacy's search box (plan §8.1): below the shop's own products, a divider
@@ -26,6 +31,7 @@ export function CatalogResults({
   testId = "catalog-results",
   showBanner = true,
   shortList = false,
+  shopFound,
 }: {
   query: string;
   onAdded: (product: Product) => void;
@@ -35,6 +41,8 @@ export function CatalogResults({
   showBanner?: boolean;
   /** At the counter: each medicine can also go on the short list ("ঘাটতিতে যোগ"). */
   shortList?: boolean;
+  /** Whether the shop's own list above found the query (null: still looking). */
+  shopFound: boolean | null;
 }) {
   const t = useTranslations("pharmacy.catalog");
   const { role } = useProfile();
@@ -44,6 +52,7 @@ export function CatalogResults({
     limit,
     // Wait for the shop's ids: an item the shop stocks must not flash below the divider.
     enabled: exclude !== undefined,
+    shopFound,
   });
   const [picked, setPicked] = useState<CatalogHit | null>(null);
   const manager = can(role, "product.create");
@@ -70,6 +79,7 @@ export function CatalogResults({
         {t("divider")}
         <span className="h-px flex-1 bg-border" aria-hidden />
       </p>
+      <SimilarNote hits={hits} />
       <ul className="flex flex-col gap-1.5">
         {hits.map((hit) => (
           <li key={hit.item.id} className="flex gap-1.5">

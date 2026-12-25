@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { RX_CLASSES } from "@/lib/catalog";
 import { MAX_FACTOR } from "@/lib/packs";
 import { computeTotals } from "@/lib/sale-math";

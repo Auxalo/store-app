@@ -8,6 +8,10 @@ import { toast } from "sonner";
 /**
  * Offers a refresh when a new service worker is waiting. The user decides when to apply it,
  * so an update never reloads the page in the middle of a sale.
+ *
+ * The library says "waiting" once, right after it registers. This is mounted later (the texts load
+ * first, src/i18n/provider.tsx), so it also looks for a worker that is waiting already. The toast
+ * has one id: found both ways, it shows once.
  */
 export function SwUpdateNotifier() {
   const t = useTranslations("pwa");
@@ -31,7 +35,17 @@ export function SwUpdateNotifier() {
       });
     };
     serwist.addEventListener("waiting", onWaiting);
-    return () => serwist.removeEventListener("waiting", onWaiting);
+    let live = true;
+    navigator.serviceWorker
+      .getRegistration()
+      .then((registration) => {
+        if (live && registration?.waiting) onWaiting();
+      })
+      .catch(() => undefined);
+    return () => {
+      live = false;
+      serwist.removeEventListener("waiting", onWaiting);
+    };
   }, [serwist, t]);
 
   return null;

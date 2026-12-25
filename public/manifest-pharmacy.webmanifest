@@ -1,0 +1,40 @@
+{
+  "id": "/",
+  "name": "Trade Hishab Pharmacy | ফার্মেসি হিসাব",
+  "short_name": "ফার্মেসি হিসাব",
+  "description": "Offline-first pharmacy management: medicines, batches and expiry, sales, purchases and accounts.",
+  "lang": "bn",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#ffffff",
+  "theme_color": "#0f766e",
+  "icons": [
+    {
+      "src": "/pwa-icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "POS",
+      "url": "/pos",
+      "icons": [{ "src": "/pwa-icons/icon-192.png", "sizes": "192x192" }]
+    }
+  ]
+}

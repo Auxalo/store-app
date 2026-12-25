@@ -13,7 +13,12 @@ import type { Product } from "@/db/local/types";
 import { useUnits } from "@/hooks/use-units";
 import { medicineDraft } from "../catalog/facts";
 import type { CatalogHit } from "../catalog/search";
-import { CatalogBanner, CatalogHitText, useCatalogSearch } from "./catalog-ui";
+import {
+  CatalogBanner,
+  CatalogHitText,
+  SimilarNote,
+  useCatalogSearch,
+} from "./catalog-ui";
 
 /** The unit a catalog medicine is counted in (its form's base unit). */
 export const hitUnit = (hit: CatalogHit) =>
@@ -128,6 +133,7 @@ function LinkSearch({
           {t("noHits")}
         </p>
       ) : null}
+      <SimilarNote hits={hits ?? []} />
       <ul className="flex max-h-[45dvh] flex-col gap-1.5 overflow-y-auto">
         {(hits ?? []).map((hit) => (
           <li key={hit.item.id}>

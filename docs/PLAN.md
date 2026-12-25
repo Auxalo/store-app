@@ -238,7 +238,7 @@ Each decision covers: **What / Why / Online / Offline / Sync / Failure cases →
 
 ### 3.13 Bangla / i18n (spec §35–39)
 
-- **Messages:** `src/i18n/messages/en.json` and `bn.json`, namespaced (`pos.completeSale`). next-intl `NextIntlClientProvider` runs at the client root. There is **no locale prefix in URLs**, so the precache isn't doubled and switching language is instant. The locale is stored in Dexie settings and mirrored to `localStorage` for a flash-free first paint (a tiny preference, allowed by spec §17). `<html lang>` is updated on switch.
+- **Messages:** `src/i18n/messages/en.json` and `bn.json`, namespaced (`pos.completeSale`). The pharmacy's own are in `en.pharmacy.json` and `bn.pharmacy.json`. Only the language in use is loaded, and the pharmacy's texts only in a pharmacy (`src/i18n/messages.ts`); the service worker saves all of them. next-intl `NextIntlClientProvider` runs at the client root. There is **no locale prefix in URLs**, so the precache isn't doubled and switching language is instant. The locale is stored in Dexie settings and mirrored to `localStorage` for a flash-free first paint (a tiny preference, allowed by spec §17). `<html lang>` is updated on switch.
 - **Typed keys:** next-intl's `AppConfig` augmentation from `en.json`, so a missing key is a TypeScript error. A CI script fails the build if `bn.json` and `en.json` keys differ.
 - **Biome lint rule plus review rule:** no visible string literals in JSX.
 - **Formatting (`src/lib/format.ts`, the only place that formats):**

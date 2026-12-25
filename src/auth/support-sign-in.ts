@@ -3,7 +3,7 @@ import type { BetterAuthPlugin } from "better-auth";
 import { APIError, createAuthEndpoint } from "better-auth/api";
 import { setSessionCookie } from "better-auth/cookies";
 import type { Db } from "mongodb";
-import { z } from "zod";
+import * as z from "zod";
 import { logAdminAction } from "@/server/admin-shops";
 
 const refused = () =>

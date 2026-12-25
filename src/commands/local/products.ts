@@ -1,5 +1,6 @@
 import type { StoreDB } from "@/db/local/db";
 import type { Product } from "@/db/local/types";
+import { pharmacyProductId } from "@/lib/catalog";
 import { derivedSellingPrice, mrpProblem, packProblem } from "@/lib/packs";
 import { derivedSearchFields } from "@/lib/search-fields";
 import type { ProductChanges, ProductFields } from "@/schemas/product";
@@ -118,4 +119,21 @@ export async function applyProductChanges(
     updatedAt: now,
   });
   return changes;
+}
+
+/**
+ * A medicine keeps its batches: product.update never turns trackBatch off for a product that has a
+ * pharmacy record (its banned / recall rules and register snapshot go by it). The change is dropped,
+ * the rest of the edit applies, as on the server (src/server/commands/medicines.ts).
+ */
+export async function keepMedicineBatches<C extends { trackBatch?: unknown }>(
+  db: StoreDB,
+  productId: string,
+  changes: C,
+): Promise<C> {
+  if (changes.trackBatch !== false) return changes;
+  const ph = await db.pharmacyProducts.get(pharmacyProductId(productId));
+  if (!ph || ph.deletedAt) return changes;
+  const { trackBatch: _dropped, ...rest } = changes;
+  return rest as C;
 }

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { marginBp } from "@/lib/discount-cap";
 import {
   type AntibioticRow,

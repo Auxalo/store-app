@@ -14,6 +14,7 @@ import {
 } from "react";
 import { toast } from "sonner";
 import { useDebounceValue } from "usehooks-ts";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { ListError } from "@/components/shared/load-more";
 import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
@@ -52,21 +53,37 @@ const ROW = 64;
 // on a pharmacy: a grocery POS never downloads or runs it.
 const CatalogResults = dynamic(
   () =>
-    import("@/features/pharmacy/ui/pos-catalog").then((m) => m.CatalogResults),
+    lazyPart(
+      import("@/features/pharmacy/ui/pos-catalog").then(
+        (m) => m.CatalogResults,
+      ),
+    ),
   { ssr: false },
 );
 // "ঘাটতিতে যোগ" (add to the short list): a pharmacy's counter only.
 const AddToShortListButton = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/short-list-counter").then(
-      (m) => m.AddToShortListButton,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/short-list-counter").then(
+        (m) => m.AddToShortListButton,
+      ),
+    ),
+  { ssr: false },
+);
+// "আপনার দোকানের এই ওষুধ খুঁজছেন কি?": the shop's own medicines a misspelt search means.
+const ShopGuesses = dynamic(
+  () =>
+    lazyPart(
+      import("@/features/pharmacy/ui/shop-guesses").then((m) => m.ShopGuesses),
     ),
   { ssr: false },
 );
 const CatalogDownloadBanner = dynamic(
   () =>
-    import("@/features/pharmacy/ui/pos-catalog").then(
-      (m) => m.CatalogDownloadBanner,
+    lazyPart(
+      import("@/features/pharmacy/ui/pos-catalog").then(
+        (m) => m.CatalogDownloadBanner,
+      ),
     ),
   { ssr: false },
 );
@@ -367,11 +384,26 @@ export function ProductPicker({
             })}
           </div>
         )}
+        {pharmacy && q && list.status === "ready" && items.length === 0 ? (
+          <ShopGuesses
+            query={q}
+            onPick={(p) => {
+              addProduct(p);
+              setQuery("");
+              refocusOnComputer(searchRef.current);
+            }}
+          />
+        ) : null}
         {pharmacy && list.status !== "error" ? (
           <CatalogResults
             query={q}
             showBanner={false}
             shortList
+            shopFound={
+              list.status === "ready" && !list.isRefreshing
+                ? items.length > 0
+                : null
+            }
             onAdded={(p) => {
               addProduct(p);
               setQuery("");

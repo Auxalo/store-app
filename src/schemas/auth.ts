@@ -1,4 +1,5 @@
-import { z } from "zod";
+import * as z from "zod";
+import { BUSINESS_TYPES } from "@/lib/business-type";
 
 // Error messages are i18n keys (namespace "validation"); the UI translates them.
 export const usernameSchema = z
@@ -33,7 +34,11 @@ const ownerFields = z.object({
   password: passwordSchema,
 });
 /** Public sign-up: the owner gives an email, where a forgotten password's link goes. */
-export const ownerSignupSchema = ownerFields.extend({ email: emailSchema });
+export const ownerSignupSchema = ownerFields.extend({
+  email: emailSchema,
+  /** The kind of shop chosen; left out, the address it was sent to says (src/config/brand.ts). */
+  businessType: z.enum(BUSINESS_TYPES).optional(),
+});
 /** The operator and `pnpm shop:create` may leave the email out (the owner can add it later). */
 export const ownerCreateSchema = ownerFields.extend({
   email: emailSchema.optional(),

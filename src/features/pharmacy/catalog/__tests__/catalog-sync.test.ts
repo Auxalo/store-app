@@ -275,6 +275,7 @@ describe("downloading the catalog", () => {
     const bad = deps(db, () => ({
       manifest: { version: 0 } as never,
       files: new Map(),
+      lines: [],
     }));
     expect(await syncCatalog({}, bad.d)).toEqual({
       status: "error",

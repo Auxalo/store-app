@@ -1,16 +1,27 @@
 "use client";
 
+import { useTranslations } from "next-intl";
 import { useCallback, useState } from "react";
 import { useProfile } from "@/auth/use-auth";
 import type { StoreProfile } from "@/components/settings/settings-screen";
 import { errorCode } from "@/data/errors";
 import { useCommand, useDuplicateCodeCheck } from "@/data/hooks";
+import { useDataMode } from "@/data/mode-store";
+import type { Batch } from "@/db/local/types";
+import {
+  loadBatchesOf,
+  shopTodayNow,
+  useProductBatches,
+  useShopToday,
+} from "@/hooks/use-batches";
+import { useBusinessType } from "@/hooks/use-business-type";
 import { useSetting } from "@/hooks/use-setting";
 import { useFormat } from "@/i18n/use-format";
 import { makeStoreCode } from "@/lib/labels/barcode";
 import {
   clampSize,
   DOTS_PER_MM,
+  type LabelInput,
   type LabelProblem,
 } from "@/lib/labels/label-layout";
 import {
@@ -33,6 +44,7 @@ import {
   stack,
 } from "@/lib/labels/label-sheet";
 import { drawLabel, FINE_SCALE, renderLabel } from "@/lib/labels/render-label";
+import { shelfLabelFacts, shelfLabelLine } from "@/lib/labels/shelf-line";
 import { type Bitmap, PRINT_WIDTH, receiptJob } from "@/lib/print/escpos";
 import {
   MAX_LABELS_PER_PRINT,
@@ -54,6 +66,10 @@ interface LabelProduct {
   barcode: string;
   sellingPrice: number;
   version?: number;
+  /** A medicine's printed price and whether it is kept in batches (for the shelf line). */
+  mrp?: number | null;
+  mrpPer?: number | null;
+  trackBatch?: boolean;
 }
 
 /**
@@ -108,6 +124,88 @@ export function useLabelShop(): string | undefined {
   return (profile.name || storeName || "").trim() || undefined;
 }
 
+/**
+ * "Show MRP and nearest expiry" (kept on this device, off until switched on), and its switch.
+ * Null in a shop that is not a pharmacy: its labels never have the line.
+ */
+export function useShelfLineSwitch(): [boolean, (on: boolean) => void] | null {
+  const on = usePreferences((s) => s.labelShowShelf);
+  const setOn = usePreferences((s) => s.setLabelShowShelf);
+  return useBusinessType() === "pharmacy" ? [on, setOn] : null;
+}
+
+/** Writes a product's shelf line from its batches; null when labels do not show one. */
+function useShelfLine() {
+  const on = useShelfLineSwitch()?.[0] ?? false;
+  const t = useTranslations("labels");
+  const f = useFormat();
+  const write = useCallback(
+    (product: LabelProduct, batches: readonly Batch[], today: string) =>
+      shelfLabelLine(
+        shelfLabelFacts(product, batches, today),
+        { mrp: t("mrp"), expiry: t("expiry") },
+        f,
+      ),
+    [t, f],
+  );
+  return on ? write : null;
+}
+
+/** The shelf line of the label on screen (undefined: none, or its batches are still being read). */
+export function useShelfDetail(
+  product: LabelProduct | null,
+): string | undefined {
+  const write = useShelfLine();
+  const today = useShopToday(!!write);
+  const batches = useProductBatches(
+    product?.id,
+    !!write && !!product?.trackBatch,
+  );
+  return write && product && batches
+    ? write(product, batches, today)
+    : undefined;
+}
+
+/** Products whose batches are asked for at the same time (online it is a request each). */
+const BATCHES_AT_ONCE = 8;
+
+/**
+ * What goes on each label, worked out just before printing. Reading the batches may fail (online,
+ * with no connection): then nothing is printed, rather than labels quietly missing their expiry.
+ */
+function useLabelInputs() {
+  const f = useFormat();
+  const showPrice = usePreferences((s) => s.labelShowPrice);
+  const shop = useLabelShop();
+  const write = useShelfLine();
+  const mode = useDataMode() === "online" ? "online" : "offline";
+  return useCallback(
+    async (products: readonly LabelProduct[]) => {
+      const details = new Map<string, string | undefined>();
+      if (write) {
+        const today = shopTodayNow();
+        for (let i = 0; i < products.length; i += BATCHES_AT_ONCE) {
+          const some = products.slice(i, i + BATCHES_AT_ONCE);
+          const batches = await loadBatchesOf(
+            some.filter((p) => p.trackBatch).map((p) => p.id),
+            mode,
+          );
+          for (const p of some)
+            details.set(p.id, write(p, batches.get(p.id) ?? [], today));
+        }
+      }
+      return (product: LabelProduct): LabelInput => ({
+        name: product.name,
+        barcode: product.barcode,
+        price: showPrice ? f.money(product.sellingPrice) : undefined,
+        detail: details.get(product.id),
+        shop,
+      });
+    },
+    [f, showPrice, shop, write, mode],
+  );
+}
+
 /** Most labels one print may hold on this paper. */
 export const maxLabels = (paper: LabelPaper) =>
   isRoll(paper) ? MAX_ROLL_LABELS : MAX_LABELS_PER_PRINT;
@@ -136,10 +234,8 @@ export type LabelPrintResult =
  * Never throws: it says how many went and where, or why not.
  */
 export function usePrintLabels() {
-  const f = useFormat();
   const size = usePreferences((s) => s.labelSize);
-  const showPrice = usePreferences((s) => s.labelShowPrice);
-  const shop = useLabelShop();
+  const labelInputs = useLabelInputs();
   const printer = usePreferences((s) => s.printer);
   const paper = useLabelPaper();
   const [busy, setBusy] = useState(false);
@@ -152,12 +248,7 @@ export function usePrintLabels() {
       try {
         const sized = clampSize(size);
         const max = maxLabels(paper);
-        const input = (product: LabelProduct) => ({
-          name: product.name,
-          barcode: product.barcode,
-          price: showPrice ? f.money(product.sellingPrice) : undefined,
-          shop,
-        });
+        const input = await labelInputs(items.map((i) => i.product));
         const count = (copies: number) => Math.max(1, Math.min(copies, max));
 
         if (isRoll(paper)) {
@@ -239,7 +330,7 @@ export function usePrintLabels() {
         setBusy(false);
       }
     },
-    [size, showPrice, shop, f, paper, printer],
+    [size, labelInputs, paper, printer],
   );
 
   /**
@@ -254,16 +345,12 @@ export function usePrintLabels() {
       try {
         const sized = clampSize(size);
         const max = maxLabels(paper);
+        const input = await labelInputs(items.map((i) => i.product));
         const images: Bitmap[] = [];
         const order: number[] = [];
         for (const { product, copies } of items) {
           const drawn = await drawLabel(
-            {
-              name: product.name,
-              barcode: product.barcode,
-              price: showPrice ? f.money(product.sellingPrice) : undefined,
-              shop,
-            },
+            input(product),
             sized,
             isRoll(paper) ? 1 : FINE_SCALE,
           );
@@ -341,7 +428,7 @@ export function usePrintLabels() {
         setBusy(false);
       }
     },
-    [size, showPrice, shop, f, paper],
+    [size, labelInputs, paper],
   );
 
   return { print, download, busy, paper };

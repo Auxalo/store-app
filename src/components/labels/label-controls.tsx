@@ -6,7 +6,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
-import { useLabelPaper } from "@/hooks/use-labels";
+import { useLabelPaper, useShelfLineSwitch } from "@/hooks/use-labels";
 import { useFormat } from "@/i18n/use-format";
 import {
   clampSize,
@@ -269,6 +269,31 @@ export function LabelPriceSwitch() {
         checked={show}
         onCheckedChange={set}
         data-testid="label-show-price"
+      />
+    </div>
+  );
+}
+
+/** "Show MRP and nearest expiry" (kept on this device); only in a pharmacy. */
+export function LabelShelfSwitch() {
+  const t = useTranslations("labels");
+  const shelf = useShelfLineSwitch();
+  const id = useId();
+  if (!shelf) return null;
+  const [show, set] = shelf;
+  return (
+    <div className="flex items-center justify-between gap-3">
+      <label htmlFor={id} className="text-sm font-medium">
+        {t("showShelf")}
+        <span className="block text-xs font-normal text-muted-foreground">
+          {t("showShelfHint")}
+        </span>
+      </label>
+      <Switch
+        id={id}
+        checked={show}
+        onCheckedChange={set}
+        data-testid="label-show-shelf"
       />
     </div>
   );

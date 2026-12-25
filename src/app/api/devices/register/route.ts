@@ -1,6 +1,6 @@
 import { ObjectId } from "mongodb";
 import { NextResponse } from "next/server";
-import { z } from "zod";
+import * as z from "zod";
 import { getAuth } from "@/auth/server";
 import { isFreshSession, setPasswordActor } from "@/server/actor-grant";
 import { getSyncDeps } from "@/server/deps";

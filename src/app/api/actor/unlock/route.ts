@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
+import * as z from "zod";
 import { serverEnv } from "@/lib/env";
 import { ACTOR_COOKIE, unlockActor } from "@/server/actor";
 import { getSyncDeps } from "@/server/deps";

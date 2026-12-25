@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { z } from "zod";
+import * as z from "zod";
 import { getDb } from "@/db/server/mongo";
 import { errorResponse, HttpError, readJson } from "@/server/http";
 import { requirePlatformAdmin } from "@/server/platform-admin";

@@ -1,3 +1,4 @@
+import { savePharmacyFiles } from "@/auth/pharmacy-files";
 import { refreshStaff } from "@/auth/staff-cache";
 import { loadSavedBilling } from "@/billing/client";
 import { resolveDataMode } from "@/data/mode";
@@ -5,6 +6,7 @@ import { useDataModeStore } from "@/data/mode-store";
 import { getLocalDb, type StoreDB } from "@/db/local/db";
 import { getDeviceId, getMeta, setMeta } from "@/db/local/meta";
 import { APP_VERSION } from "@/lib/app-version";
+import { BUSINESS_TYPE_SETTING_KEY } from "@/lib/business-type";
 import { useConnectivity } from "@/stores/connectivity";
 import { recoverInterrupted, resetBackoff, syncOnce } from "./engine";
 import { syncOnlineOnce } from "./online-cycle";
@@ -310,6 +312,7 @@ class SyncManager {
         void refreshStaff(db).then((ok) => ok && markStaffRead(version));
       }
       void pruneIfDue(db).catch(() => undefined);
+      void this.keepPharmacyFiles().catch(() => undefined);
       // The server answered: whatever the browser's own flag says, the app is online.
       useConnectivity.getState().setOnline(true);
       this.patch({
@@ -326,6 +329,15 @@ class SyncManager {
       this.patch({ problem });
       if (problem === "network") this.probeUntilBack();
     }
+  }
+
+  /**
+   * The shop is (or, by what this sync brought, has just become) a pharmacy: its screens are saved
+   * for offline use too (src/auth/pharmacy-files.ts). A grocery shop only reads its own setting.
+   */
+  private async keepPharmacyFiles(): Promise<void> {
+    const saved = await this.db.settings.get(BUSINESS_TYPE_SETTING_KEY);
+    if (saved?.value === "pharmacy") savePharmacyFiles();
   }
 
   /** Come back when the earliest backed-off operation becomes due. */

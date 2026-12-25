@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { MAX_LINE_ALLOCATIONS } from "@/lib/batches";
 import { COMPANY_RETURN_REASONS, settlementIds } from "@/lib/company-returns";
 import { MAX_FACTOR } from "@/lib/packs";

@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useHotkeys } from "react-hotkeys-hook";
 import { useMediaQuery } from "usehooks-ts";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { Button } from "@/components/ui/button";
 import {
   Drawer,
@@ -20,7 +21,6 @@ import { useFormat } from "@/i18n/use-format";
 import { refocusOnComputer } from "@/lib/focus";
 import { useCart } from "@/stores/cart";
 import { useCartAllocation } from "./batch-allocation";
-import { BatchPickerDialog, ClockBanner, CompleteQuestion } from "./batch-ui";
 import { CartPanel } from "./cart-panel";
 import { ProductPicker } from "./product-picker";
 import { ReceiptDialog } from "./receipt-dialog";
@@ -29,8 +29,37 @@ import { useCompleteSale } from "./use-complete-sale";
 // The pharmacy's counter (Rx sheet, alternatives, discount rules, repeat bill): a pharmacy only.
 const PharmacyCounter = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/pharmacy-counter").then(
-      (m) => m.PharmacyCounter,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/pharmacy-counter").then(
+        (m) => m.PharmacyCounter,
+      ),
+    ),
+  { ssr: false },
+);
+const BatchPickerDialog = dynamic(
+  () =>
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/batch-ui").then(
+        (m) => m.BatchPickerDialog,
+      ),
+    ),
+  { ssr: false },
+);
+const ClockBanner = dynamic(
+  () =>
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/batch-ui").then(
+        (m) => m.ClockBanner,
+      ),
+    ),
+  { ssr: false },
+);
+const CompleteQuestion = dynamic(
+  () =>
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/batch-ui").then(
+        (m) => m.CompleteQuestion,
+      ),
     ),
   { ssr: false },
 );

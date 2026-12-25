@@ -12,6 +12,7 @@ import { useProfile } from "@/auth/use-auth";
 import { CancelPaymentDialog } from "@/components/payments/cancel-payment-dialog";
 import { MoneyField } from "@/components/pos/money-field";
 import { VoidReturnById } from "@/components/returns/void-return-by-id";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { ListError } from "@/components/shared/load-more";
 import { ResponsiveDialog } from "@/components/shared/responsive-dialog";
 import { Badge } from "@/components/ui/badge";
@@ -56,8 +57,10 @@ const RETURN_TYPES = ["sale_return", "purchase_return"];
 // "আগের মতো দিন" (a pharmacy): the customer's last bill again, at today's prices.
 const RepeatLastBillButton = dynamic(
   () =>
-    import("@/features/pharmacy/ui/counter/repeat-bill").then(
-      (m) => m.RepeatLastBillButton,
+    lazyPart(
+      import("@/features/pharmacy/ui/counter/repeat-bill").then(
+        (m) => m.RepeatLastBillButton,
+      ),
     ),
   { ssr: false },
 );
@@ -65,15 +68,19 @@ const RepeatLastBillButton = dynamic(
 // A pharmacy's supplier: TP mode, VAT / commission, the companies they bring, and pay-by dates.
 const SupplierTermsCard = dynamic(
   () =>
-    import("@/features/pharmacy/ui/supplier-pharmacy").then(
-      (m) => m.SupplierTermsCard,
+    lazyPart(
+      import("@/features/pharmacy/ui/supplier-pharmacy").then(
+        (m) => m.SupplierTermsCard,
+      ),
     ),
   { ssr: false },
 );
 const SupplierDuesCard = dynamic(
   () =>
-    import("@/features/pharmacy/ui/supplier-pharmacy").then(
-      (m) => m.SupplierDuesCard,
+    lazyPart(
+      import("@/features/pharmacy/ui/supplier-pharmacy").then(
+        (m) => m.SupplierDuesCard,
+      ),
     ),
   { ssr: false },
 );

@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { CATALOG_STATUSES, MED_SYSTEMS, RX_CLASSES } from "@/lib/catalog";
 import { MAX_FACTOR } from "@/lib/packs";
 
@@ -141,6 +141,52 @@ export const catalogManifestSchema = z.object({
     .max(1000),
 });
 export type CatalogManifest = z.infer<typeof catalogManifestSchema>;
+
+/** A row by its table and id. */
+export const catalogRowRefSchema = z.object({
+  t: z.enum(["item", "generic", "company", "form"]),
+  id: catalogId,
+});
+export type CatalogRowRef = z.infer<typeof catalogRowRefSchema>;
+
+/**
+ * `GET /api/catalog/delta?since=N` (plan §4.3): what changed since version N, or `full: true` when
+ * the device must download the snapshot (too far behind, another row format, too many rows, or a
+ * version the server no longer knows). Built by src/lib/catalog-delta.ts planCatalogDelta. A delta
+ * with a row this device cannot read fails as a whole: it then downloads the snapshot.
+ */
+export const catalogDeltaSchema = z.discriminatedUnion("full", [
+  z.object({
+    full: z.literal(true),
+    version: z.number().int().min(1),
+    schema: z.number().int().min(1),
+    reason: z.enum(["tooOld", "schema", "tooBig", "unknownVersion"]),
+  }),
+  z.object({
+    full: z.literal(false),
+    /** The version the device must be on. */
+    from: z.number().int().min(1),
+    version: z.number().int().min(1),
+    schema: z.number().int().min(1),
+    builtAt: z.string().max(40).optional(),
+    counts: catalogManifestSchema.shape.counts,
+    changed: z.array(catalogChunkRow).max(20_000),
+    removed: z.array(catalogRowRefSchema).max(20_000),
+  }),
+]);
+export type CatalogDelta = z.infer<typeof catalogDeltaSchema>;
+
+/** The delta endpoint's `since`: a whole number, digits only. */
+export const catalogDeltaQuerySchema = z.object({
+  since: z
+    .string()
+    .regex(/^\d{1,9}$/)
+    .transform(Number),
+});
+
+/** The path a device on `version` asks for its delta. */
+export const catalogDeltaPath = (version: number) =>
+  `/api/catalog/delta?since=${version}`;
 
 /** The path of chunk `n` (from 0) of catalog version `version`. */
 export const catalogChunkPath = (version: number, n: number) =>

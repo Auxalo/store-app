@@ -84,6 +84,7 @@ import {
   switchTpMode,
   type TpRates,
 } from "./purchase-grid-rows";
+import { ShopGuesses } from "./shop-guesses";
 
 export type GridMode = "purchase" | "opening";
 
@@ -500,10 +501,18 @@ export function PurchaseGrid({
             ))}
           </ul>
         ) : null}
+        {results.length === 0 && nothingFound ? (
+          <ShopGuesses query={deferred} onPick={addProduct} />
+        ) : null}
         {canCreate ? (
           <CatalogResults
             query={deferred}
             limit={6}
+            shopFound={
+              found.status === "ready" && !found.isRefreshing
+                ? results.length > 0
+                : null
+            }
             onAdded={addProduct}
             testId="purchase-catalog"
           />

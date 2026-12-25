@@ -25,12 +25,17 @@ test.afterEach(async ({ page }) => {
 // Raised by about 4 KB for the label printing words in both languages (they ship in the shared
 // messages; the label screens themselves load only when opened): measured 405 / 592 / 619 / 606 / 607
 // on a desktop.
+// Lowered after the pharmacy (it had grown to 452 / 709 / 729 / 724 / 728): only the language in use
+// and, in a pharmacy, its texts are loaded (src/i18n/messages.ts), zod is imported as
+// `import * as z` (else all its languages come along), what several first screens share is loaded
+// once (src/components/layout/shared-parts.ts), and the pharmacy's own commands and batch screens
+// load when first used: measured 342 / 577 / 597 / 592 / 587 on a desktop.
 const BUDGET_KB: Record<string, number> = {
-  "/login": 410,
+  "/login": 365,
   "/pos": 596,
-  "/dashboard": 626,
+  "/dashboard": 617,
   "/reports": 610,
-  "/products": 616,
+  "/products": 607,
 };
 
 test("first-load JavaScript stays within budget", async ({

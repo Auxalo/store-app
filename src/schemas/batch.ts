@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { BATCH_STATUSES, MAX_LINE_ALLOCATIONS } from "@/lib/batches";
 import { CLEARANCE_MAX_BP } from "@/lib/clearance";
 import { MAX_FACTOR } from "@/lib/packs";

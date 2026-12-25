@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { SHORT_LIST_STATUSES } from "@/lib/short-list";
 import { idSchema } from "./common";
 import { paymentMethodCodeSchema } from "./payment-method";

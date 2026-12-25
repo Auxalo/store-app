@@ -10,6 +10,7 @@ import { toast } from "sonner";
 import { can } from "@/auth/permissions";
 import { useProfile } from "@/auth/use-auth";
 import { BackLink } from "@/components/shared/back-link";
+import { lazyPart } from "@/components/shared/lazy-part";
 import { ListError } from "@/components/shared/load-more";
 import {
   AlertDialog,
@@ -53,8 +54,10 @@ const ProductBatches = dynamic(
 // A medicine's catalog side (link, class, banned / recalled, rebase): a pharmacy only.
 const MedicinePanel = dynamic(
   () =>
-    import("@/features/pharmacy/ui/medicine-panel").then(
-      (m) => m.MedicinePanel,
+    lazyPart(
+      import("@/features/pharmacy/ui/medicine-panel").then(
+        (m) => m.MedicinePanel,
+      ),
     ),
   { ssr: false },
 );

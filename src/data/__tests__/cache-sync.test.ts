@@ -115,6 +115,20 @@ describe("applyResultToCache", () => {
     expect(stale(["data", "categories"])).toBeFalsy();
   });
 
+  it("the pharmacy's information reports follow what they are made of", () => {
+    const stale = (collection: string, report: string) => {
+      client.setQueryData(["data", report], {});
+      applyResultToCache(client, [change(collection, "x")]);
+      return client.getQueryState(["data", report])?.isInvalidated;
+    };
+    expect(stale("sales", "turnover")).toBe(true);
+    expect(stale("returns", "turnover")).toBe(true);
+    expect(stale("products", "turnover")).toBe(false);
+    expect(stale("pharmacyProducts", "catalog-review")).toBe(true);
+    expect(stale("products", "catalog-review")).toBe(true);
+    expect(stale("sales", "catalog-review")).toBe(false);
+  });
+
   it("only a return waiting for settlements is read again when a return changes", () => {
     const key = (id: string) => ["data", "record", "returns", id];
     for (const [id, settlement] of [

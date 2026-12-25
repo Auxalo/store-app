@@ -6,6 +6,7 @@ import Link from "next/link";
 import { useTranslations } from "next-intl";
 import { useState } from "react";
 import { EmptyState } from "@/components/shared/empty-state";
+import { lazyPart } from "@/components/shared/lazy-part";
 import {
   type FilterValues,
   ListToolbar,
@@ -22,15 +23,19 @@ import { cn } from "@/lib/utils";
 // Returns without an invoice (a pharmacy's owner or manager).
 const NoInvoiceReturnButton = dynamic(
   () =>
-    import("@/features/pharmacy/ui/no-invoice-return").then(
-      (m) => m.NoInvoiceReturnButton,
+    lazyPart(
+      import("@/features/pharmacy/ui/no-invoice-return").then(
+        (m) => m.NoInvoiceReturnButton,
+      ),
     ),
   { ssr: false },
 );
 const NoInvoiceReturnView = dynamic(
   () =>
-    import("@/features/pharmacy/ui/no-invoice-return").then(
-      (m) => m.NoInvoiceReturnView,
+    lazyPart(
+      import("@/features/pharmacy/ui/no-invoice-return").then(
+        (m) => m.NoInvoiceReturnView,
+      ),
     ),
   { ssr: false },
 );

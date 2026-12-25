@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { MAX_FACTOR, stockQty } from "@/lib/packs";
 import { isBonusLine, purchaseTotals } from "@/lib/purchase-math";
 import { batchIdSchema } from "./batch";

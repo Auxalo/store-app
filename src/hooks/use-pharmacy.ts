@@ -131,18 +131,7 @@ export function usePharmacyReceipt(paper?: string): PharmacyReceipt {
   const devicePaper = usePreferences((s) => s.receiptPaper);
   const timeZone = usePreferences((s) => s.timeZone);
   const showBatch = receiptShowsBatch(policy, paper ?? devicePaper);
-  const words = useMemo(
-    () => ({
-      licence: t("licence"),
-      pharmacist: t("pharmacist"),
-      regNo: t("regNo"),
-      grade: t("grade"),
-      bin: t("bin"),
-      batch: t("batch"),
-      expiry: t("expiry"),
-    }),
-    [t],
-  );
+  const note = useTranslations("receipt");
   const digits = useCallback(
     (text: string) => text.replace(/\d/g, (d) => f.integer(Number(d))),
     [f],
@@ -153,12 +142,18 @@ export function usePharmacyReceipt(paper?: string): PharmacyReceipt {
         ? pharmacyReceiptHeader(
             profile,
             saleDay(sale.createdAt, timeZone),
-            words,
+            // Asked for here only: a grocery's device does not have the pharmacy's texts.
+            {
+              licence: t("licence"),
+              pharmacist: t("pharmacist"),
+              regNo: t("regNo"),
+              grade: t("grade"),
+              bin: t("bin"),
+            },
           )
         : [],
-    [pharmacy, profile, timeZone, words],
+    [pharmacy, profile, timeZone, t],
   );
-  const note = useTranslations("receipt");
   const lineNotes = useCallback<PharmacyReceipt["lineNotes"]>(
     (item) => {
       const out: string[] = [];
@@ -196,9 +191,13 @@ export function usePharmacyReceipt(paper?: string): PharmacyReceipt {
   const batchLine = useCallback<PharmacyReceipt["batchLine"]>(
     (item) =>
       showBatch && item.batches?.length
-        ? receiptBatchLine(item.batches, words, digits)
+        ? receiptBatchLine(
+            item.batches,
+            { batch: note("batch"), expiry: note("expiry") },
+            digits,
+          )
         : null,
-    [showBatch, words, digits],
+    [showBatch, note, digits],
   );
   return useMemo(
     () => ({ header, batchLine, lineNotes, footer }),

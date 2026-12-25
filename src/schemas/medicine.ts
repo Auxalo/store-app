@@ -1,4 +1,4 @@
-import { z } from "zod";
+import * as z from "zod";
 import { MED_SYSTEMS, pharmacyProductId, RX_CLASSES } from "@/lib/catalog";
 import { MAX_FACTOR } from "@/lib/packs";
 import { batchIdSchema } from "./batch";
@@ -61,6 +61,8 @@ const pharmacyShape = {
   courseQty: z.number().int().min(0).max(1_000_000),
   /** Quick-added by a cashier, for a manager to check; a manager's edit clears it. */
   review: z.boolean(),
+  /** A custom medicine someone checked: right as it is, off the "not in catalog" review list. */
+  customOk: z.boolean(),
   /** Fields the shop changed from the catalog's ("generic", "rxClass", ...). */
   overrides: z.array(text(40)).max(30),
   catalogSeenV: z.number().int().min(0),
@@ -84,6 +86,7 @@ export const pharmacyFieldsSchema = z.object({
   shelf: pharmacyShape.shelf.optional(),
   courseQty: pharmacyShape.courseQty.optional(),
   review: pharmacyShape.review.optional(),
+  customOk: pharmacyShape.customOk.optional(),
   overrides: pharmacyShape.overrides.default([]),
   catalogSeenV: pharmacyShape.catalogSeenV.optional(),
   bannedOk: pharmacyShape.bannedOk.optional(),

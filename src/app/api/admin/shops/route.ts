@@ -5,7 +5,7 @@ import { requirePlatformAdmin } from "@/server/platform-admin";
 
 export const dynamic = "force-dynamic";
 
-import { z } from "zod";
+import * as z from "zod";
 import { endOfDhakaDay } from "@/billing/state";
 import { BUSINESS_TYPES } from "@/lib/business-type";
 import { ownerCreateSchema } from "@/schemas/auth";

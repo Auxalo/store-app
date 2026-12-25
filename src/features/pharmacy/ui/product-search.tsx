@@ -7,6 +7,7 @@ import { useDebounceValue } from "usehooks-ts";
 import { Input } from "@/components/ui/input";
 import { useList, useProductLookup } from "@/data/hooks";
 import type { Product } from "@/db/local/types";
+import { ShopGuesses } from "./shop-guesses";
 
 /**
  * Finds one of the shop's own products by name, or by a scanned barcode (Enter), and hands it over.
@@ -82,6 +83,9 @@ export function ShopProductSearch({
             </li>
           ))}
         </ul>
+      ) : null}
+      {q !== "" && list.status === "ready" && items.length === 0 ? (
+        <ShopGuesses query={q} onPick={pick} />
       ) : null}
     </div>
   );
